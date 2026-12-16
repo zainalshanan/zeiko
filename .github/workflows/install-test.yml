@@ -42,7 +42,8 @@ jobs:
       CUTROOM_NO_LAUNCH: "1"
     steps:
       - name: Run the one-line installer
-        run: gh api -H "Accept: application/vnd.github.raw" "repos/${{ github.repository }}/contents/install.sh?ref=${{ github.head_ref || github.ref_name }}" | bash
+        run: |
+          gh api -H "Accept: application/vnd.github.raw" "repos/${{ github.repository }}/contents/install.sh?ref=$CUTROOM_BRANCH" | bash
       - name: Launcher app was added to ~/Applications
         run: test -x "$HOME/Applications/Cutroom Studio.app/Contents/MacOS/cutroom-launcher"
       - name: Runtime tools are installed
@@ -67,10 +68,12 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       CUTROOM_NO_LAUNCH: "1"
+      REF: ${{ github.head_ref || github.ref_name }}
       CUTROOM_HOME: ${{ github.workspace }}/../cutroom-home
     steps:
       - name: Run the one-line app installer
-        run: gh api -H "Accept: application/vnd.github.raw" "repos/${{ github.repository }}/contents/install-app.sh?ref=${{ github.head_ref || github.ref_name }}" | bash
+        run: |
+          gh api -H "Accept: application/vnd.github.raw" "repos/${{ github.repository }}/contents/install-app.sh?ref=$REF" | bash
       - name: App is in Applications with no quarantine flag
         run: |
           APP="/Applications/Cutroom Studio.app"
@@ -97,11 +100,13 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       CUTROOM_NO_LAUNCH: "1"
+      REF: ${{ github.head_ref || github.ref_name }}
       CUTROOM_HOME: ${{ github.workspace }}\..\cutroom-home
     steps:
       - name: Run the one-line app installer
         shell: powershell
-        run: gh api -H "Accept: application/vnd.github.raw" "repos/${{ github.repository }}/contents/install-app.ps1?ref=${{ github.head_ref || github.ref_name }}" | Out-String | iex
+        run: |
+          gh api -H "Accept: application/vnd.github.raw" "repos/${{ github.repository }}/contents/install-app.ps1?ref=$env:REF" | Out-String | iex
       - name: App starts its engine and sets up the workspace
         shell: powershell
         run: |
