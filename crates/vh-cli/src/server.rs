@@ -2799,8 +2799,8 @@ async fn transcode_export_api(
     }
     let renders_dir = dir.join("renders");
     let source_mp4 = if let Some(rf) = req.render_file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let cand = renders_dir.join(rf);
-        if cand.is_file() { Some(cand) } else { None }
+        // Only a bare filename inside renders/: never follow `..` or an absolute path.
+        std::path::Path::new(rf).file_name().map(|f| renders_dir.join(f)).filter(|c| c.is_file())
     } else {
         let mut mp4s: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
         if let Ok(entries) = fs::read_dir(&renders_dir) {
@@ -3653,8 +3653,8 @@ async fn remix_audio_api(
     // Find target rendered MP4
     let renders_dir = dir.join("renders");
     let target_mp4 = if let Some(rf) = req.render_file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let cand = renders_dir.join(rf);
-        if cand.is_file() { Some(cand) } else { None }
+        // Only a bare filename inside renders/: never follow `..` or an absolute path.
+        std::path::Path::new(rf).file_name().map(|f| renders_dir.join(f)).filter(|c| c.is_file())
     } else {
         let mut mp4s: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
         if let Ok(entries) = fs::read_dir(&renders_dir) {

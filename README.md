@@ -27,12 +27,12 @@
 Cutroom pairs a full video editor with an **AI director**: the coding agent you already pay for (**Claude Code**, **Antigravity** or **Codex**), running on your computer with Cutroom's editing tools. You describe the edit in plain words, and it does the work:
 
 - **Cuts the boring parts:** filler words, retakes and long pauses, from a word-level transcript.
-- **Adds captions:** animated, word-timed, in five styles, kept clear of the action.
+- **Adds captions:** animated, word-timed, in six styles, kept clear of the action.
 - **Builds the visuals:** motion graphics, B-roll, website captures, zooms that follow the action, colour grades and effects.
 - **Mixes the sound:** music that ducks under your voice automatically, plus sound effects on the beats.
 - **Checks its own work:** it renders, looks at frames from the result, and fixes what's off before handing it back.
 
-You stay in control: every change shows on the timeline, you can fine-tune anything by hand, and everything can be undone.
+You stay in control: changes show on the timeline, you can point at any frame and tell the director what to fix, and edits can be undone.
 
 **No API keys, no uploads, no subscription.** Your footage never leaves your computer. Cutroom uses the AI plan you have, and rendering, transcription and effects all run locally.
 
@@ -47,7 +47,32 @@ Cutroom runs on **macOS 11+** (Apple Silicon or Intel) and **Windows 10/11**. Pi
 
 ### Option 1: Install the app (recommended, about 2 minutes)
 
-One command downloads the latest version, installs it and opens it. Nothing to build.
+Nothing to build. Download it from the Releases tab, or use one command.
+
+#### Download from the Releases tab
+
+While the repo is private, sign in to GitHub with an account that has access to it, or the page shows a 404.
+
+1. Open the [latest release](https://github.com/zainalshanan/videoharness/releases/latest) (or click **Releases** on the right of the repo's home page).
+2. Under **Assets**, download the file for your computer:
+
+   | Your computer | File ending in |
+   |---|---|
+   | Windows 10/11 | `x64-setup.exe` |
+   | Mac with Apple Silicon (M1 or newer) | `aarch64.dmg` |
+   | Mac with Intel | `x64.dmg` |
+
+   Not sure which Mac you have? Apple menu → **About This Mac**: "Chip: Apple…" is Apple Silicon, "Processor: …Intel…" is Intel. Ignore the two *Source code* files.
+3. Install it:
+   - **Windows:** double-click the `.exe`. If you see *"Windows protected your PC"*, click **More info → Run anyway**.
+   - **Mac:** open the `.dmg` and drag **Cutroom Studio** to **Applications**. Open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
+4. Open **Cutroom Studio** and continue with [Your first video](#your-first-video).
+
+The warnings appear because Cutroom isn't signed with an Apple or Microsoft developer certificate yet. More detail in [Opening an unsigned app](#opening-an-unsigned-app).
+
+#### Or install with one command
+
+This downloads the latest release, installs it and opens it, without the security warnings.
 
 While the repo is private, you need the [GitHub CLI](https://cli.github.com), signed in once with `gh auth login`.
 
@@ -64,8 +89,6 @@ gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/videoharness/c
 ```
 
 The app installs to **Applications** on a Mac, or the **Start menu and Desktop** on Windows. Your projects are saved in a **Cutroom** folder in your home folder.
-
-> **Why a command instead of a download link?** Cutroom isn't signed with an Apple or Microsoft developer certificate yet, so a browser download gets a security warning. Installing from the command line skips that warning. Prefer to click? Download the file for your computer from the [Releases page](https://github.com/zainalshanan/videoharness/releases/latest) (`aarch64.dmg` for Apple Silicon Macs, `x64.dmg` for Intel Macs, `x64-setup.exe` for Windows) and see [Opening an unsigned app](#opening-an-unsigned-app).
 
 ### Option 2: Build it from the source code (about 15 minutes)
 
@@ -138,13 +161,13 @@ Pick what you're making. Each starting point sets the director up for that kind 
 
 ### 4. Capture, edit, export
 
-The three steps at the top of every project:
+Every project has two workspaces, **Capture** and **Studio**, plus an **Export** button:
 
 | Step | What you do |
 |---|---|
-| **Capture** | Record your camera, screen or voice (with a built-in teleprompter), or drop in files you already have. You can also paste a website link to record it as B-roll. |
-| **Edit** | Ask the director for what you want, such as *"cut the ums, add captions and music, zoom in when I point at the screen"*. Watch it work, then refine it with more requests or by hand. |
-| **Export** | Choose vertical (TikTok, Reels, Shorts) or landscape (YouTube, LinkedIn), pick a caption style and render. Every version is kept. |
+| **Capture** | Record your camera, screen or voice (with a built-in teleprompter), or drop in files you already have. |
+| **Studio** | Ask the director for what you want, such as *"cut the ums, add captions and music, record my website as B-roll"*. Watch it work, then refine it: ask again, pin a frame (**C**) to point at what's wrong, cut words in the transcript, or adjust music and captions on the timeline. |
+| **Export** | Get your renders for TikTok, Reels, Shorts or YouTube, plus ProRes, WebM, WAV or MP3 copies, an `.srt` subtitle file and an `.otio` timeline for DaVinci Resolve or Premiere. |
 
 ## A tour of the studio
 
@@ -156,7 +179,7 @@ The three steps at the top of every project:
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/styles.png" alt="Styles gallery with finished looks such as Apple Keynote Demo, Papercut Kinetic Collage, Hormozi Viral Short and Documentary">
-      <p><strong>Start from a finished look.</strong> Twenty styles, from keynote-style product demos to documentary and beat-synced montages. Apply one, blend two, or save your own.</p>
+      <p><strong>Start from a finished look.</strong> Eleven styles, from keynote-style product demos to documentary and beat-synced montages. Apply one, blend two, or save your own.</p>
     </td>
   </tr>
   <tr>
@@ -171,7 +194,7 @@ The three steps at the top of every project:
   </tr>
 </table>
 
-**Also built in:** your **brand kit** (colours, fonts, social handle and notes the director follows), a **royalty-free library** of music and sound effects (the director can fetch more on request), **OpenTimelineIO export** (ask the director) to finish an edit in DaVinci Resolve or Premiere, and **integrations** with your own MCP servers.
+**Also built in:** your **brand kit** (colours, fonts, social handle and notes the director follows), a **royalty-free library** of music and sound effects (the director can fetch more on request), **OpenTimelineIO export** (in the Export window) to finish an edit in DaVinci Resolve or Premiere, and **integrations** with your own MCP servers.
 
 ## Updating and uninstalling
 
@@ -225,7 +248,11 @@ pnpm doctor     # show which runtime programs are installed
 
 ### Releasing
 
-Push a version tag (`git tag v0.2.0 && git push --tags`). The **Release** workflow builds the Apple Silicon, Intel and Windows installers and attaches them to a draft release. Publish the draft on GitHub, and the one-command app install picks it up.
+1. Set the new version in `Cargo.toml`, `package.json`, `apps/studio/package.json`, `workers/ts/package.json`, `apps/desktop/src-tauri/Cargo.toml` and `apps/desktop/src-tauri/tauri.conf.json`, refresh both `Cargo.lock` files, and commit.
+2. Once CI is green, tag that commit and push the tag (`git tag v1.2.3 && git push origin v1.2.3`).
+3. The **Release** workflow builds the Apple Silicon, Intel and Windows installers and attaches them to a draft release. Check all three are there, then publish the draft. The Releases tab and the one-command install pick it up.
+
+In Claude Code, `/release` walks through this, and a hook reminds the agent after each commit to check whether the README or a release is due (see `.claude/skills/release/`).
 
 GitHub Actions also runs:
 - **CI** on every push and PR: tests and builds on macOS and Windows.
