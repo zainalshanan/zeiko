@@ -49,6 +49,10 @@ struct RpcResponse {
 ///   2. `cutroom_execute` — run a multi-step batch of video edits in ONE round-trip
 #[tokio::main]
 async fn main() -> Result<()> {
+    // When an external AI CLI launches this server, make Cutroom's managed FFmpeg/Node/uv visible too.
+    if let Ok(cwd) = std::env::current_dir() {
+        vh_core::setup::augment_process_path(&find_harness_root(&cwd));
+    }
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
     let mut reader = BufReader::new(stdin).lines();

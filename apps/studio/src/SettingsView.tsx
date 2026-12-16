@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { AGENT_IDS, AgentSetupButton, SetupPanel } from "./SetupPanel";
 import {
   AlertTriangle,
   Bot,
@@ -15,7 +16,6 @@ import {
   Plug,
   Plus,
   RefreshCw,
-  ShieldCheck,
   Trash2,
   Wand2,
 } from "lucide-react";
@@ -43,10 +43,10 @@ const SECTIONS: Array<{ id: SettingsSection; label: string; icon: React.ReactNod
 ];
 
 const AGENT_INSTALL: Record<string, { command?: string; note: string }> = {
-  claude: { command: "npm install -g @anthropic-ai/claude-code", note: "Uses your Claude subscription. Run `claude` once to sign in." },
+  claude: { note: "Uses your Claude subscription." },
   gemini: { command: "npm install -g @google/gemini-cli", note: "Uses your Google account. Run `gemini` once to sign in." },
-  agy: { note: "Install the Antigravity app, then sign in once from its CLI (`agy`)." },
-  codex: { command: "npm install -g @openai/codex", note: "Uses your ChatGPT plan. Run `codex` once to sign in." },
+  agy: { note: "Uses your Google account." },
+  codex: { note: "Uses your ChatGPT plan." },
 };
 
 const ENGINE_STAGES: Array<{ stage: string; label: string; help: string }> = [
@@ -72,15 +72,6 @@ const PROVIDER_NAMES: Record<string, string> = {
   "local-sfx": "Built-in sound library",
   "epidemic-mcp": "Epidemic Sound (MCP)",
   "mmaudio-v2": "MMAudio foley (local)",
-};
-
-const TOOL_LABELS: Record<string, { label: string; why: string; install: string }> = {
-  ffmpeg: { label: "FFmpeg", why: "Rendering and audio processing", install: "winget install Gyan.FFmpeg" },
-  ffprobe: { label: "FFprobe", why: "Reads media length and format", install: "winget install Gyan.FFmpeg" },
-  node: { label: "Node.js", why: "Motion graphics and slide rendering", install: "winget install OpenJS.NodeJS.LTS" },
-  pnpm: { label: "pnpm", why: "Installs motion-graphics workers", install: "npm install -g pnpm" },
-  python: { label: "Python", why: "Local transcription, voice and beat detection", install: "winget install Python.Python.3.12" },
-  python3: { label: "Python", why: "Local transcription, voice and beat detection", install: "winget install Python.Python.3.12" },
 };
 
 export const SHORTCUTS: Array<[string[], string]> = [
@@ -237,7 +228,7 @@ const AiSection: React.FC<SettingsViewProps> = (props) => {
                     {isDefault && a.available && <span className="badge accent">Default</span>}
                   </div>
                   <div className="row-sub">{a.auth_model ? `Uses your ${a.auth_model.replace(/ subscription$/i, "")} plan.` : install?.note}</div>
-                  {!a.available && install && (
+                  {!a.available && install && !AGENT_IDS.includes(a.id) && (
                     <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
                       {install.command && <CommandBox command={install.command} />}
                       <span className="row-sub">{install.note}</span>
@@ -245,6 +236,9 @@ const AiSection: React.FC<SettingsViewProps> = (props) => {
                   )}
                 </div>
                 <div className="row-actions">
+                  {AGENT_IDS.includes(a.id) && (
+                    <AgentSetupButton apiBase={props.apiBase} agentId={a.id} installed={a.available} onChanged={onRecheck} />
+                  )}
                   {a.available && !isDefault && (
                     <button type="button" className="btn sm" onClick={() => onChangeDefaultAgent(a.id)}>
                       Make default
@@ -848,60 +842,15 @@ const EnginesSection: React.FC<SettingsViewProps> = ({ providers, project, activ
 );
 
 /* ---------------- System check ---------------- */
-const SystemSection: React.FC<SettingsViewProps> = ({ doctor, onRecheck }) => {
-  const [checking, setChecking] = useState(false);
-  const tools = Object.values(doctor);
-  const missing = tools.filter((t) => !t.available).length;
-  return (
-    <>
-      <div>
-        <h2>System check</h2>
-        <p className="page-sub">Cutroom renders on your computer. These are the programs it relies on.</p>
-      </div>
-      {tools.length > 0 &&
-        (missing === 0 ? (
-          <div className="callout"><ShieldCheck size={14} color="var(--success)" /> Everything Cutroom needs is installed.</div>
-        ) : (
-          <div className="callout warn"><AlertTriangle size={14} /> {missing} required program{missing === 1 ? " is" : "s are"} missing. Install {missing === 1 ? "it" : "them"} and press Re-check.</div>
-        ))}
-      <div className="list-card">
-        {tools.map((t) => {
-          const meta = TOOL_LABELS[t.name] ?? { label: t.name, why: "", install: "" };
-          return (
-            <div key={t.name} className="list-row" style={{ alignItems: t.available ? "center" : "flex-start" }}>
-              <span className={`status-dot ${t.available ? "ok" : "warn"}`} style={{ marginTop: t.available ? 0 : 6 }} />
-              <div className="row-main">
-                <div className="row-title">{meta.label}</div>
-                <div className="row-sub">
-                  {meta.why}
-                  {t.available && t.detail ? <> · <span style={{ color: "var(--text-3)" }}>{t.detail.split(" Copyright")[0]}</span></> : null}
-                </div>
-                {!t.available && meta.install && <div style={{ marginTop: 8 }}><CommandBox command={meta.install} /></div>}
-              </div>
-              {t.available ? <span className="badge ok">Installed</span> : <span className="badge warn">Missing</span>}
-            </div>
-          );
-        })}
-      </div>
-      <button
-        type="button"
-        className="btn"
-        style={{ alignSelf: "flex-start" }}
-        disabled={checking}
-        onClick={async () => {
-          setChecking(true);
-          try {
-            await onRecheck();
-          } finally {
-            setChecking(false);
-          }
-        }}
-      >
-        <RefreshCw size={14} className={checking ? "spin" : ""} /> Re-check
-      </button>
-    </>
-  );
-};
+const SystemSection: React.FC<SettingsViewProps> = ({ apiBase, onRecheck }) => (
+  <>
+    <div>
+      <h2>System check</h2>
+      <p className="page-sub">Cutroom renders on your computer. These are the programs it relies on; install any that are missing with one click.</p>
+    </div>
+    <SetupPanel apiBase={apiBase} group="tools" onChanged={onRecheck} />
+  </>
+);
 
 /* ---------------- Shortcuts ---------------- */
 export const ShortcutsTable: React.FC = () => (

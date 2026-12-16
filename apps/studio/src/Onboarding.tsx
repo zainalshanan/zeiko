@@ -1,9 +1,10 @@
 import React, { useState } from "react";
-import { AlertTriangle, ArrowRight, Bot, Clapperboard, Mic, Scissors, ShieldCheck, Sparkles, Wand2 } from "lucide-react";
+import { AlertTriangle, ArrowRight, Bot, Clapperboard, Mic, Scissors, Sparkles, Wand2 } from "lucide-react";
 import type { CliAgent, EnvTool } from "./types";
-import { CommandBox } from "./ui";
+import { SetupPanel } from "./SetupPanel";
 
 interface OnboardingProps {
+  apiBase: string;
   agents: CliAgent[];
   defaultAgent: string;
   onChangeDefaultAgent: (id: string) => void;
@@ -15,6 +16,7 @@ interface OnboardingProps {
 const STEPS = ["welcome", "ai", "system"] as const;
 
 export const Onboarding: React.FC<OnboardingProps> = ({
+  apiBase,
   agents,
   defaultAgent,
   onChangeDefaultAgent,
@@ -25,8 +27,6 @@ export const Onboarding: React.FC<OnboardingProps> = ({
   const [step, setStep] = useState(0);
   const [checking, setChecking] = useState(false);
   const installed = agents.filter((a) => a.available);
-  const tools = Object.values(doctor);
-  const missingTools = tools.filter((t) => !t.available);
   const current = STEPS[step];
 
   const recheck = async () => {
@@ -89,15 +89,8 @@ export const Onboarding: React.FC<OnboardingProps> = ({
             <div className="dialog-body">
               {installed.length === 0 ? (
                 <>
-                  <div className="callout warn"><AlertTriangle size={14} /> No AI agent found. Install one, sign in once, then re-check.</div>
-                  <div className="field">
-                    <span className="field-label">Recommended: Claude Code</span>
-                    <CommandBox command="npm install -g @anthropic-ai/claude-code" />
-                    <span className="field-hint">Then run <code>claude</code> in a terminal to sign in.</span>
-                  </div>
-                  <button type="button" className="btn" style={{ alignSelf: "flex-start" }} disabled={checking} onClick={() => void recheck()}>
-                    {checking ? "Checking…" : "Re-check"}
-                  </button>
+                  <div className="callout warn"><AlertTriangle size={14} /> No AI agent found yet. Install the one you have a plan for, then sign in once in the terminal that opens.</div>
+                  <SetupPanel apiBase={apiBase} group="agents" onChanged={recheck} hideInstallAll />
                 </>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -137,24 +130,11 @@ export const Onboarding: React.FC<OnboardingProps> = ({
             <div className="dialog-head">
               <div>
                 <h2 className="dialog-title">Check your setup</h2>
-                <p className="dialog-sub">Video is rendered on your computer. Here's what's installed.</p>
+                <p className="dialog-sub">Video is rendered on your computer. Install what's missing with one click; it takes a few minutes.</p>
               </div>
             </div>
             <div className="dialog-body">
-              {missingTools.length === 0 ? (
-                <div className="callout"><ShieldCheck size={14} color="var(--success)" /> You're all set. Everything Cutroom needs is installed.</div>
-              ) : (
-                <div className="callout warn"><AlertTriangle size={14} /> Some programs are missing. You can keep going; open Settings → System check for install commands.</div>
-              )}
-              <div className="list-card">
-                {tools.map((t) => (
-                  <div key={t.name} className="list-row" style={{ padding: "10px 14px" }}>
-                    <span className={`status-dot ${t.available ? "ok" : "warn"}`} />
-                    <div className="row-main"><div className="row-title" style={{ fontWeight: 500 }}>{t.name}</div></div>
-                    {t.available ? <span className="badge ok">Installed</span> : <span className="badge warn">Missing</span>}
-                  </div>
-                ))}
-              </div>
+              <SetupPanel apiBase={apiBase} group="tools" onChanged={onRecheck} />
               <div className="onboarding-point" style={{ alignItems: "center" }}>
                 <Mic size={16} />
                 <div>

@@ -54,3 +54,8 @@ integrations.json
 # Cutroom per-machine settings
 cutroom_settings.json
 workspace_folders.json
+
+# Managed runtime (FFmpeg/Node/uv/Python downloaded by `cutroom setup`) and bundle staging
+.runtime/
+apps/desktop/src-tauri/payload/
+apps/desktop/src-tauri/binaries/

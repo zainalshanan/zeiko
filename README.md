@@ -1,79 +1,79 @@
 # Cutroom Studio
 
-An AI video harness for short-form content. A Rust engine does the editing and rendering (FFmpeg compositor, captions, b-roll layouts, loudness). An MCP server exposes it to your own AI CLI (Claude Code, Antigravity, Codex). A React/Tauri desktop app is the visual layer: capture, edit, export, and an AI Director chat that runs the real work.
+An AI video studio for short-form content. Record or upload, tell your AI director what you want, and export finished videos, all rendered on your own computer.
+
+Cutroom works with the AI agent you already pay for: **Claude Code**, **Antigravity CLI** or **Codex CLI**. You don't need API keys.
+
+---
+
+## Install the app (easiest)
+
+1. Download the installer for your computer from the repo's **Releases** page. For a test build, use **Actions → Release → latest run → Artifacts**.
+   - Mac: `Cutroom Studio_x.y.z_aarch64.dmg` (Apple Silicon) or `_x64.dmg` (Intel)
+   - Windows: `Cutroom Studio_x.y.z_x64-setup.exe`
+2. Open it.
+   - **Mac:** builds aren't notarized yet. The first time, right-click the app → **Open** → **Open**. If macOS says the app is "damaged", run `xattr -cr "/Applications/Cutroom Studio.app"` once.
+   - **Windows:** if SmartScreen appears, click **More info → Run anyway**.
+3. The welcome screen walks you through the rest:
+   - **Check your setup → Install everything** downloads FFmpeg, Node.js, a headless browser and the transcription engine. No admin password is needed, and it takes a few minutes.
+   - **Choose your AI director:** install Claude Code, Antigravity or Codex with one click, then press **Sign in** once.
+
+Your projects, styles and downloads live in **`~/Cutroom`** (`C:\Users\<you>\Cutroom` on Windows). Set `CUTROOM_HOME` to use another folder.
+
+## Build from source
+
+Clone the repo, then run one setup command. It installs the build tools (Rust, Node, pnpm), builds everything, and downloads the programs Cutroom renders with. It's safe to re-run.
+
+| | Run once | Then start Cutroom |
+|---|---|---|
+| **macOS** | `bash scripts/setup.sh` (or double-click `Setup.command`) | `pnpm start` (or double-click `Cutroom.command`) |
+| **Windows** | double-click `Setup.cmd` | `pnpm start` (or double-click `Cutroom.cmd`) |
+
+The first build takes 5–10 minutes. On Windows, setup also installs the Visual Studio C++ Build Tools that Rust needs, which asks for admin approval once.
+
+### Developer commands
+
+```bash
+pnpm dev        # engine (cargo, debug) + studio UI with hot reload at http://localhost:5173
+pnpm start      # incremental release build, then open the desktop app
+pnpm test       # Rust tests + UI type-check
+pnpm bundle     # build an installer for this machine (.dmg / setup .exe)
+pnpm doctor     # show which runtime programs are installed
+
+./target/release/cutroom setup            # install missing FFmpeg / Node / browser / ASR
+./target/release/cutroom setup codex      # install an AI agent: claude, agy or codex
+```
+
+### Releasing
+
+Push a tag (`git tag v0.2.0 && git push --tags`). The **Release** workflow builds the Apple Silicon, Intel and Windows installers on GitHub's machines and attaches them to a draft release. CI runs the tests on macOS and Windows for every push.
+
+---
+
+## How it fits together
 
 ```
-crates/vh-core     engine (compositor, transcripts, agent harness, style packs, integrations)
-crates/vh-cli      `cutroom` binary: CLI + local API server (port 4747)
-crates/vh-mcp      `cutroom-mcp` binary: stdio MCP server (cutroom_search / cutroom_execute)
+crates/vh-core     engine: compositor, transcripts, agent harness, style packs, setup/installer
+crates/vh-cli      `cutroom`: CLI + local API server (port 4747)
+crates/vh-mcp      `cutroom-mcp`: stdio MCP server the AI agent uses (cutroom_search / cutroom_execute)
 apps/studio        React 19 + Vite UI
-apps/desktop       Tauri v2 shell (spawns the `cutroom` server as a sidecar)
-workers/ts         Playwright / HTML-scene workers
-workers/py         ASR, SFX and helper scripts
-skills/            style packs + workflow skills the AI Director reads
-assets/            music, sfx, style previews
-projects/          your video projects (git-ignored)
+apps/desktop       Tauri v2 shell; starts the engine and, when installed, copies skills/assets to ~/Cutroom
+workers/ts         Playwright workers (motion graphics, website capture, slides)
+workers/py         transcription (Parakeet ONNX), SFX and helper scripts
+skills/            style packs and workflow skills the AI director reads
+assets/            royalty-free music and SFX, style previews, app icon
+scripts/           setup, start, dev and bundle scripts
 ```
 
-## Setup: macOS
+Tools are installed into `.runtime/` inside the workspace: FFmpeg (static build), Node.js (checksum-verified), uv, plus Python 3.12 in `workers/py/.venv`. The engine adds them to `PATH` for everything it launches, including your AI agent.
 
-```bash
-# 1. Tools
-brew install ffmpeg node python@3.12 rust pnpm
-# (or: curl https://sh.rustup.rs -sSf | sh)
+## Platform notes
 
-# 2. JS dependencies (studio + workers)
-pnpm install
-cd workers/ts && pnpm build && npx playwright install chromium && cd ../..
-
-# 3. Python worker venv
-python3 -m venv workers/py/.venv
-workers/py/.venv/bin/pip install -r workers/py/requirements.txt
-
-# 4. Engine + MCP server
-cargo build --workspace
-cargo test --workspace
-```
-
-### Run (dev mode, two terminals)
-
-```bash
-./target/debug/cutroom serve --projects-dir projects --port 4747
-pnpm --filter @video-harness/studio dev     # http://localhost:5173
-```
-
-### Run (desktop app)
-
-```bash
-pnpm --filter @video-harness/studio build
-cd apps/desktop/src-tauri && cargo build --release
-./target/release/cutroom-studio        # run from inside the repo
-```
-
-The desktop app looks for the repo by walking up from its own location, then `CUTROOM_HOME`, then the current folder. If you bundle it into a `.app`, set `CUTROOM_HOME=/path/to/repo`.
-
-### AI Director
-
-Install and sign in to at least one CLI: `claude` (Claude Code), `agy` (Antigravity) or `codex`. Cutroom spawns it per turn with the project folder, the Cutroom MCP server and any extra folders you allow in **Settings → AI director**.
-
-### macOS notes
-
-- **Recording** in the Capture tab currently uses Windows capture devices (dshow/gdigrab). On a Mac, record with QuickTime or OBS and **upload** the file. Upload, the Director, editing and export all work.
-- **FFmpeg, Python and Node** are found on `PATH`. The desktop app adds `/opt/homebrew/bin` and `/usr/local/bin`, because macOS GUI apps start with a minimal PATH.
-
-## Setup: Windows
-
-```powershell
-scoop install ffmpeg python nodejs rustup pnpm   # or winget equivalents
-pnpm install
-cd workers\ts; pnpm build; npx playwright install chromium; cd ..\..
-python -m venv workers\py\.venv
-workers\py\.venv\Scripts\pip install -r workers\py\requirements.txt
-cargo build --workspace
-```
+- **Recording** in the Capture tab currently uses Windows capture devices. On a Mac, record with QuickTime or OBS and upload the file. Upload, the director, editing and export work on both platforms.
+- **Linux** builds from source with `scripts/setup.sh` once the [Tauri system packages](https://v2.tauri.app/start/prerequisites/#linux) are installed.
 
 ## Private, per-machine files (never committed)
 
-`brand.json`, `NOTES.md`, `blacklist.md`, `integrations.json` (MCP API keys), `cutroom_settings.json`, `workspace_folders.json`, `cutroom_devices.json` and everything in `projects/`. Copy projects across machines yourself if you need them.
+`brand.json`, `NOTES.md`, `blacklist.md`, `integrations.json` (MCP API keys), `cutroom_settings.json`, `workspace_folders.json`, `cutroom_devices.json`, `.runtime/` and everything in `projects/`.
 
-Your brand kit is shared with the AI only when **Settings → Brand kit → Share with the AI director** is on. It is off by default.
+Your brand kit is shared with the AI only when **Settings → Brand kit → Share with the AI director** is on. It's off by default.

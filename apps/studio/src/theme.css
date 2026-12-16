@@ -1037,3 +1037,13 @@ kbd, .kbd {
 .check-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--panel-2); cursor: pointer; font-size: 13px; }
 .check-row input { margin-top: 3px; accent-color: var(--accent); }
 .insp-item-sub.verdict-reason { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* ---------- First-run setup ---------- */
+.setup-panel { display: flex; flex-direction: column; gap: 12px; }
+.setup-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.setup-progress { border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.setup-progress-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); min-width: 0; }
+.setup-progress-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; }
+.setup-log { max-height: 220px; overflow: auto; margin: 0; }
+.setup-progress-head .spacer { flex: 1; }
+.setup-subhead { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; font-size: 13px; }

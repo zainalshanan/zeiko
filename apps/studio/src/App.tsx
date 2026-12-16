@@ -519,8 +519,22 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
-    loadMeta();
+    // The desktop app starts the engine alongside the window; wait for it before loading.
+    let cancelled = false;
+    void (async () => {
+      for (let i = 0; i < 60 && !cancelled; i++) {
+        try {
+          const r = await fetch(`${API}/api/health`);
+          if (r.ok) break;
+        } catch {
+          // not up yet
+        }
+        await new Promise((res) => window.setTimeout(res, 500));
+      }
+      if (!cancelled) await loadMeta();
+    })();
     return () => {
+      cancelled = true;
       if (scaleSaveTimerRef.current !== null) {
         window.clearTimeout(scaleSaveTimerRef.current);
       }
@@ -2583,6 +2597,7 @@ export const App: React.FC = () => {
 
       {showOnboarding && (
         <Onboarding
+          apiBase={API}
           agents={agents}
           defaultAgent={defaultAgent}
           onChangeDefaultAgent={changeDefaultAgent}

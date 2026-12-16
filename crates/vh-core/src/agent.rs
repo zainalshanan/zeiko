@@ -76,6 +76,15 @@ fn resolve_target_bin(harness_root: &Path, name: &str) -> std::path::PathBuf {
     } else {
         name.to_string()
     };
+    // Installed app: the binaries sit next to each other (Contents/MacOS, Program Files…).
+    // From source: cargo puts them together in target/<profile> too.
+    if let Some(sibling) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join(&bin_name)))
+        .filter(|p| p.is_file())
+    {
+        return sibling;
+    }
     let debug = harness_root.join("target").join("debug").join(&bin_name);
     if debug.exists() {
         return debug;
