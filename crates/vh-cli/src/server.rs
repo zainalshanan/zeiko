@@ -64,6 +64,17 @@ struct AppState {
     /// Live and recently finished director runs, keyed by project, so the app can reconnect
     /// to a run after switching projects and show which projects are working in the background.
     agent_runs: Mutex<HashMap<String, AgentRun>>,
+    /// First-run installer job (FFmpeg, Node, Python, browser…), read by the setup screen.
+    setup_job: Arc<std::sync::Mutex<SetupJob>>,
+}
+
+#[derive(Default, Clone, Serialize)]
+struct SetupJob {
+    running: bool,
+    finished: bool,
+    ok: bool,
+    error: Option<String>,
+    log: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -276,6 +287,8 @@ struct ProjectTtsReq {
 pub async fn run_server(projects_dir: PathBuf, port: u16) -> Result<()> {
     fs::create_dir_all(&projects_dir)?;
     let cwd = std::env::current_dir()?;
+    // Managed runtime (FFmpeg/Node/uv installed by the setup screen) and common CLI folders.
+    vh_core::setup::augment_process_path(&cwd);
     let state = Arc::new(AppState {
         projects_dir,
         harness_root: cwd,
@@ -283,11 +296,15 @@ pub async fn run_server(projects_dir: PathBuf, port: u16) -> Result<()> {
         prompter_asr: Mutex::new(None),
         active_agent_cancel: Mutex::new(HashMap::new()),
         agent_runs: Mutex::new(HashMap::new()),
+        setup_job: Arc::new(std::sync::Mutex::new(SetupJob::default())),
     });
 
     let app = Router::new()
         .route("/api/health", get(health))
         .route("/api/doctor", get(doctor))
+        .route("/api/setup", get(get_setup_api))
+        .route("/api/setup/install", post(start_setup_install_api))
+        .route("/api/setup/sign-in", post(open_sign_in_api))
         .route("/api/agents", get(get_agents))
         .route("/api/providers", get(providers))
         .route("/api/skills/catalog", get(get_skills_catalog_api))
@@ -373,6 +390,80 @@ async fn health() -> Json<serde_json::Value> {
 
 async fn doctor() -> Json<serde_json::Value> {
     Json(serde_json::to_value(inspect_environment()).unwrap_or_default())
+}
+
+async fn get_setup_api(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let root = state.harness_root.clone();
+    let components = tokio::task::spawn_blocking(move || vh_core::setup::status(&root))
+        .await
+        .unwrap_or_default();
+    let job = state.setup_job.lock().map(|j| j.clone()).unwrap_or_default();
+    Json(serde_json::json!({
+        "components": components,
+        "job": job,
+        "os": std::env::consts::OS,
+        "workspace": state.harness_root.to_string_lossy().trim_start_matches(r"\\?\"),
+    }))
+}
+
+#[derive(Deserialize, Default)]
+struct SetupInstallReq {
+    #[serde(default)]
+    components: Vec<String>,
+}
+
+async fn start_setup_install_api(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<SetupInstallReq>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let ids = body.map(|Json(b)| b.components).unwrap_or_default();
+    if let Some(bad) = ids.iter().find(|i| !vh_core::setup::COMPONENT_IDS.contains(&i.as_str())) {
+        return Err((StatusCode::BAD_REQUEST, format!("Unknown component: {bad}")));
+    }
+    {
+        let mut job = state.setup_job.lock().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "lock".to_string()))?;
+        if job.running {
+            return Err((StatusCode::CONFLICT, "Setup is already running".into()));
+        }
+        *job = SetupJob { running: true, ..Default::default() };
+    }
+    let job = state.setup_job.clone();
+    let root = state.harness_root.clone();
+    tokio::task::spawn_blocking(move || {
+        let log_job = job.clone();
+        let mut log = move |line: String| {
+            if let Ok(mut j) = log_job.lock() {
+                j.log.push(line);
+                if j.log.len() > 2000 {
+                    let drop_n = j.log.len() - 2000;
+                    j.log.drain(..drop_n);
+                }
+            }
+        };
+        let result = vh_core::setup::install(&root, &ids, &mut log);
+        if let Ok(mut j) = job.lock() {
+            j.running = false;
+            j.finished = true;
+            j.ok = result.is_ok();
+            j.error = result.err();
+        }
+    });
+    Ok(Json(serde_json::json!({ "started": true })))
+}
+
+#[derive(Deserialize)]
+struct SignInReq {
+    agent: String,
+}
+
+async fn open_sign_in_api(Json(req): Json<SignInReq>) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    // Only CLIs Cutroom knows about can be opened, never an arbitrary command.
+    let agent = detect_cli_agents()
+        .into_iter()
+        .find(|a| a.id == req.agent)
+        .ok_or((StatusCode::BAD_REQUEST, format!("Unknown agent: {}", req.agent)))?;
+    vh_core::setup::open_sign_in_terminal(&agent.binary).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(serde_json::json!({ "opened": true })))
 }
 
 async fn get_agents() -> Json<serde_json::Value> {

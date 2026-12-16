@@ -9,6 +9,7 @@ pub mod project;
 pub mod qa;
 pub mod recorder;
 pub mod router;
+pub mod setup;
 pub mod style_pack;
 pub mod timeline;
 pub mod transcript;

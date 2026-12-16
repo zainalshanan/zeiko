@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/desktop/src-tauri -> target
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Studio UI (type-check + build)
+        run: pnpm --filter @video-harness/studio build
+      - name: Workers
+        run: pnpm --filter @video-harness/ts-workers build
+      - name: Engine tests
+        run: cargo test --workspace
+      - name: Desktop shell
+        run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - name: Setup check runs
+        run: cargo run -q -p vh-cli --bin cutroom -- setup --check || true

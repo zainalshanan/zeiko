@@ -109,6 +109,14 @@ enum Commands {
         #[arg(long, default_value_t = 4747)]
         port: u16,
     },
+    /// Check (and install) the programs Cutroom renders with: FFmpeg, Node, headless browser, Python ASR
+    Setup {
+        /// Only report what's installed
+        #[arg(long)]
+        check: bool,
+        /// Components to install (ffmpeg, node, browser, python, claude). Default: every missing required one.
+        components: Vec<String>,
+    },
 }
 
 #[tokio::main]
@@ -404,6 +412,32 @@ async fn main() -> Result<()> {
                 .join(out_name);
             let plan = plan_master_render(&base, ass, &out_path, &aspect, proxy, &snap.config, &snap.timeline);
             println!("{}", serde_json::to_string_pretty(&plan)?);
+        }
+        Commands::Setup { check, components } => {
+            let root = std::env::current_dir()?;
+            vh_core::setup::augment_process_path(&root);
+            let print_status = || {
+                let comps = vh_core::setup::status(&root);
+                for c in &comps {
+                    let mark = if c.ok { "✓" } else if c.required { "✗" } else { "·" };
+                    println!("  {mark} {:<22} {}", c.label, c.detail);
+                }
+                comps
+            };
+            let comps = print_status();
+            let missing = comps.iter().any(|c| c.required && !c.ok);
+            if check || (!missing && components.is_empty()) {
+                if missing {
+                    anyhow::bail!("Some required programs are missing. Run `cutroom setup` to install them.");
+                }
+                return Ok(());
+            }
+            println!();
+            let mut log = |line: String| println!("    {line}");
+            let result = vh_core::setup::install(&root, &components, &mut log);
+            println!();
+            print_status();
+            result.map_err(|e| anyhow::anyhow!(e))?;
         }
         Commands::Serve { projects_dir, port } => {
             server::run_server(projects_dir, port).await?;

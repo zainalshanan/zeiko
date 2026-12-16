@@ -1,0 +1,17 @@
+{
+  "name": "cutroom",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cutroom Studio: AI video harness for short-form content",
+  "scripts": {
+    "start": "node scripts/start.mjs",
+    "dev": "node scripts/dev.mjs",
+    "doctor": "cargo run -q -p vh-cli --bin cutroom -- setup --check",
+    "test": "cargo test --workspace && pnpm --filter @video-harness/studio exec tsc -b",
+    "bundle": "node scripts/bundle.mjs",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}
