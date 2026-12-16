@@ -8,7 +8,11 @@ Set-Location $Root
 
 function Say($msg) { Write-Host "`n==> $msg" -ForegroundColor Magenta }
 function Fail($msg) { Write-Host "`nx $msg" -ForegroundColor Red; exit 1 }
+# External programs report failure through their exit code. Many (cargo, git, npm) also write progress
+# to stderr, which Windows PowerShell 5.1 turns into terminating errors under 'Stop' when output is
+# redirected to a log. So inside these helpers errors don't stop the script; the exit code does.
 function Exec([string]$file, [string[]]$argv) {
+  $ErrorActionPreference = 'Continue'
   & $file @argv
   if ($LASTEXITCODE -ne 0) { Fail "$file $($argv -join ' ') failed (exit $LASTEXITCODE)" }
 }
@@ -19,6 +23,7 @@ function Refresh-Path {
 }
 function Has($cmd) { [bool](Get-Command $cmd -ErrorAction SilentlyContinue) }
 function Winget-Install([string]$id, [string[]]$extra = @()) {
+  $ErrorActionPreference = 'Continue'
   if (-not (Has 'winget')) { Fail "winget isn't available. Install 'App Installer' from the Microsoft Store, then re-run." }
   & winget install --id $id -e --accept-source-agreements --accept-package-agreements @extra
   if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335189) { Fail "winget couldn't install $id" }
@@ -43,7 +48,7 @@ if (-not $hasMsvc) {
 if (-not (Has 'cargo')) {
   Say "Installing Rust"
   Winget-Install 'Rustlang.Rustup'
-  if (Has 'rustup') { & rustup default stable | Out-Null }
+  if (Has 'rustup') { Exec 'rustup' @('default', 'stable') }
 }
 if (-not (Has 'cargo')) { Fail "Rust didn't install. Open a new terminal and re-run, or install from https://rustup.rs" }
 
