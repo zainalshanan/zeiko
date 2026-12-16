@@ -106,7 +106,13 @@ export const Onboarding: React.FC<OnboardingProps> = ({
                       <span style={{ flex: 1 }}>
                         <span className="radio-title">{a.label}</span>
                         <span className="radio-sub" style={{ display: "block" }}>
-                          {a.available ? `Installed · ${a.auth_model ?? "uses your plan"}` : "Not installed. You can add it later in Settings."}
+                          {!a.available
+                            ? "Not installed. You can add it later in Settings."
+                            : a.signed_in === true
+                              ? `Signed in${a.account_label ? ` · ${a.account_label}` : ""}`
+                              : a.signed_in === false
+                                ? "Installed · sign in needed in Settings"
+                                : `Installed · ${a.auth_model ?? "uses your plan"}`}
                         </span>
                       </span>
                     </button>

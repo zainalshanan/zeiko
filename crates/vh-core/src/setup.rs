@@ -26,6 +26,11 @@ pub struct SetupComponent {
     pub detail: String,
     /// Install button works on this OS.
     pub installable: bool,
+    /// For AI CLI components: whether the CLI is already authenticated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signed_in: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
 }
 
 pub const COMPONENT_IDS: &[&str] = &["ffmpeg", "node", "browser", "python", "claude", "agy", "codex"];
@@ -217,16 +222,27 @@ pub fn status(root: &Path) -> Vec<SetupComponent> {
     let py_ok = python_ready(root);
     let agent = |id: &'static str, label: &'static str, why: &'static str| {
         let found = which::which(id).ok();
+        let (signed_in, account_label) = match &found {
+            Some(p) => crate::agent::probe_cli_auth(id, p),
+            None => (None, None),
+        };
+        let detail = match (&found, &signed_in, &account_label) {
+            (Some(_), Some(true), Some(acct)) => format!("Signed in · {acct}"),
+            (Some(_), Some(true), None) => "Signed in".into(),
+            (Some(_), Some(false), _) => "Installed · sign in needed".into(),
+            (Some(p), _, _) => p.to_string_lossy().into_owned(),
+            (None, _, _) => "Not installed".into(),
+        };
         SetupComponent {
             id,
             label,
             why,
             required: false,
             ok: found.is_some(),
-            detail: found
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Not installed".into()),
+            detail,
             installable: true,
+            signed_in,
+            account_label,
         }
     };
 
@@ -239,6 +255,8 @@ pub fn status(root: &Path) -> Vec<SetupComponent> {
             ok: ff_ok,
             detail: ff_detail,
             installable: true,
+            signed_in: None,
+            account_label: None,
         },
         SetupComponent {
             id: "node",
@@ -248,6 +266,8 @@ pub fn status(root: &Path) -> Vec<SetupComponent> {
             ok: node.is_some() && node_detail.is_some(),
             detail: node_detail.unwrap_or_else(|| "Not installed".into()),
             installable: true,
+            signed_in: None,
+            account_label: None,
         },
         SetupComponent {
             id: "browser",
@@ -257,6 +277,8 @@ pub fn status(root: &Path) -> Vec<SetupComponent> {
             ok: browser_ok,
             detail: browser_detail,
             installable: true,
+            signed_in: None,
+            account_label: None,
         },
         SetupComponent {
             id: "python",
@@ -266,6 +288,8 @@ pub fn status(root: &Path) -> Vec<SetupComponent> {
             ok: py_ok,
             detail: if py_ok { "Ready".into() } else { "Not installed".into() },
             installable: true,
+            signed_in: None,
+            account_label: None,
         },
         agent("claude", "Claude Code", "AI director · uses your Claude plan"),
         agent("agy", "Antigravity CLI", "AI director · uses your Google account"),
@@ -680,27 +704,55 @@ fn install_agent(id: &str, log: Log) -> Result<(), String> {
     Ok(())
 }
 
-/// Open a terminal window running an AI CLI so the user can sign in (first run asks to log in).
+/// Dedicated login subcommand for each AI CLI so clicking Sign in runs auth directly
+/// instead of opening an interactive workspace REPL ("Do you trust this folder?").
+pub fn sign_in_args_for(binary: &str) -> &'static [&'static str] {
+    match binary {
+        "claude" => &["auth", "login"],
+        "agy" => &["login"],
+        "codex" => &["login"],
+        _ => &[],
+    }
+}
+
+/// Open a terminal window running the AI CLI's dedicated sign-in flow.
 pub fn open_sign_in_terminal(binary: &str) -> Result<(), String> {
     let bin = which::which(binary).map_err(|_| format!("{binary} isn't installed"))?;
     let bin = bin.to_string_lossy().into_owned();
+    let sub_args = sign_in_args_for(binary);
+    let cwd = home_dir().unwrap_or_else(|| PathBuf::from("."));
+
     if cfg!(target_os = "macos") {
+        let joined_args = if sub_args.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", sub_args.join(" "))
+        };
         let script = format!(
-            "tell application \"Terminal\" to do script \"'{}'\"\ntell application \"Terminal\" to activate",
-            bin.replace('\'', "")
+            "tell application \"Terminal\" to do script \"'{}'{}\"\ntell application \"Terminal\" to activate",
+            bin.replace('\'', ""),
+            joined_args
         );
-        Command::new("osascript").args(["-e", &script]).spawn().map_err(|e| e.to_string())?;
+        Command::new("osascript")
+            .args(["-e", &script])
+            .spawn()
+            .map_err(|e| e.to_string())?;
     } else if cfg!(windows) {
-        Command::new("cmd")
-            .args(["/C", "start", "Sign in", "cmd", "/K"])
-            .arg(&bin)
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        let mut cmd = Command::new("cmd");
+        cmd.current_dir(&cwd)
+            .args(["/C", "start", "Cutroom Sign In", "cmd", "/K"])
+            .arg(&bin);
+        for arg in sub_args {
+            cmd.arg(arg);
+        }
+        cmd.spawn().map_err(|e| e.to_string())?;
     } else {
-        Command::new("x-terminal-emulator")
-            .args(["-e", &bin])
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        let mut cmd = Command::new("x-terminal-emulator");
+        cmd.current_dir(&cwd).args(["-e", &bin]);
+        for arg in sub_args {
+            cmd.arg(arg);
+        }
+        cmd.spawn().map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -721,6 +773,9 @@ mod tests {
         assert!(!comps.iter().find(|c| c.id == "browser").unwrap().ok);
         assert!(!comps.iter().find(|c| c.id == "python").unwrap().ok);
         assert!(extra_path_dirs(&tmp).contains(&runtime_dir(&tmp).join("ffmpeg")));
+        assert_eq!(sign_in_args_for("claude"), &["auth", "login"]);
+        assert_eq!(sign_in_args_for("agy"), &["login"]);
+        assert_eq!(sign_in_args_for("codex"), &["login"]);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

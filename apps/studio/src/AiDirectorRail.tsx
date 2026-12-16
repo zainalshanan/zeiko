@@ -560,17 +560,22 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
               {liveSteps.length === 0 ? (
                 <StepRow live step={{ id: "connecting", label: liveStatus || "Starting up…", status: "running" }} />
               ) : (
-                liveSteps.map((step) => (
-                  <StepRow
-                    key={step.id}
-                    step={step}
-                    live
-                    apiBase={apiBase}
-                    projectName={projectName}
-                    onPreviewFile={onPreviewFile}
-                    onRevealPath={onRevealPath}
-                  />
-                ))
+                <>
+                  {liveSteps.map((step) => (
+                    <StepRow
+                      key={step.id}
+                      step={step}
+                      live
+                      apiBase={apiBase}
+                      projectName={projectName}
+                      onPreviewFile={onPreviewFile}
+                      onRevealPath={onRevealPath}
+                    />
+                  ))}
+                  {!liveSteps.some((s) => s.status === "running") && liveStatus && (
+                    <StepRow live step={{ id: "live-status", label: liveStatus, status: "running" }} />
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -671,7 +676,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
               width={250}
               trigger={({ toggle }) => (
                 <button type="button" className="composer-pill" onClick={toggle} title="Choose the AI agent">
-                  <span className={`status-dot ${active?.available ? "ok" : "warn"}`} />
+                  <span className={`status-dot ${active?.available && active?.signed_in !== false ? "ok" : "warn"}`} />
                   {activeLabel || "Choose agent"}
                   <ChevronDown size={13} />
                 </button>
@@ -691,10 +696,24 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                         close();
                       }}
                     >
-                      <span className={`status-dot ${a.available ? "ok" : "off"}`} />
+                      <span
+                        className={`status-dot ${
+                          !a.available ? "off" : a.signed_in === false ? "warn" : "ok"
+                        }`}
+                      />
                       <span>
                         {a.label}
-                        <span className="menu-sub">{a.available ? a.auth_model ?? "Installed" : "Not installed"}</span>
+                        <span className="menu-sub">
+                          {!a.available
+                            ? "Not installed"
+                            : a.signed_in === true
+                              ? a.account_label
+                                ? `Signed in · ${a.account_label}`
+                                : "Signed in"
+                              : a.signed_in === false
+                                ? "Sign in needed (Settings → AI director)"
+                                : a.auth_model ?? "Installed"}
+                        </span>
                       </span>
                       {a.id === activeAgent && <Check size={14} className="menu-check" />}
                     </button>

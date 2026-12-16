@@ -340,7 +340,11 @@ export const App: React.FC = () => {
       const ags = (agRes ?? []) as CliAgent[];
       setAgents(ags);
       const preferred = readPref("cutroom.defaultAgent", "");
-      const pick = ags.find((a) => a.id === preferred && a.available) ?? ags.find((a) => a.available);
+      const pick =
+        ags.find((a) => a.id === preferred && a.available && a.signed_in !== false) ??
+        ags.find((a) => a.available && a.signed_in === true) ??
+        ags.find((a) => a.id === preferred && a.available) ??
+        ags.find((a) => a.available);
       if (pick) {
         setActiveAgent(pick.id);
         setDefaultAgent((cur) => cur || pick.id);

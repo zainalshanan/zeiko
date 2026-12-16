@@ -260,6 +260,8 @@ export interface CliAgent {
   available: boolean;
   auth_model?: string;
   path?: string | null;
+  signed_in?: boolean | null;
+  account_label?: string | null;
 }
 
 export interface AgentActivityStep {

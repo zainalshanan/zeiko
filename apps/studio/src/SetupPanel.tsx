@@ -9,6 +9,8 @@ export interface SetupComponent {
   ok: boolean;
   detail: string;
   installable: boolean;
+  signed_in?: boolean | null;
+  account_label?: string | null;
 }
 
 interface SetupJob {
@@ -104,6 +106,13 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({ apiBase, group = "all", 
         body: JSON.stringify({ agent }),
       });
       if (!res.ok) throw new Error(await res.text());
+      // Automatically re-check auth when the user returns to Cutroom after completing browser/CLI login.
+      const onFocus = () => {
+        window.removeEventListener("focus", onFocus);
+        void load();
+        void onChanged?.();
+      };
+      window.addEventListener("focus", onFocus, { once: true });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't open a terminal.");
     }
@@ -143,9 +152,13 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({ apiBase, group = "all", 
       </div>
       {c.ok ? (
         AGENT_IDS.includes(c.id) ? (
-          <button type="button" className="btn sm" onClick={() => void signIn(c.id)} title={`Opens a terminal running ${c.id} so you can log in once`}>
-            <LogIn size={13} /> Sign in
-          </button>
+          c.signed_in === true ? (
+            <span className="badge ok">Signed in</span>
+          ) : (
+            <button type="button" className="btn sm" onClick={() => void signIn(c.id)} title={`Opens a terminal to sign in to ${c.label}`}>
+              <LogIn size={13} /> Sign in
+            </button>
+          )
         ) : (
           <span className="badge ok">Installed</span>
         )
@@ -235,8 +248,9 @@ export const AgentSetupButton: React.FC<{
   apiBase: string;
   agentId: string;
   installed: boolean;
+  signedIn?: boolean | null;
   onChanged?: () => void | Promise<void>;
-}> = ({ apiBase, agentId, installed, onChanged }) => {
+}> = ({ apiBase, agentId, installed, signedIn, onChanged }) => {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
 
@@ -272,12 +286,21 @@ export const AgentSetupButton: React.FC<{
   const signIn = async () => {
     setFailed(null);
     const res = await post("/api/setup/sign-in", { agent: agentId }).catch(() => null);
-    if (!res?.ok) setFailed("Couldn't open a terminal");
+    if (!res?.ok) {
+      setFailed("Couldn't open a terminal");
+      return;
+    }
+    const onFocus = () => {
+      window.removeEventListener("focus", onFocus);
+      void onChanged?.();
+    };
+    window.addEventListener("focus", onFocus, { once: true });
   };
 
   if (installed) {
+    if (signedIn === true) return null;
     return (
-      <button type="button" className="btn sm" onClick={() => void signIn()} title={`Opens a terminal running ${agentId} so you can log in once`}>
+      <button type="button" className="btn sm" onClick={() => void signIn()} title={`Opens a terminal to sign in to ${agentId}`}>
         <LogIn size={13} /> Sign in
       </button>
     );

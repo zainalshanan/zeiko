@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Instant;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 use crate::{VhError, VhResult};
@@ -62,6 +62,12 @@ pub struct CliAgentInfo {
     pub available: bool,
     pub path: Option<String>,
     pub auth_model: String,
+    /// `Some(true)` = verified signed in, `Some(false)` = installed but not signed in, `None` = not installed or unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in: Option<bool>,
+    /// Short account/plan label when signed in (e.g. "user@example.com (Pro)").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,7 +132,183 @@ pub fn clear_driver_sessions(project_dir: &Path) {
     let _ = std::fs::remove_file(session_store_path(project_dir));
 }
 
-/// Detect installed local AI coding CLIs (Bring Your Own Subscription, T3-Code style).
+fn user_home_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(std::path::PathBuf::from)
+}
+
+fn non_empty_env(name: &str) -> bool {
+    std::env::var(name)
+        .ok()
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn title_case_plan(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    let mut chars = t.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+fn run_sync_probe(bin: &Path, args: &[&str]) -> Option<std::process::Output> {
+    let mut cmd = std::process::Command::new(bin);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.output().ok()
+}
+
+fn extract_email(text: &str) -> Option<String> {
+    for tok in text.split_whitespace() {
+        let cleaned = tok.trim_matches(|c: char| matches!(c, '(' | ')' | '<' | '>' | ',' | ';' | '"' | '\'' | '.'));
+        if let Some((local, domain)) = cleaned.split_once('@') {
+            if !local.is_empty() && domain.contains('.') && !domain.contains('@') {
+                return Some(cleaned.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Probe whether an installed local AI CLI is already authenticated (T3-Code BYOS pattern).
+/// Returns `(Some(true), account_label)` when signed in, `(Some(false), None)` when sign-in is required,
+/// or `(None, None)` if auth cannot be determined.
+pub fn probe_cli_auth(id: &str, bin_path: &Path) -> (Option<bool>, Option<String>) {
+    match id {
+        "claude" => {
+            if non_empty_env("ANTHROPIC_API_KEY") {
+                return (Some(true), Some("API key".into()));
+            }
+            if non_empty_env("CLAUDE_CODE_OAUTH_TOKEN") {
+                return (Some(true), Some("OAuth token".into()));
+            }
+            if let Some(out) = run_sync_probe(bin_path, &["auth", "status"]) {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
+                    if let Some(logged_in) = val.get("loggedIn").and_then(|v| v.as_bool()) {
+                        if !logged_in {
+                            return (Some(false), None);
+                        }
+                        let email = val
+                            .get("email")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let plan = val
+                            .get("planTier")
+                            .or_else(|| val.get("subscriptionType"))
+                            .and_then(|v| v.as_str())
+                            .map(title_case_plan)
+                            .filter(|s| !s.is_empty());
+                        let label = match (email, plan) {
+                            (Some(e), Some(p)) => Some(format!("{e} ({p})")),
+                            (Some(e), None) => Some(e.to_string()),
+                            (None, Some(p)) => Some(format!("Claude {p}")),
+                            (None, None) => Some("Claude account".into()),
+                        };
+                        return (Some(true), label);
+                    }
+                }
+            }
+            // Fallback: check local Claude credentials file
+            if let Some(home) = user_home_dir() {
+                let creds = home.join(".claude").join(".credentials.json");
+                if creds.metadata().map(|m| m.len() > 10).unwrap_or(false) {
+                    return (Some(true), Some("Claude account".into()));
+                }
+            }
+            (Some(false), None)
+        }
+        "agy" => {
+            if let Some(out) = run_sync_probe(bin_path, &["login", "--status"]) {
+                if out.status.success() {
+                    let combined = format!(
+                        "{}\n{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    let label = extract_email(&combined).or_else(|| Some("Google account".into()));
+                    return (Some(true), label);
+                }
+                return (Some(false), None);
+            }
+            (None, None)
+        }
+        "codex" => {
+            if non_empty_env("OPENAI_API_KEY") {
+                return (Some(true), Some("API key".into()));
+            }
+            if let Some(out) = run_sync_probe(bin_path, &["login", "status"]) {
+                if out.status.success() {
+                    let txt = format!(
+                        "{}\n{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    let label = extract_email(&txt)
+                        .or_else(|| {
+                            txt.lines()
+                                .map(str::trim)
+                                .find(|l| !l.is_empty())
+                                .map(|l| truncate_str(l, 48))
+                        })
+                        .or_else(|| Some("ChatGPT account".into()));
+                    return (Some(true), label);
+                }
+            }
+            if let Some(home) = user_home_dir() {
+                let auth_path = home.join(".codex").join("auth.json");
+                if let Ok(raw) = std::fs::read_to_string(&auth_path) {
+                    if raw.contains("\"tokens\"") || raw.contains("OPENAI_API_KEY") {
+                        return (Some(true), Some("ChatGPT account".into()));
+                    }
+                }
+            }
+            (Some(false), None)
+        }
+        "gemini" => {
+            if non_empty_env("GEMINI_API_KEY") || non_empty_env("GOOGLE_API_KEY") {
+                return (Some(true), Some("API key".into()));
+            }
+            if let Some(home) = user_home_dir() {
+                let gdir = home.join(".gemini");
+                let has_oauth = gdir
+                    .join("oauth_creds.json")
+                    .metadata()
+                    .map(|m| m.len() > 10)
+                    .unwrap_or(false);
+                if has_oauth {
+                    let email = std::fs::read_to_string(gdir.join("google_accounts.json"))
+                        .ok()
+                        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                        .and_then(|v| {
+                            v.get("active")
+                                .and_then(|a| a.as_str())
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                        });
+                    return (Some(true), email.or_else(|| Some("Google account".into())));
+                }
+            }
+            (Some(false), None)
+        }
+        _ => (None, None),
+    }
+}
+
+/// Detect installed local AI coding CLIs + live auth status in parallel (Bring Your Own Subscription, T3-Code style).
 pub fn detect_cli_agents() -> Vec<CliAgentInfo> {
     let specs = [
         ("claude", "Claude Code", "claude", "Anthropic Claude subscription"),
@@ -135,20 +317,34 @@ pub fn detect_cli_agents() -> Vec<CliAgentInfo> {
         ("codex", "Codex CLI", "codex", "OpenAI ChatGPT / Codex subscription"),
     ];
 
-    specs
-        .into_iter()
-        .map(|(id, label, bin, auth_model)| {
-            let found = which::which(bin).ok();
-            CliAgentInfo {
-                id: id.into(),
-                label: label.into(),
-                binary: bin.into(),
-                available: found.is_some(),
-                path: found.map(|p| p.to_string_lossy().into_owned()),
-                auth_model: auth_model.into(),
-            }
-        })
-        .collect()
+    std::thread::scope(|s| {
+        let handles: Vec<_> = specs
+            .into_iter()
+            .map(|(id, label, bin, auth_model)| {
+                s.spawn(move || {
+                    let found = which::which(bin).ok();
+                    let (signed_in, account_label) = match &found {
+                        Some(p) => probe_cli_auth(id, p),
+                        None => (None, None),
+                    };
+                    CliAgentInfo {
+                        id: id.into(),
+                        label: label.into(),
+                        binary: bin.into(),
+                        available: found.is_some(),
+                        path: found.map(|p| p.to_string_lossy().into_owned()),
+                        auth_model: auth_model.into(),
+                        signed_in,
+                        account_label,
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .collect()
+    })
 }
 
 fn resolve_target_bin(harness_root: &Path, name: &str) -> std::path::PathBuf {
@@ -1157,6 +1353,44 @@ pub async fn stream_cli_agent_turn_resumable(
     tx: tokio::sync::mpsc::Sender<AgentStreamEvent>,
     mut cancel_rx: tokio::sync::oneshot::Receiver<()>,
 ) -> VhResult<AgentTurnResult> {
+    // Pre-flight auth check so an unauthenticated CLI fails fast with clear guidance instead of hanging 60s on OAuth.
+    let driver_owned = driver.to_string();
+    let preflight_signed_in = tokio::task::spawn_blocking(move || {
+        let bin = match driver_owned.as_str() {
+            "claude" | "gemini" | "agy" | "codex" => which::which(&driver_owned).ok(),
+            _ => None,
+        };
+        bin.map(|p| probe_cli_auth(&driver_owned, &p).0)
+    })
+    .await
+    .ok()
+    .flatten();
+
+    if preflight_signed_in == Some(Some(false)) {
+        let (friendly, login_cmd) = match driver {
+            "claude" => ("Claude Code", "claude auth login"),
+            "agy" => ("Antigravity CLI", "agy login"),
+            "codex" => ("Codex CLI", "codex login"),
+            "gemini" => ("Gemini CLI", "gemini"),
+            other => (other, other),
+        };
+        let msg = format!(
+            "{friendly} isn't signed in yet. Open **Settings → AI director** and click **Sign in** (or run `{login_cmd}` in a terminal), or switch to an agent that's already signed in."
+        );
+        let turn = AgentTurnResult {
+            ok: false,
+            driver: driver.to_string(),
+            output: msg.clone(),
+            stderr: msg,
+            duration_ms: 0,
+            session_id: None,
+            usage: None,
+            resumed: false,
+        };
+        emit_done_event(&tx, &turn).await;
+        return Ok(turn);
+    }
+
     let resume_id = if driver == "claude" {
         load_resumable_session(project_dir, driver)
     } else {
@@ -1393,22 +1627,25 @@ async fn run_stream_once(
     })?;
     let stderr = child.stderr.take();
 
-    // Drain stderr concurrently (keeping up to 4KB) so stderr never fills the OS pipe buffer.
+    // Drain stderr concurrently, keeping up to 4KB AND forwarding meaningful lines live so auth prompts / errors never hide silently!
+    let (stderr_line_tx, mut stderr_line_rx) = tokio::sync::mpsc::channel::<String>(32);
     let stderr_task = tokio::spawn(async move {
         const MAX_STDERR_BYTES: usize = 4096;
         let mut kept = Vec::new();
-        if let Some(mut err_pipe) = stderr {
-            let mut chunk = [0u8; 1024];
-            loop {
-                match err_pipe.read(&mut chunk).await {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if kept.len() < MAX_STDERR_BYTES {
-                            let take = (MAX_STDERR_BYTES - kept.len()).min(n);
-                            kept.extend_from_slice(&chunk[..take]);
-                        }
+        if let Some(err_pipe) = stderr {
+            let mut err_lines = BufReader::new(err_pipe).lines();
+            while let Ok(Some(line)) = err_lines.next_line().await {
+                let bytes = line.as_bytes();
+                if kept.len() < MAX_STDERR_BYTES {
+                    let take = (MAX_STDERR_BYTES - kept.len()).min(bytes.len());
+                    kept.extend_from_slice(&bytes[..take]);
+                    if kept.len() < MAX_STDERR_BYTES {
+                        kept.push(b'\n');
                     }
-                    Err(_) => break,
+                }
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    let _ = stderr_line_tx.try_send(trimmed.to_string());
                 }
             }
         }
@@ -1418,6 +1655,16 @@ async fn run_stream_once(
     let mut lines = BufReader::new(stdout).lines();
     let mut parse_state = StreamParseState::default();
     let mut cancelled = false;
+    let mut last_activity = Instant::now();
+    let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(7));
+    heartbeat.tick().await; // consume immediate first tick
+    let driver_label = match driver {
+        "claude" => "Claude Code",
+        "agy" => "Antigravity",
+        "gemini" => "Gemini CLI",
+        "codex" => "Codex CLI",
+        other => other,
+    };
 
     loop {
         tokio::select! {
@@ -1442,9 +1689,52 @@ async fn run_stream_once(
                     .await;
                 break;
             }
+            Some(err_line) = stderr_line_rx.recv() => {
+                last_activity = Instant::now();
+                let lower = err_line.to_ascii_lowercase();
+                let is_noisy_debug = lower.starts_with("debugger listening")
+                    || lower.starts_with("experimentalwarning")
+                    || lower.contains("deprecationwarning");
+                if !is_noisy_debug {
+                    let _ = tx
+                        .send(AgentStreamEvent {
+                            kind: "status".into(),
+                            label: truncate_str(&err_line, 160),
+                            detail: None,
+                            tool_name: None,
+                            tool_id: None,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                            output: None,
+                            ok: None,
+                            usage: None,
+                            resumed: Some(resumed),
+                        })
+                        .await;
+                }
+            }
+            _ = heartbeat.tick() => {
+                if last_activity.elapsed().as_secs() >= 6 {
+                    let secs = started.elapsed().as_secs();
+                    let _ = tx
+                        .send(AgentStreamEvent {
+                            kind: "status".into(),
+                            label: format!("Waiting for {driver_label}… ({secs}s)"),
+                            detail: None,
+                            tool_name: None,
+                            tool_id: None,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                            output: None,
+                            ok: None,
+                            usage: None,
+                            resumed: Some(resumed),
+                        })
+                        .await;
+                }
+            }
             line_res = lines.next_line() => {
                 match line_res {
                     Ok(Some(line)) => {
+                        last_activity = Instant::now();
                         let elapsed = started.elapsed().as_millis() as u64;
                         let events = parse_agent_stdout_line(&line, is_stream_json, elapsed, &mut parse_state);
                         for ev in events {

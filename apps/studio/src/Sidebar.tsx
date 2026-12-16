@@ -55,7 +55,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSettings,
 }) => {
   const sorted = [...projects].sort((a, b) => (b.updated_ms ?? 0) - (a.updated_ms ?? 0));
-  const agentState = agentBusy ? "busy" : agent?.available ? "ok" : "warn";
+  const agentState = agentBusy
+    ? "busy"
+    : agent?.available && agent?.signed_in !== false
+      ? "ok"
+      : "warn";
 
   return (
     <aside className="sidebar">
@@ -205,7 +209,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className={`status-dot ${agentState}`} />
           <span className="agent-name">{agent ? agent.label : "No AI connected"}</span>
           <span className="agent-sub" style={{ color: "var(--text-3)", fontSize: 12 }}>
-            {agentBusy ? "Working" : agent?.available ? "Ready" : "Set up"}
+            {agentBusy
+              ? "Working"
+              : !agent?.available
+                ? "Set up"
+                : agent.signed_in === false
+                  ? "Sign in"
+                  : "Ready"}
           </span>
         </button>
       </div>

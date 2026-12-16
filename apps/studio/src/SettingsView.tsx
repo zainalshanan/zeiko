@@ -220,14 +220,24 @@ const AiSection: React.FC<SettingsViewProps> = (props) => {
                 <div className="row-main">
                   <div className="row-title">
                     {a.label}
-                    {a.available ? (
-                      <span className="badge ok"><span className="status-dot ok" /> Installed</span>
-                    ) : (
+                    {!a.available ? (
                       <span className="badge">Not installed</span>
+                    ) : a.signed_in === true ? (
+                      <span className="badge ok"><span className="status-dot ok" /> Signed in</span>
+                    ) : a.signed_in === false ? (
+                      <span className="badge warn"><span className="status-dot warn" /> Sign in needed</span>
+                    ) : (
+                      <span className="badge ok"><span className="status-dot ok" /> Installed</span>
                     )}
                     {isDefault && a.available && <span className="badge accent">Default</span>}
                   </div>
-                  <div className="row-sub">{a.auth_model ? `Uses your ${a.auth_model.replace(/ subscription$/i, "")} plan.` : install?.note}</div>
+                  <div className="row-sub">
+                    {a.available && a.signed_in === true && a.account_label
+                      ? `Signed in as ${a.account_label}.`
+                      : a.auth_model
+                        ? `Uses your ${a.auth_model.replace(/ subscription$/i, "")} plan.`
+                        : install?.note}
+                  </div>
                   {!a.available && install && !AGENT_IDS.includes(a.id) && (
                     <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
                       {install.command && <CommandBox command={install.command} />}
@@ -236,8 +246,14 @@ const AiSection: React.FC<SettingsViewProps> = (props) => {
                   )}
                 </div>
                 <div className="row-actions">
-                  {AGENT_IDS.includes(a.id) && (
-                    <AgentSetupButton apiBase={props.apiBase} agentId={a.id} installed={a.available} onChanged={onRecheck} />
+                  {(AGENT_IDS.includes(a.id) || (a.available && a.signed_in === false)) && (
+                    <AgentSetupButton
+                      apiBase={props.apiBase}
+                      agentId={a.id}
+                      installed={a.available}
+                      signedIn={a.signed_in}
+                      onChanged={onRecheck}
+                    />
                   )}
                   {a.available && !isDefault && (
                     <button type="button" className="btn sm" onClick={() => onChangeDefaultAgent(a.id)}>

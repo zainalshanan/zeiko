@@ -478,7 +478,10 @@ async fn open_sign_in_api(Json(req): Json<SignInReq>) -> Result<Json<serde_json:
 }
 
 async fn get_agents() -> Json<serde_json::Value> {
-    Json(serde_json::to_value(detect_cli_agents()).unwrap_or_default())
+    let list = tokio::task::spawn_blocking(detect_cli_agents)
+        .await
+        .unwrap_or_default();
+    Json(serde_json::to_value(list).unwrap_or_default())
 }
 
 fn load_chat_history(project_dir: &Path) -> Vec<AgentHistoryItem> {
