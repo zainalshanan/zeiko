@@ -1,44 +1,103 @@
-# Cutroom Studio
+<p align="center">
+  <img src="assets/brand/app-icon.png" width="112" alt="Cutroom Studio icon">
+</p>
 
-An AI video studio for short-form content. Record or upload, tell your AI director what you want, and export finished videos, all rendered on your own computer.
+<h1 align="center">Cutroom Studio</h1>
 
-Cutroom works with the AI agent you already pay for: **Claude Code**, **Antigravity** or **Codex**. You don't need API keys.
+<p align="center">
+  <strong>The AI video studio that edits with you.</strong><br>
+  Record or upload, tell your AI director what you want, and export a finished short-form video.<br>
+  Everything renders on your own computer, using the AI plan you already have.
+</p>
 
-## Quick start
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#your-first-video">Your first video</a> ·
+  <a href="#a-tour-of-the-studio">Tour</a> ·
+  <a href="#troubleshooting">Troubleshooting</a> ·
+  <a href="#for-developers">Developers</a>
+</p>
 
-Takes about 15 minutes the first time, mostly waiting.
+<p align="center">
+  <img src="docs/images/editor.png" alt="The Cutroom editor: a vertical video preview with captions in the centre, the AI director's chat on the right showing the steps it took, and a timeline underneath" width="100%">
+</p>
 
-1. **Get the code.** On GitHub, click the green **Code** button → **Download ZIP**, then unzip it. Or clone it with `git clone`.
-2. **Run setup.** In the folder:
-   - **Mac:** double-click **`Setup.command`**. The first time, macOS may block it: right-click → **Open** → **Open**.
-   - **Windows:** double-click **`Setup.cmd`**. If Windows warns you, click **More info → Run anyway**.
+## What it does
 
-   Setup installs everything it needs, builds Cutroom and opens it when it's done.
-3. **Choose your AI director** on the welcome screen: Claude Code, Antigravity or Codex. Press **Install** if needed, then **Sign in** once.
+Cutroom pairs a full video editor with an **AI director**: the coding agent you already pay for (**Claude Code**, **Antigravity** or **Codex**), running on your computer with Cutroom's editing tools. You describe the edit in plain words, and it does the work:
 
-**Next time,** open Cutroom from **Applications → Cutroom Studio** (Mac) or the **Start menu / Desktop** (Windows). You can also double-click `Cutroom.command` / `Cutroom.cmd` in the folder.
+- **Cuts the boring parts:** filler words, retakes and long pauses, from a word-level transcript.
+- **Adds captions:** animated, word-timed, in five styles, kept clear of the action.
+- **Builds the visuals:** motion graphics, B-roll, website captures, zooms that follow the action, colour grades and effects.
+- **Mixes the sound:** music that ducks under your voice automatically, plus sound effects on the beats.
+- **Checks its own work:** it renders, looks at frames from the result, and fixes what's off before handing it back.
 
-> **Where things live:** the app is built inside this folder, and your projects are saved in its `projects` folder. Keep the folder where it is. If you move it, run setup again so the shortcut follows.
+You stay in control: every change shows on the timeline, you can fine-tune anything by hand, and everything can be undone.
 
-## Other ways to install
+**No API keys, no uploads, no subscription.** Your footage never leaves your computer. Cutroom uses the AI plan you have, and rendering, transcription and effects all run locally.
 
-### One command
+<p align="center">
+  <img src="docs/images/demo-frames.png" alt="Five frames from a vertical video made in Cutroom, each with bold captions: a logo reveal, a chat prompt, a checklist of edits and a finished render" width="100%">
+  <br><sub>Frames from a 15-second teaser made in Cutroom: AI voiceover, motion graphics, word-timed captions, music and sound effects.</sub>
+</p>
 
-The code goes to `~/Cutroom-src` and setup runs straight after. While the repo is private, this needs the [GitHub CLI](https://cli.github.com) signed in (`gh auth login`).
+## Install
 
-**Mac / Linux (Terminal):**
+Cutroom runs on **macOS 11+** (Apple Silicon or Intel) and **Windows 10/11**. Pick one option.
+
+### Option 1: Install the app (recommended, about 2 minutes)
+
+One command downloads the latest version, installs it and opens it. Nothing to build.
+
+While the repo is private, you need the [GitHub CLI](https://cli.github.com), signed in once with `gh auth login`.
+
+**Mac:** open **Terminal** and paste:
 
 ```bash
+gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/videoharness/contents/install-app.sh | bash
+```
+
+**Windows:** open **PowerShell** and paste:
+
+```powershell
+gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/videoharness/contents/install-app.ps1 | Out-String | iex
+```
+
+The app installs to **Applications** on a Mac, or the **Start menu and Desktop** on Windows. Your projects are saved in a **Cutroom** folder in your home folder.
+
+> **Why a command instead of a download link?** Cutroom isn't signed with an Apple or Microsoft developer certificate yet, so a browser download gets a security warning. Installing from the command line skips that warning. Prefer to click? Download the file for your computer from the [Releases page](https://github.com/zainalshanan/videoharness/releases/latest) (`aarch64.dmg` for Apple Silicon Macs, `x64.dmg` for Intel Macs, `x64-setup.exe` for Windows) and see [Opening an unsigned app](#opening-an-unsigned-app).
+
+### Option 2: Build it from the source code (about 15 minutes)
+
+Use this if you want to change Cutroom or run the latest unreleased version.
+
+1. **Get the code.** On GitHub, click the green **Code** button → **Download ZIP**, then unzip it. Or clone it with `git clone`.
+2. **Run setup.** In the folder, double-click:
+   - **Mac:** **`Setup.command`**. If macOS blocks it, right-click it → **Open** → **Open**.
+   - **Windows:** **`Setup.cmd`**. If Windows warns you, click **More info → Run anyway**.
+
+   Setup installs what's missing (Rust, Node.js, FFmpeg, a headless browser and the transcription engine), builds Cutroom, adds it to **Applications** (Mac) or the **Start menu and Desktop** (Windows), and opens it.
+
+Your projects are saved in the `projects` folder inside the code folder, so keep the folder where it is. If you move it, run setup again so the shortcut follows.
+
+<details>
+<summary><strong>Prefer one command for this too?</strong></summary>
+
+This downloads the code to `Cutroom-src` in your home folder and runs setup. Run it again later to update.
+
+```bash
+# Mac (Terminal)
 gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/videoharness/contents/install.sh | bash
 ```
 
-**Windows (PowerShell):**
-
 ```powershell
+# Windows (PowerShell)
 gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/videoharness/contents/install.ps1 | Out-String | iex
 ```
 
-### Ask your AI agent to install it
+</details>
+
+### Option 3: Ask your AI agent to install it
 
 Paste this into Claude Code, Antigravity or Codex:
 
@@ -49,22 +108,105 @@ Read INSTALL_WITH_AI.md in the repo and follow it step by step. Tell me before a
 approval, and finish by telling me how to open Cutroom and where my projects are saved.
 ```
 
-If your agent can't reach the private repo, download the ZIP first and give it the folder path. The agent follows [INSTALL_WITH_AI.md](INSTALL_WITH_AI.md).
+The agent follows [INSTALL_WITH_AI.md](INSTALL_WITH_AI.md). If it can't reach the private repo, download the ZIP and give it the folder path.
+
+## Your first video
+
+### 1. Choose your AI director
+
+The first time Cutroom opens, pick the agent you already use: **Claude Code**, **Antigravity** or **Codex**. If it isn't installed yet, press **Install**, then **Sign in** once. You can switch at any time.
+
+<p align="center">
+  <img src="docs/images/choose-director.png" alt="Cutroom's welcome screen asking you to choose your AI director, listing the agents found on this computer" width="85%">
+</p>
+
+### 2. Let Cutroom install its tools
+
+The next screen checks the programs Cutroom renders with: **FFmpeg**, **Node.js**, a **headless browser** and the **transcription engine**. Press **Install everything** if any are missing. They download into Cutroom's own folder, with no admin rights needed, and don't touch the rest of your system.
+
+<p align="center">
+  <img src="docs/images/system-check.png" alt="Settings, System check: FFmpeg, Node.js, Headless browser and Transcription engine all marked Installed" width="85%">
+</p>
+
+### 3. Start a project
+
+Pick what you're making. Each starting point sets the director up for that kind of video, and any project can hold video, voiceover, slides and thumbnails.
+
+<p align="center">
+  <img src="docs/images/new-project.png" alt="New project screen with seven starting points: AI ad, Talking video, Voiceover video, Screen recording, Music and montage, Carousel and thumbnails, and Start from a style" width="85%">
+</p>
+
+### 4. Capture, edit, export
+
+The three steps at the top of every project:
+
+| Step | What you do |
+|---|---|
+| **Capture** | Record your camera, screen or voice (with a built-in teleprompter), or drop in files you already have. You can also paste a website link to record it as B-roll. |
+| **Edit** | Ask the director for what you want, such as *"cut the ums, add captions and music, zoom in when I point at the screen"*. Watch it work, then refine it with more requests or by hand. |
+| **Export** | Choose vertical (TikTok, Reels, Shorts) or landscape (YouTube, LinkedIn), pick a caption style and render. Every version is kept. |
+
+## A tour of the studio
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/transcript.png" alt="Transcript view: every spoken word as a chip you can click to cut, next to the video preview">
+      <p><strong>Edit by the words.</strong> The transcript shows every word. Click one to cut it, and the video, captions and timing update to match. Filler words are highlighted for you.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/styles.png" alt="Styles gallery with finished looks such as Apple Keynote Demo, Papercut Kinetic Collage, Hormozi Viral Short and Documentary">
+      <p><strong>Start from a finished look.</strong> Twenty styles, from keynote-style product demos to documentary and beat-synced montages. Apply one, blend two, or save your own.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/export.png" alt="Export view: the rendered video on the left, with format, caption style, render button, quality check and frame preview on the right">
+      <p><strong>Export with a quality check.</strong> Each render comes with a contact sheet of frames and an automatic check for caption placement and pacing.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/editor.png" alt="The editor with the AI director's completed steps listed in the chat">
+      <p><strong>See every step.</strong> The director lists each action it takes. Expand any step to see exactly what ran, and undo anything you don't want.</p>
+    </td>
+  </tr>
+</table>
+
+**Also built in:** your **brand kit** (colours, fonts, social handle and notes the director follows), a **royalty-free library** of music and sound effects (the director can fetch more on request), **OpenTimelineIO export** (ask the director) to finish an edit in DaVinci Resolve or Premiere, and **integrations** with your own MCP servers.
+
+## Updating and uninstalling
+
+| | Update | Uninstall |
+|---|---|---|
+| **Installed app** (Option 1) | Run the same install command again. Your projects aren't touched. | **Mac:** drag Cutroom Studio from Applications to the Bin. **Windows:** Settings → Apps → Cutroom Studio → Uninstall. Your projects stay in the `Cutroom` folder in your home folder until you delete it. |
+| **From source** (Option 2) | `git pull`, then run Setup again. With the one-command install, run the command again. | Delete the code folder (copy out the `projects` folder first if you want to keep your work), then the Cutroom shortcut. |
 
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| Mac: *"cannot be opened because it is from an unidentified developer"* | Right-click the file → **Open** → **Open**. Or in Terminal: `bash scripts/setup.sh` |
-| Windows: *"Windows protected your PC"* or a security warning | Click **More info → Run anyway** (or **Run**) |
-| Setup says *"Cutroom is open"* or *"Access is denied"* | Close Cutroom, then run setup again |
-| Cutroom shows old or missing projects | Another copy of Cutroom is still running in the background. Quit it (Activity Monitor / Task Manager → `cutroom`), then reopen |
-| `pnpm` or `cargo`: *command not found* | You don't need them to use Cutroom; use the shortcut or `Cutroom.command` / `Cutroom.cmd`. For development, open a new terminal; on Mac, also run `export PATH="$PWD/.runtime/node/bin:$HOME/.cargo/bin:$PATH"` |
-| Rendering or captions fail | In Cutroom: **Settings → System check → Install everything** |
-| Windows: setup stops at Visual Studio Build Tools | Approve the admin prompt. Rust needs Microsoft's C++ build tools (one-time, a few GB) |
-| Mac: setup stops at Command Line Tools | Click **Install** in Apple's dialog, wait for it to finish, then run setup again |
+| Mac: *"cannot be opened because it is from an unidentified developer"* or *"Apple could not verify…"* | See [Opening an unsigned app](#opening-an-unsigned-app). |
+| Windows: *"Windows protected your PC"* | Click **More info → Run anyway**. |
+| *"Cutroom is open"* or *"Access is denied"* during install or setup | Quit Cutroom, then run the command again. |
+| Cutroom shows old or missing projects | Another copy of Cutroom is still running in the background. Quit it (Activity Monitor or Task Manager → `cutroom`), then reopen. |
+| Rendering or captions fail | In Cutroom: **Settings → System check → Install everything**. |
+| The AI director doesn't respond | **Settings → AI director**: check that your agent shows **Installed**, then press **Sign in**. |
+| `gh: command not found` | Install the GitHub CLI: `brew install gh` (Mac) or `winget install GitHub.cli` (Windows), then run `gh auth login`. |
+| Windows setup: *"path is too long"* | Move the code folder somewhere shorter, such as `C:\Users\you\Cutroom-src`, and run setup again. |
+| Windows setup stops at Visual Studio Build Tools | Approve the admin prompt. Rust needs Microsoft's C++ build tools (a one-time install of a few GB). |
+| Mac setup stops at Command Line Tools | Click **Install** in Apple's dialog, wait for it to finish, then run setup again. |
+| `pnpm` or `cargo`: *command not found* | You only need these for development. Open a new terminal; on a Mac, also run `export PATH="$PWD/.runtime/node/bin:$HOME/.cargo/bin:$PATH"`. |
 
-**Recording on Mac:** the Capture tab records on Windows only for now. Record with QuickTime or OBS and upload the file. Everything else works the same on both.
+**Recording on a Mac:** the Capture tab records on Windows only for now. On a Mac, record with QuickTime or OBS and upload the file. Everything else works the same on both.
+
+### Opening an unsigned app
+
+Cutroom isn't signed with an Apple or Microsoft certificate yet. The one-command install (Option 1) avoids these steps. If you downloaded the installer in a browser:
+
+- **Mac:** open the `.dmg` and drag **Cutroom Studio** to **Applications**. The first time you open it, macOS blocks it: open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** and confirm. Or run this once in Terminal:
+  ```bash
+  xattr -cr "/Applications/Cutroom Studio.app"
+  ```
+- **Windows:** run the `setup.exe`. If SmartScreen appears, click **More info → Run anyway**. It installs for your user only, with no admin prompt.
 
 ---
 
@@ -81,7 +223,13 @@ pnpm doctor     # show which runtime programs are installed
 ./target/release/cutroom setup codex      # install an AI agent: claude, agy or codex
 ```
 
-CI runs the tests on macOS and Windows for every push and PR. To publish downloadable installers, push a tag (`git tag v0.2.0 && git push --tags`). The **Release** workflow builds the Apple Silicon, Intel and Windows installers and attaches them to a draft release. Installed copies keep their projects in `~/Cutroom`.
+### Releasing
+
+Push a version tag (`git tag v0.2.0 && git push --tags`). The **Release** workflow builds the Apple Silicon, Intel and Windows installers and attaches them to a draft release. Publish the draft on GitHub, and the one-command app install picks it up.
+
+GitHub Actions also runs:
+- **CI** on every push and PR: tests and builds on macOS and Windows.
+- **Install test** on PRs that change the installers: a full one-command source install on a clean Mac, checking that the app starts. Run it from the Actions tab to also test the app installers on macOS and Windows against the latest release.
 
 ### How it fits together
 
@@ -92,13 +240,14 @@ crates/vh-mcp      `cutroom-mcp`: stdio MCP server the AI agent uses (cutroom_se
 apps/studio        React 19 + Vite UI
 apps/desktop       Tauri v2 shell; starts the engine (installed builds copy skills/assets to ~/Cutroom)
 workers/ts         Playwright workers (motion graphics, website capture, slides)
-workers/py         transcription (Parakeet ONNX), SFX and helper scripts
+workers/py         transcription (Parakeet ONNX), voiceover, SFX and helper scripts
 skills/            style packs and workflow skills the AI director reads
 assets/            royalty-free music and SFX, style previews, app icon
-scripts/           setup, start, dev and bundle scripts; install.sh / install.ps1 are the one-line installers
+scripts/           setup, start, dev and bundle scripts
+install*.sh/.ps1   one-command installers: install-app.* installs a release, install.* builds from source
 ```
 
-Runtime tools are installed into `.runtime/`: FFmpeg (static build), Node.js (checksum-verified), uv, and Python 3.12 in `workers/py/.venv`. The engine adds them to `PATH` for everything it launches, including your AI agent.
+Runtime tools are installed into `.runtime/` (or `~/Cutroom/.runtime` for the installed app): FFmpeg (static build), Node.js (checksum-verified), uv, and Python 3.12 for the transcription engine. The engine adds them to `PATH` for everything it launches, including your AI agent.
 
 ### Private, per-machine files (never committed)
 

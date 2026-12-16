@@ -11,6 +11,21 @@ You are an AI coding agent (Claude Code, Antigravity, Codex or similar) helping 
 - Don't edit the repo's files and don't commit anything. If a step fails, read the error, fix the cause if it's environmental (missing tool, closed app, network), and re-run the same script. The scripts are safe to re-run.
 - Setup takes **10–20 minutes** the first time (compiling plus about 1 GB of downloads). Run it in the background or with a long timeout, and check its log rather than assuming it hung.
 
+## 0. Choose the install type
+
+Ask the user which they want, if it isn't clear:
+
+- **The app (recommended for most people).** Installs the ready-made app in about 2 minutes, with nothing to compile. Needs a published release on GitHub, and while the repo is private, the GitHub CLI (`gh`) signed in. Check with `gh auth status`; if it isn't signed in, ask the user to run `gh auth login` themselves, because it opens a browser.
+
+  | OS | Command |
+  |---|---|
+  | macOS | `gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/videoharness/contents/install-app.sh \| bash` |
+  | Windows (PowerShell) | `gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/videoharness/contents/install-app.ps1 \| Out-String \| iex` |
+
+  Set `CUTROOM_NO_LAUNCH=1` to skip opening the app at the end. If it reports that no release exists, use the source install instead. When it succeeds, skip to step 5: the installed app sets up FFmpeg and the other tools from its welcome screen (**Install everything**). Projects are saved in `~/Cutroom/projects`.
+
+- **From source.** Needed to change Cutroom or to run unreleased work. Takes 10–20 minutes. Continue with step 1.
+
 ## 1. Get the code
 
 - If the user already downloaded or cloned the repo, use that folder. A downloaded ZIP unzips to a folder named `videoharness-master`.
@@ -47,6 +62,7 @@ Known pauses and errors:
 - **Visual Studio Build Tools** (Windows): an admin prompt appears and the install takes several minutes. Ask the user to approve it.
 - **"Cutroom is open"**: ask the user to close Cutroom, then re-run.
 - **"winget isn't available"** (Windows): ask the user to install **App Installer** from the Microsoft Store, then re-run.
+- **"This folder's path is too long"** (Windows): move the repo folder somewhere shorter, such as `%USERPROFILE%\Cutroom-src`, and re-run.
 - **Network errors while downloading**: re-run; downloads are retried and finished steps are skipped.
 
 ## 4. Verify
@@ -67,7 +83,7 @@ Cutroom's AI director runs on whichever agent CLI the user already pays for. Don
 ./target/release/cutroom setup codex     # Codex CLI (ChatGPT plan)
 ```
 
-They also can do this, and sign in, from Cutroom's welcome screen. Signing in happens once, in a terminal the app opens for them.
+With the installed app, the user does this from Cutroom's welcome screen instead: **Install**, then **Sign in**. With a source install they can also do it there. Signing in happens once, in a terminal the app opens for them.
 
 ## 6. Tell the user
 
@@ -75,6 +91,6 @@ Finish with a short summary:
 - **How to open Cutroom:**
   - macOS: Applications → Cutroom Studio, or double-click `Cutroom.command`.
   - Windows: Start menu or Desktop → Cutroom Studio, or double-click `Cutroom.cmd`.
-- **Where their projects are saved:** the `projects` folder inside the repo folder (give the full path).
+- **Where their projects are saved:** for a source install, the `projects` folder inside the repo folder; for the installed app, `~/Cutroom/projects` (give the full path).
 - **What's left:** pick or sign in to an AI director on the welcome screen, if they haven't.
 - **Recording on macOS:** the Capture tab records on Windows only for now. On a Mac they can record with QuickTime and upload the file.
