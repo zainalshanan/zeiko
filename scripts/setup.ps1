@@ -27,6 +27,10 @@ function Winget-Install([string]$id, [string[]]$extra = @()) {
 
 Refresh-Path
 
+# Rebuilding replaces the app's files, which Windows can't do while Cutroom is open.
+$running = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^cutroom' -and $_.Path -and $_.Path.StartsWith($Root, [StringComparison]::OrdinalIgnoreCase) }
+if ($running) { Fail "Cutroom is open. Close it (and any Cutroom window in the taskbar), then run setup again." }
+
 # 1. C++ build tools (Rust needs the MSVC linker) ------------------------------------------------
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $hasMsvc = (Test-Path $vswhere) -and (& $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
@@ -91,7 +95,31 @@ Exec 'cargo' @('build', '--release', '--manifest-path', 'apps\desktop\src-tauri\
 Say "Installing FFmpeg, the headless browser and the transcription engine"
 Exec "$Root\target\release\cutroom.exe" @('setup')
 
+# 7. Shortcuts + launch ---------------------------------------------------------------------------------
+$App = "$Root\apps\desktop\src-tauri\target\release\cutroom-studio.exe"
+Say "Adding Cutroom Studio to the Start menu and Desktop"
+$shell = New-Object -ComObject WScript.Shell
+$places = @(
+  [Environment]::GetFolderPath('Desktop'),
+  (Join-Path ([Environment]::GetFolderPath('StartMenu')) 'Programs')
+)
+foreach ($dir in $places) {
+  if (-not $dir) { continue }
+  $lnk = $shell.CreateShortcut((Join-Path $dir 'Cutroom Studio.lnk'))
+  $lnk.TargetPath = $App
+  $lnk.WorkingDirectory = $Root
+  $lnk.IconLocation = "$App,0"
+  $lnk.Description = 'Cutroom Studio'
+  $lnk.Save()
+}
+
 Say "Cutroom is ready."
-Write-Host "    Start it with:  pnpm start      (or double-click Cutroom.cmd)"
-Write-Host "    AI director:    pick Claude Code, Antigravity or Codex on the welcome screen (Settings > AI director)"
-Write-Host "                    or from here:  .\target\release\cutroom.exe setup claude   (or agy, codex)"
+Write-Host "    App:       Start menu or Desktop > Cutroom Studio (or double-click Cutroom.cmd)"
+Write-Host "    Projects:  $Root\projects"
+Write-Host "    AI agent:  pick Claude Code, Antigravity or Codex on the welcome screen"
+Write-Host "               (or here: .\target\release\cutroom.exe setup claude   - or agy, codex)"
+
+if (-not $env:CUTROOM_NO_LAUNCH) {
+  Say "Opening Cutroom Studio"
+  Start-Process -FilePath $App -WorkingDirectory $Root
+}

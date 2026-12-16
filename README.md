@@ -2,77 +2,105 @@
 
 An AI video studio for short-form content. Record or upload, tell your AI director what you want, and export finished videos, all rendered on your own computer.
 
-Cutroom works with the AI agent you already pay for: **Claude Code**, **Antigravity CLI** or **Codex CLI**. You don't need API keys.
+Cutroom works with the AI agent you already pay for: **Claude Code**, **Antigravity** or **Codex**. You don't need API keys.
+
+## Quick start
+
+Takes about 15 minutes the first time, mostly waiting.
+
+1. **Get the code.** On GitHub, click the green **Code** button → **Download ZIP**, then unzip it. Or clone it with `git clone`.
+2. **Run setup.** In the folder:
+   - **Mac:** double-click **`Setup.command`**. The first time, macOS may block it: right-click → **Open** → **Open**.
+   - **Windows:** double-click **`Setup.cmd`**. If Windows warns you, click **More info → Run anyway**.
+
+   Setup installs everything it needs, builds Cutroom and opens it when it's done.
+3. **Choose your AI director** on the welcome screen: Claude Code, Antigravity or Codex. Press **Install** if needed, then **Sign in** once.
+
+**Next time,** open Cutroom from **Applications → Cutroom Studio** (Mac) or the **Start menu / Desktop** (Windows). You can also double-click `Cutroom.command` / `Cutroom.cmd` in the folder.
+
+> **Where things live:** the app is built inside this folder, and your projects are saved in its `projects` folder. Keep the folder where it is. If you move it, run setup again so the shortcut follows.
+
+## Other ways to install
+
+### One command
+
+The code goes to `~/Cutroom-src` and setup runs straight after. While the repo is private, this needs the [GitHub CLI](https://cli.github.com) signed in (`gh auth login`).
+
+**Mac / Linux (Terminal):**
+
+```bash
+gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/videoharness/contents/install.sh | bash
+```
+
+**Windows (PowerShell):**
+
+```powershell
+gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/videoharness/contents/install.ps1 | Out-String | iex
+```
+
+### Ask your AI agent to install it
+
+Paste this into Claude Code, Antigravity or Codex:
+
+```text
+Install Cutroom Studio on this computer. The code is at https://github.com/zainalshanan/videoharness
+(if I've already downloaded it, it's in this folder: <paste the folder path, or delete this line>).
+Read INSTALL_WITH_AI.md in the repo and follow it step by step. Tell me before anything needs my
+approval, and finish by telling me how to open Cutroom and where my projects are saved.
+```
+
+If your agent can't reach the private repo, download the ZIP first and give it the folder path. The agent follows [INSTALL_WITH_AI.md](INSTALL_WITH_AI.md).
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| Mac: *"cannot be opened because it is from an unidentified developer"* | Right-click the file → **Open** → **Open**. Or in Terminal: `bash scripts/setup.sh` |
+| Windows: *"Windows protected your PC"* or a security warning | Click **More info → Run anyway** (or **Run**) |
+| Setup says *"Cutroom is open"* or *"Access is denied"* | Close Cutroom, then run setup again |
+| Cutroom shows old or missing projects | Another copy of Cutroom is still running in the background. Quit it (Activity Monitor / Task Manager → `cutroom`), then reopen |
+| `pnpm` or `cargo`: *command not found* | You don't need them to use Cutroom; use the shortcut or `Cutroom.command` / `Cutroom.cmd`. For development, open a new terminal; on Mac, also run `export PATH="$PWD/.runtime/node/bin:$HOME/.cargo/bin:$PATH"` |
+| Rendering or captions fail | In Cutroom: **Settings → System check → Install everything** |
+| Windows: setup stops at Visual Studio Build Tools | Approve the admin prompt. Rust needs Microsoft's C++ build tools (one-time, a few GB) |
+| Mac: setup stops at Command Line Tools | Click **Install** in Apple's dialog, wait for it to finish, then run setup again |
+
+**Recording on Mac:** the Capture tab records on Windows only for now. Record with QuickTime or OBS and upload the file. Everything else works the same on both.
 
 ---
 
-## Install the app (easiest)
-
-1. Download the installer for your computer from the repo's **Releases** page. For a test build, use **Actions → Release → latest run → Artifacts**.
-   - Mac: `Cutroom Studio_x.y.z_aarch64.dmg` (Apple Silicon) or `_x64.dmg` (Intel)
-   - Windows: `Cutroom Studio_x.y.z_x64-setup.exe`
-2. Open it.
-   - **Mac:** builds aren't notarized yet. The first time, right-click the app → **Open** → **Open**. If macOS says the app is "damaged", run `xattr -cr "/Applications/Cutroom Studio.app"` once.
-   - **Windows:** if SmartScreen appears, click **More info → Run anyway**.
-3. The welcome screen walks you through the rest:
-   - **Check your setup → Install everything** downloads FFmpeg, Node.js, a headless browser and the transcription engine. No admin password is needed, and it takes a few minutes.
-   - **Choose your AI director:** install Claude Code, Antigravity or Codex with one click, then press **Sign in** once.
-
-Your projects, styles and downloads live in **`~/Cutroom`** (`C:\Users\<you>\Cutroom` on Windows). Set `CUTROOM_HOME` to use another folder.
-
-## Build from source
-
-Clone the repo, then run one setup command. It installs the build tools (Rust, Node, pnpm), builds everything, and downloads the programs Cutroom renders with. It's safe to re-run.
-
-| | Run once | Then start Cutroom |
-|---|---|---|
-| **macOS** | `bash scripts/setup.sh` (or double-click `Setup.command`) | `pnpm start` (or double-click `Cutroom.command`) |
-| **Windows** | double-click `Setup.cmd` | `pnpm start` (or double-click `Cutroom.cmd`) |
-
-The first build takes 5–10 minutes. On Windows, setup also installs the Visual Studio C++ Build Tools that Rust needs, which asks for admin approval once.
-
-### Developer commands
+## For developers
 
 ```bash
-pnpm dev        # engine (cargo, debug) + studio UI with hot reload at http://localhost:5173
+pnpm dev        # engine (debug) + studio UI with hot reload at http://localhost:5173
 pnpm start      # incremental release build, then open the desktop app
 pnpm test       # Rust tests + UI type-check
 pnpm bundle     # build an installer for this machine (.dmg / setup .exe)
 pnpm doctor     # show which runtime programs are installed
 
-./target/release/cutroom setup            # install missing FFmpeg / Node / browser / ASR
+./target/release/cutroom setup            # install missing FFmpeg / Node / browser / transcription
 ./target/release/cutroom setup codex      # install an AI agent: claude, agy or codex
 ```
 
-### Releasing
+CI runs the tests on macOS and Windows for every push and PR. To publish downloadable installers, push a tag (`git tag v0.2.0 && git push --tags`). The **Release** workflow builds the Apple Silicon, Intel and Windows installers and attaches them to a draft release. Installed copies keep their projects in `~/Cutroom`.
 
-Push a tag (`git tag v0.2.0 && git push --tags`). The **Release** workflow builds the Apple Silicon, Intel and Windows installers on GitHub's machines and attaches them to a draft release. CI runs the tests on macOS and Windows for every push.
-
----
-
-## How it fits together
+### How it fits together
 
 ```
 crates/vh-core     engine: compositor, transcripts, agent harness, style packs, setup/installer
 crates/vh-cli      `cutroom`: CLI + local API server (port 4747)
 crates/vh-mcp      `cutroom-mcp`: stdio MCP server the AI agent uses (cutroom_search / cutroom_execute)
 apps/studio        React 19 + Vite UI
-apps/desktop       Tauri v2 shell; starts the engine and, when installed, copies skills/assets to ~/Cutroom
+apps/desktop       Tauri v2 shell; starts the engine (installed builds copy skills/assets to ~/Cutroom)
 workers/ts         Playwright workers (motion graphics, website capture, slides)
 workers/py         transcription (Parakeet ONNX), SFX and helper scripts
 skills/            style packs and workflow skills the AI director reads
 assets/            royalty-free music and SFX, style previews, app icon
-scripts/           setup, start, dev and bundle scripts
+scripts/           setup, start, dev and bundle scripts; install.sh / install.ps1 are the one-line installers
 ```
 
-Tools are installed into `.runtime/` inside the workspace: FFmpeg (static build), Node.js (checksum-verified), uv, plus Python 3.12 in `workers/py/.venv`. The engine adds them to `PATH` for everything it launches, including your AI agent.
+Runtime tools are installed into `.runtime/`: FFmpeg (static build), Node.js (checksum-verified), uv, and Python 3.12 in `workers/py/.venv`. The engine adds them to `PATH` for everything it launches, including your AI agent.
 
-## Platform notes
-
-- **Recording** in the Capture tab currently uses Windows capture devices. On a Mac, record with QuickTime or OBS and upload the file. Upload, the director, editing and export work on both platforms.
-- **Linux** builds from source with `scripts/setup.sh` once the [Tauri system packages](https://v2.tauri.app/start/prerequisites/#linux) are installed.
-
-## Private, per-machine files (never committed)
+### Private, per-machine files (never committed)
 
 `brand.json`, `NOTES.md`, `blacklist.md`, `integrations.json` (MCP API keys), `cutroom_settings.json`, `workspace_folders.json`, `cutroom_devices.json`, `.runtime/` and everything in `projects/`.
 

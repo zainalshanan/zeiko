@@ -11,6 +11,11 @@ die() { printf "\n\033[1;31m✗\033[0m %s\n" "$*" >&2; exit 1; }
 OS="$(uname -s)"
 ARCH="$(uname -m)"
 
+# Rebuilding replaces the app's files; do it with Cutroom closed.
+if pgrep -f "$ROOT/(target|apps/desktop/src-tauri/target)/release/cutroom" >/dev/null 2>&1; then
+  die "Cutroom is open. Quit it (Cutroom Studio → Quit), then run setup again."
+fi
+
 # 1. Compiler toolchain --------------------------------------------------------------------------
 if [ "$OS" = "Darwin" ] && ! xcode-select -p >/dev/null 2>&1; then
   say "Installing Apple's Command Line Tools (a system window will open)"
@@ -84,7 +89,64 @@ say "Installing FFmpeg, the headless browser and the transcription engine"
 ./target/release/cutroom setup
 
 chmod +x Cutroom.command Setup.command 2>/dev/null || true
+
+# 6. Shortcut + launch ----------------------------------------------------------------------------------
+APP_BIN="$ROOT/apps/desktop/src-tauri/target/release/cutroom-studio"
+if [ "$OS" = "Darwin" ]; then
+  # A small launcher app in ~/Applications so Cutroom shows up in Launchpad, Spotlight and the Dock.
+  say "Adding Cutroom Studio to your Applications folder"
+  LAUNCHER="$HOME/Applications/Cutroom Studio.app"
+  rm -rf "$LAUNCHER"
+  mkdir -p "$LAUNCHER/Contents/MacOS" "$LAUNCHER/Contents/Resources"
+  cp apps/desktop/src-tauri/icons/icon.icns "$LAUNCHER/Contents/Resources/icon.icns"
+  cat > "$LAUNCHER/Contents/MacOS/cutroom-launcher" <<EOF
+#!/bin/bash
+cd "$ROOT" || exit 1
+exec "$APP_BIN"
+EOF
+  chmod +x "$LAUNCHER/Contents/MacOS/cutroom-launcher"
+  cat > "$LAUNCHER/Contents/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Cutroom Studio</string>
+  <key>CFBundleDisplayName</key><string>Cutroom Studio</string>
+  <key>CFBundleIdentifier</key><string>studio.cutroom.launcher</string>
+  <key>CFBundleExecutable</key><string>cutroom-launcher</string>
+  <key>CFBundleIconFile</key><string>icon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+EOF
+  touch "$LAUNCHER"
+elif [ "$OS" = "Linux" ]; then
+  mkdir -p "$HOME/.local/share/applications"
+  cat > "$HOME/.local/share/applications/cutroom-studio.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Cutroom Studio
+Exec="$APP_BIN"
+Path=$ROOT
+Icon=$ROOT/apps/desktop/src-tauri/icons/icon.png
+Categories=AudioVideo;Video;
+EOF
+fi
+
 say "Cutroom is ready."
-echo "    Start it with:  pnpm start      (or double-click Cutroom.command in Finder)"
-echo "    AI director:    pick Claude Code, Antigravity or Codex on the welcome screen (Settings → AI director)"
-echo "                    or from here:  ./target/release/cutroom setup claude   (or agy, codex)"
+echo "    App:       $([ "$OS" = "Darwin" ] && echo "Applications → Cutroom Studio (or double-click Cutroom.command)" || echo "double-click Cutroom.command, or run $APP_BIN")"
+echo "    Projects:  $ROOT/projects"
+echo "    AI agent:  pick Claude Code, Antigravity or Codex on the welcome screen"
+echo "               (or here: ./target/release/cutroom setup claude   — or agy, codex)"
+
+if [ -z "${CUTROOM_NO_LAUNCH:-}" ]; then
+  say "Opening Cutroom Studio"
+  if [ "$OS" = "Darwin" ]; then
+    open "$HOME/Applications/Cutroom Studio.app"
+  else
+    (cd "$ROOT" && nohup "$APP_BIN" >/dev/null 2>&1 &)
+  fi
+fi
