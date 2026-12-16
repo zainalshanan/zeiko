@@ -8,7 +8,6 @@ import {
   Loader2,
   Minus,
   Redo2,
-  SlidersHorizontal,
   Sparkles,
   Square,
   SquarePen,
@@ -18,7 +17,6 @@ import {
 } from "lucide-react";
 import { AiDirectorRail } from "./AiDirectorRail";
 import { BrandMemoryModal } from "./BrandMemoryModal";
-import { EditInspector, type InspectorSection } from "./EditInspector";
 import { ExportView } from "./ExportView";
 import { FilePreviewModal } from "./FilePreviewModal";
 import { HomeView } from "./HomeView";
@@ -38,10 +36,6 @@ import {
   normalizeEditPlan,
   type AgentActivityStep,
   type AgentStreamEvent,
-  type AssetReviewItem,
-  type AssetVerdict,
-  type AudioLibraryItem,
-  type CaptionPreset,
   type ChatMsg,
   type CliAgent,
   type DirectorContextPin,
@@ -218,18 +212,15 @@ export const App: React.FC = () => {
   );
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("ai");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readPref("cutroom.sidebar", "open") === "collapsed");
-  const [rightTab, setRightTab] = useState<"director" | "properties">("director");
-  const [inspectorSection, setInspectorSection] = useState<InspectorSection>("media");
+  const [rightTab, setRightTab] = useState<"director">("director");
   const [projectDetails, setProjectDetails] = useState<ProjectSummary[]>([]);
   const [requestedRecMode, setRequestedRecMode] = useState<RecMode | null>(null);
   const [runningProjects, setRunningProjects] = useState<string[]>([]);
-  const [assetReview, setAssetReview] = useState<AssetReviewItem[]>([]);
   const [saveStyleFor, setSaveStyleFor] = useState<string | null>(null);
   /** A director prompt to send once a given project is open (e.g. writing a saved style's guide). */
   const [pendingPrompt, setPendingPrompt] = useState<{ project: string; text: string } | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(() => readPref("cutroom.onboarded", "") !== "1");
   const [qa, setQa] = useState<QaReport | null>(null);
-  const [audioLibrary, setAudioLibrary] = useState<AudioLibraryItem[]>([]);
 
   const [editPlan, setEditPlan] = useState<EditPlan>(DEFAULT_EDIT_PLAN);
   const [planDirty, setPlanDirty] = useState(false);
@@ -253,8 +244,6 @@ export const App: React.FC = () => {
   const [previewFile, setPreviewFile] = useState<{ path: string; line?: number } | null>(null);
   const [slideAssets, setSlideAssets] = useState<SlideAsset[]>([]);
 
-  const [showImportDrawer, setShowImportDrawer] = useState(false);
-  const [showEngines, setShowEngines] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showStyleGallery, setShowStyleGallery] = useState(false);
   const [showBrandMemory, setShowBrandMemory] = useState(false);
@@ -287,11 +276,6 @@ export const App: React.FC = () => {
   const zoomRangeDragStartRef = useRef<ZoomKeyframe[] | null>(null);
   const zoomPointDragStartRef = useRef<ZoomKeyframe[] | null>(null);
 
-  // Website proof capture (Record Import Drawer)
-  const [captureUrl] = useState("");
-  const [capturePreset] = useState("mobile-9x16");
-  const [captureDuration] = useState(8);
-
   // AI Director
   const [chatInput, setChatInput] = useState("");
   const [chatBusy, setChatBusy] = useState(false);
@@ -302,7 +286,6 @@ export const App: React.FC = () => {
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [queuedPrompts, setQueuedPrompts] = useState<string[]>([]);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const editPlanRef = useRef<EditPlan>(DEFAULT_EDIT_PLAN);
   const masterBaseUrlRef = useRef<string>("");
   const scaleSaveTimerRef = useRef<number | null>(null);
@@ -313,38 +296,6 @@ export const App: React.FC = () => {
   const notify = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 3600);
-  };
-
-  const loadAudioLibrary = async () => {
-    try {
-      const res = await fetch(`${API}/api/audio-library`).then((r) => r.json());
-      const mapItems = (
-        arr: unknown,
-        category: "sfx" | "music"
-      ): AudioLibraryItem[] => {
-        if (!Array.isArray(arr)) return [];
-        return arr.map((raw) => {
-          const item = raw as {
-            name?: string;
-            filename?: string;
-            file?: string;
-            url?: string;
-            size_bytes?: number;
-          };
-          const file = item.filename || item.file || item.name || "";
-          return {
-            name: item.name || stripExt(file),
-            file,
-            url: item.url || `/assets/${category}/${file}`,
-            category,
-            size_bytes: item.size_bytes,
-          };
-        });
-      };
-      setAudioLibrary([...mapItems(res?.sfx, "sfx"), ...mapItems(res?.music, "music")]);
-    } catch {
-      // Optional while server starts
-    }
   };
 
   const loadMeta = async () => {
@@ -384,7 +335,6 @@ export const App: React.FC = () => {
         if (list.includes(last)) setActiveName(last);
         else setView("home");
       }
-      await loadAudioLibrary();
     } catch {
       notify("Can't reach the Cutroom engine. Starting it can take a few seconds…");
     }
@@ -504,12 +454,6 @@ export const App: React.FC = () => {
     setQaSheetIndex((cur) => (cur < nextQaSheets.length ? cur : 0));
     setQaSheetVersion(Date.now());
     setSlideAssets(normalizeSlideAssets(name, filesTyped.slides ?? snap.slides));
-    fetch(`${API}/api/projects/${encodeURIComponent(name)}/asset-review`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (activeNameRef.current === name) setAssetReview(Array.isArray(d?.assets) ? d.assets : []);
-      })
-      .catch(() => {});
     fetch(`${API}/api/projects/${encodeURIComponent(name)}/versions`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
@@ -1043,12 +987,6 @@ export const App: React.FC = () => {
     setPlanDirty(true);
   };
 
-  const handleSelectClip = (filename: string, url: string) => {
-    setSelectedSourceFile(filename);
-    setSelectedVideoUrl(url);
-    handleUpdateEditPlan({ source_file: filename }, true);
-  };
-
   /** Pop out the true native OS Floating Eye-Line Teleprompter window outside Cutroom */
   const handlePopOutPrompter = async () => {
     if (!activeName) {
@@ -1096,7 +1034,6 @@ export const App: React.FC = () => {
       if (/\.(mp4|mov|webm|mkv)$/i.test(data.filename) || isAudioFilename(data.filename)) {
         handleUpdateEditPlan({ source_file: data.filename }, true);
       }
-      setShowImportDrawer(false);
       setWorkspace("edit");
       setStageMode(data.auto_subtitled ? "transcript" : "rendered");
       notify(`Imported ${data.filename}`);
@@ -1105,58 +1042,6 @@ export const App: React.FC = () => {
     } finally {
       setBusy(false);
       setBusyLabel("");
-    }
-  };
-
-  const handleCaptureWebsite = async (urlArg?: string, presetArg?: string, durArg?: number) => {
-    const targetUrl = (urlArg ?? captureUrl).trim();
-    const targetPreset = presetArg ?? capturePreset;
-    const targetDur = durArg ?? captureDuration;
-    if (!activeName || !targetUrl || busy) return;
-    setBusy(true);
-    setBusyLabel("Capturing live 60fps website…");
-    notify(`Capturing 60fps proof of ${targetUrl}...`);
-    try {
-      const res = await fetch(`${API}/api/projects/${encodeURIComponent(activeName)}/capture-url`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          url: targetUrl,
-          preset: targetPreset,
-          duration_sec: targetDur,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(typeof data === "string" ? data : JSON.stringify(data));
-      await loadProject(activeName);
-      if (data.filename) {
-        setSelectedSourceFile(data.filename);
-        setSelectedVideoUrl(`/media/${activeName}/raw/${data.filename}`);
-      }
-      setShowImportDrawer(false);
-      setWorkspace("edit");
-      notify(`Captured ${data.filename}`);
-    } catch (e) {
-      notify(`Capture failed: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setBusy(false);
-      setBusyLabel("");
-    }
-  };
-
-  const handleDeleteFile = async (filename: string) => {
-    if (!activeName) return;
-    const res = await fetch(
-      `${API}/api/projects/${encodeURIComponent(activeName)}/files/${encodeURIComponent(filename)}`,
-      { method: "DELETE" }
-    );
-    if (res.ok) {
-      if (selectedSourceFile === filename) {
-        setSelectedSourceFile("");
-        setSelectedVideoUrl("");
-      }
-      await loadProject(activeName);
-      notify(`Deleted ${filename}`);
     }
   };
 
@@ -1433,56 +1318,6 @@ export const App: React.FC = () => {
       notify("Removed visual FX");
     }
     handleSelectItem(null);
-  };
-
-  const handleApplyZooms = async () => {
-    const src =
-      selectedSourceFile ||
-      editPlanRef.current.source_file ||
-      rawFiles.find((f) => /\.(mp4|mov|webm)$/i.test(f.name))?.name;
-    if (!activeName || !src || busy) return;
-    setBusy(true);
-    setBusyLabel("Baking smooth camera zooms…");
-    try {
-      const res = await fetch(`${API}/api/projects/${encodeURIComponent(activeName)}/apply-zooms`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source_file: src }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(String(data));
-      setSelectedVideoUrl(`${data.url}?t=${Date.now()}`);
-      await loadProject(activeName);
-      notify(`Smooth zoomed clip ready: ${data.filename}`);
-    } catch (e) {
-      notify(`Zoom failed: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setBusy(false);
-      setBusyLabel("");
-    }
-  };
-
-  const handleFetchSfx = async (query: string) => {
-    const clean = query.trim();
-    if (!clean) return;
-    const slug =
-      clean
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "_")
-        .replace(/^_+|_+$/g, "") || "custom_sfx";
-    try {
-      const res = await fetch(`${API}/api/audio-library/fetch`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: clean, name: slug, kind: "sfx" }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(typeof data === "string" ? data : JSON.stringify(data));
-      await loadAudioLibrary();
-      notify(`Downloaded SFX: ${data.filename || slug}`);
-    } catch (e) {
-      notify(`SFX fetch failed: ${e instanceof Error ? e.message : String(e)}`);
-    }
   };
 
   const handleRenderMaster = async () => {
@@ -1880,7 +1715,6 @@ export const App: React.FC = () => {
             },
           ]);
           await loadProject(targetProject, { forceRefreshMaster: true, resetDirty: true });
-          await loadAudioLibrary();
           // Sync persisted history to pick up the turn's revert checkpoint_id without ever wiping newer local messages
           try {
             const hRes = await fetch(`${API}/api/projects/${encodeURIComponent(targetProject)}/agent/history`);
@@ -2058,7 +1892,6 @@ export const App: React.FC = () => {
           },
         ]);
         await loadProject(targetProject, { forceRefreshMaster: true, resetDirty: true });
-        await loadAudioLibrary();
         return;
       }
 
@@ -2117,7 +1950,6 @@ export const App: React.FC = () => {
           },
         ]);
         await loadProject(targetProject, { forceRefreshMaster: true, resetDirty: true });
-        await loadAudioLibrary();
       }
     } catch (e) {
       if (controller.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
@@ -2338,19 +2170,25 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleOverrideVerdict = async (file: string, verdict: AssetVerdict | "") => {
+  const [transcodingFormat, setTranscodingFormat] = useState<string | null>(null);
+  const handleTranscodeExport = async (format: "prores" | "webm" | "wav" | "mp3") => {
+    if (!activeName) return;
+    setTranscodingFormat(format);
     try {
-      const res = await fetch(`${API}/api/projects/${encodeURIComponent(activeName)}/asset-review`, {
+      const current = masterBaseUrlRef.current?.split("?")[0] ?? "";
+      const renderFile = current.includes("/renders/") ? decodeURIComponent(current.split("/renders/").pop() ?? "") : "";
+      const res = await fetch(`${API}/api/projects/${encodeURIComponent(activeName)}/transcode`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ file, verdict }),
+        body: JSON.stringify({ format, render_file: renderFile || undefined }),
       });
       if (!res.ok) throw new Error(await res.text());
       const d = await res.json();
-      setAssetReview(Array.isArray(d?.assets) ? d.assets : []);
-      notify(verdict ? `The director will ${verdict} ${file}.` : `Back to the director's call for ${file}.`);
+      notify(`Exported ${d.filename} to renders/`);
     } catch (e) {
-      notify(`Couldn't save that: ${e instanceof Error ? e.message : String(e)}`);
+      notify(`Export failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setTranscodingFormat(null);
     }
   };
 
@@ -2761,15 +2599,6 @@ export const App: React.FC = () => {
                   <Bot size={15} /> Director
                   {chatBusy && <span className="status-dot busy" />}
                 </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={rightTab === "properties"}
-                  className={`panel-tab ${rightTab === "properties" ? "active" : ""}`}
-                  onClick={() => setRightTab("properties")}
-                >
-                  <SlidersHorizontal size={15} /> Properties
-                </button>
                 <span className="spacer" />
                 {rightTab === "director" && messages.length > 0 && (
                   <button
@@ -2831,46 +2660,6 @@ export const App: React.FC = () => {
                   focusComposerSeq={focusComposerSeq}
                 />
               </div>
-              <div className="right-panel-body" style={{ display: rightTab === "properties" ? "flex" : "none" }}>
-                <EditInspector
-                  apiBase={API}
-                  section={inspectorSection}
-                  onSectionChange={setInspectorSection}
-                  rawFiles={rawFiles}
-                  selectedSourceFile={selectedSourceFile}
-                  editPlan={editPlan}
-                  zooms={zoomKeyframes}
-                  playheadMs={playheadMs}
-                  audioLibrary={audioLibrary}
-                  busy={busy}
-                  onSelectClip={handleSelectClip}
-                  onDeleteClip={handleDeleteFile}
-                  onTranscribeClip={handleExtractSubtitles}
-                  onUploadFile={handleUploadFile}
-                  onCaptureWebsite={handleCaptureWebsite}
-                  onUpdateEditPlan={handleUpdateEditPlan}
-                  onAddZoomHere={() => {
-                    const defaultScale = isWebcamClip(selectedSourceFile) ? 1.2 : 1.65;
-                    void handleAddZoomAtPoint(0.5, 0.42, playheadMs, defaultScale);
-                    setStageMode("reframe");
-                  }}
-                  onUpdateZoomScale={handleUpdateZoomScale}
-                  onDeleteZoom={handleDeleteZoom}
-                  onSeekZoom={(idx) => {
-                    handleSelectZoomIndex(idx);
-                    const kf = zoomKeyframes[idx];
-                    if (kf) handleSeekMs(kf.start_ms);
-                    setStageMode("reframe");
-                  }}
-                  onBakeSmoothZooms={handleApplyZooms}
-                  onFetchSfx={handleFetchSfx}
-                  assetReview={assetReview}
-                  onOverrideVerdict={(file, verdict) => void handleOverrideVerdict(file, verdict)}
-                  hasRenderedVideo={Boolean(masterUrl)}
-                  remixingAudio={remixingAudio}
-                  onQuickRemixAudio={(v) => void handleQuickRemixAudio(v)}
-                />
-              </div>
             </aside>
           </div>
         )}
@@ -2902,6 +2691,8 @@ export const App: React.FC = () => {
           onExpandSheet={setExpandedQaSheet}
           onOpenFolder={() => void handleOpenRendersFolder()}
           onExportOtio={() => void handleExportOtio()}
+          onTranscodeExport={(f) => void handleTranscodeExport(f)}
+          transcodingFormat={transcodingFormat}
           onSaveAsStyle={() => setSaveStyleFor(activeName)}
           onClose={() => setShowExportModal(false)}
         />

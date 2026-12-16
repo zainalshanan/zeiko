@@ -5494,3 +5494,18 @@ code { font-family: "JetBrains Mono", Consolas, monospace; font-size: 12px; colo
   color: #9b9ba6;
   line-height: 1.4;
 }
+
+.stage-stale-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  cursor: pointer;
+}
+.stage-stale-pill:hover { background: rgba(245, 158, 11, 0.2); }

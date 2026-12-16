@@ -464,6 +464,7 @@ pub async fn run_server(projects_dir: PathBuf, port: u16) -> Result<()> {
         .route("/api/projects/{name}/render-master", post(render_master_api))
         .route("/api/projects/{name}/auto-produce", post(auto_produce_api))
         .route("/api/projects/{name}/export-otio", post(export_otio_api))
+        .route("/api/projects/{name}/transcode", post(transcode_export_api))
         .route("/media/{name}/{*rel}", get(serve_media))
         .route("/assets/{*path}", get(serve_asset))
         .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
@@ -2747,10 +2748,132 @@ async fn export_otio_api(
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let dir = state.projects_dir.join(&name);
     let snap = load_project(&dir).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let tl = if let Some(plan) = MasterRenderRequest::load_edit_plan(&dir) {
+        let fallback_ms = snap
+            .transcript
+            .as_ref()
+            .map(|t| t.duration_ms)
+            .unwrap_or(0);
+        vh_core::timeline::Timeline::from_edit_plan(
+            &dir,
+            &state.harness_root,
+            &name,
+            snap.config.project.fps,
+            &plan,
+            fallback_ms,
+        )
+    } else {
+        snap.timeline.clone()
+    };
+    let otio_json = serde_json::to_string_pretty(&tl.to_otio_json()).unwrap_or_default();
     let out = dir.join("timeline.otio");
-    fs::write(&out, serde_json::to_string_pretty(&snap.timeline.to_otio_json()).unwrap_or_default())
+    fs::write(&out, &otio_json).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let renders_dir = dir.join("renders");
+    let _ = fs::create_dir_all(&renders_dir);
+    let _ = fs::write(renders_dir.join(format!("{name}.otio")), &otio_json);
+    let track_count = tl.tracks.iter().filter(|t| !t.clips.is_empty()).count();
+    let clip_count: usize = tl.tracks.iter().map(|t| t.clips.len()).sum();
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "path": out.to_string_lossy(),
+        "tracks": track_count,
+        "clips": clip_count
+    })))
+}
+
+#[derive(Deserialize)]
+struct TranscodeExportReq {
+    /// "prores" (.mov Apple ProRes 422 HQ for Premiere/DaVinci/FCP) | "webm" (VP9+Opus) | "wav" (48kHz audio) | "mp3" (192k audio)
+    format: String,
+    render_file: Option<String>,
+}
+
+async fn transcode_export_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<TranscodeExportReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
+    }
+    let renders_dir = dir.join("renders");
+    let source_mp4 = if let Some(rf) = req.render_file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let cand = renders_dir.join(rf);
+        if cand.is_file() { Some(cand) } else { None }
+    } else {
+        let mut mp4s: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+        if let Ok(entries) = fs::read_dir(&renders_dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_file()
+                    && p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("mp4")).unwrap_or(false)
+                    && !p.file_name().and_then(|s| s.to_str()).unwrap_or("").starts_with('.')
+                {
+                    let mt = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                    mp4s.push((mt, p));
+                }
+            }
+        }
+        mp4s.sort_by(|a, b| b.0.cmp(&a.0));
+        mp4s.into_iter().next().map(|(_, p)| p)
+    }
+    .ok_or_else(|| (StatusCode::BAD_REQUEST, "Render a video first before exporting other formats".to_string()))?;
+
+    let stem = source_mp4
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("final");
+    let fmt = req.format.trim().to_ascii_lowercase();
+    let (out_name, ff_args): (String, Vec<&str>) = match fmt.as_str() {
+        "prores" | "mov" => (
+            format!("{stem}_prores.mov"),
+            vec![
+                "-c:v", "prores_ks", "-profile:v", "3", "-vendor", "apl0",
+                "-pix_fmt", "yuv422p10le", "-c:a", "pcm_s16le", "-ar", "48000",
+            ],
+        ),
+        "webm" => (
+            format!("{stem}.webm"),
+            vec![
+                "-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-deadline", "realtime", "-cpu-used", "5",
+                "-c:a", "libopus", "-b:a", "128k",
+            ],
+        ),
+        "wav" => (
+            format!("{stem}_audio.wav"),
+            vec!["-vn", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2"],
+        ),
+        "mp3" => (
+            format!("{stem}_audio.mp3"),
+            vec!["-vn", "-c:a", "libmp3lame", "-b:a", "192k", "-ar", "48000"],
+        ),
+        _ => return Err((StatusCode::BAD_REQUEST, format!("Unsupported export format '{fmt}'"))),
+    };
+
+    let out_path = renders_dir.join(&out_name);
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-i", source_mp4.to_string_lossy().as_ref()]);
+    cmd.args(&ff_args);
+    cmd.arg(out_path.to_string_lossy().as_ref());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let out = cmd
+        .output()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(serde_json::json!({ "ok": true, "path": out.to_string_lossy() })))
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, err));
+    }
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "format": fmt,
+        "filename": out_name,
+        "path": out_path.to_string_lossy(),
+        "url": format!("/media/{name}/renders/{out_name}")
+    })))
 }
 
 #[derive(Deserialize)]

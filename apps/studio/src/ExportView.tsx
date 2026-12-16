@@ -41,6 +41,8 @@ interface ExportViewProps {
   onExpandSheet: (url: string) => void;
   onOpenFolder: () => void;
   onExportOtio: () => void;
+  onTranscodeExport?: (format: "prores" | "webm" | "wav" | "mp3") => void;
+  transcodingFormat?: string | null;
   onSaveAsStyle: () => void;
   onClose?: () => void;
 }
@@ -113,6 +115,8 @@ export const ExportView: React.FC<ExportViewProps> = ({
   onExpandSheet,
   onOpenFolder,
   onExportOtio,
+  onTranscodeExport,
+  transcodingFormat,
   onSaveAsStyle,
   onClose,
 }) => {
@@ -297,12 +301,35 @@ export const ExportView: React.FC<ExportViewProps> = ({
           <div className="insp-divider" />
 
           <div className="insp-group">
-            <span className="insp-title">Delivery &amp; Handoff</span>
+            <span className="insp-title">Export Formats &amp; NLE Handoff</span>
+            {onTranscodeExport && (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                {(
+                  [
+                    { id: "prores", label: "ProRes 422 (.mov)", title: "Lossless editing master for Premiere Pro, DaVinci Resolve & Final Cut" },
+                    { id: "webm", label: "WebM (VP9)", title: "Lightweight web & Discord embed format" },
+                    { id: "wav", label: "Audio WAV", title: "Uncompressed 48 kHz stereo audio master" },
+                    { id: "mp3", label: "Audio MP3", title: "Shareable 192 kbps podcast/audio export" },
+                  ] as const
+                ).map((fmt) => (
+                  <button
+                    key={fmt.id}
+                    type="button"
+                    className="btn sm"
+                    disabled={!activeName || !masterUrl || Boolean(transcodingFormat)}
+                    onClick={() => onTranscodeExport(fmt.id)}
+                    title={fmt.title}
+                  >
+                    {transcodingFormat === fmt.id ? <><Loader2 size={12} className="spin" /> Exporting…</> : fmt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <button type="button" className="btn" disabled={!activeName} onClick={onExportOtio} style={{ justifyContent: "flex-start" }}>
+              <FileCode2 size={14} /> Export multi-track timeline (.otio for DaVinci / Premiere)
+            </button>
             <button type="button" className="btn" disabled={!activeName} onClick={onOpenFolder} style={{ justifyContent: "flex-start" }}>
               <FolderOpen size={14} /> Show renders &amp; .srt in folder
-            </button>
-            <button type="button" className="btn" disabled={!activeName} onClick={onExportOtio} style={{ justifyContent: "flex-start" }}>
-              <FileCode2 size={14} /> Export timeline for DaVinci / Premiere (.otio)
             </button>
             <button type="button" className="btn" disabled={!activeName} onClick={onSaveAsStyle} style={{ justifyContent: "flex-start" }}>
               <Palette size={14} /> Save this look as a reusable style

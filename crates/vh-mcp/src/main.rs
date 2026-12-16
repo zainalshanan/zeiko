@@ -1952,9 +1952,29 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
         }
         "export_otio" => {
             let snap = load_project(dir)?;
-            let out = dir.join("timeline.otio");
-            fs::write(&out, serde_json::to_string_pretty(&snap.timeline.to_otio_json())?)?;
-            Ok(json!({ "otio_path": out.to_string_lossy() }))
+            let tl = if let Some(plan) = MasterRenderRequest::load_edit_plan(&abs_dir) {
+                let fallback_ms = snap.transcript.as_ref().map(|t| t.duration_ms).unwrap_or(0);
+                vh_core::timeline::Timeline::from_edit_plan(
+                    &abs_dir,
+                    &harness_root,
+                    &snap.config.project.name,
+                    snap.config.project.fps,
+                    &plan,
+                    fallback_ms,
+                )
+            } else {
+                snap.timeline.clone()
+            };
+            let out = abs_dir.join("timeline.otio");
+            let otio_json = serde_json::to_string_pretty(&tl.to_otio_json())?;
+            fs::write(&out, &otio_json)?;
+            let _ = fs::create_dir_all(abs_dir.join("renders"));
+            let _ = fs::write(abs_dir.join("renders").join("timeline.otio"), &otio_json);
+            Ok(json!({
+                "otio_path": out.to_string_lossy(),
+                "tracks": tl.tracks.iter().filter(|t| !t.clips.is_empty()).count(),
+                "clips": tl.tracks.iter().map(|t| t.clips.len()).sum::<usize>()
+            }))
         }
         other => anyhow::bail!("Unknown Code Mode op: '{other}'"),
     }

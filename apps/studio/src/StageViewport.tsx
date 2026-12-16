@@ -570,12 +570,6 @@ export const StageViewport: React.FC<StageViewportProps> = ({
     [onUpdateEditPlan, onUpdateFocusX]
   );
 
-  // Any edit plan tweak immediately switches to Live Canvas so changes appear at 60fps
-  useEffect(() => {
-    if (planDirty) {
-      setPreferBakedMp4(false);
-    }
-  }, [planDirty]);
 
   // Unified selection: prefer `selectedItem` when passed, else fall back to `selectedZoomIndex`
   const effectiveSelectedZoomIdx =
@@ -613,7 +607,10 @@ export const StageViewport: React.FC<StageViewportProps> = ({
 
   // Treat "reframe" cleanly as Live Canvas with transform frame highlighted!
   const isReframeHighlight = stageMode === "reframe";
-  const canViewBaked = Boolean(masterUrl) && !planDirty;
+  // Keep the last render on screen after an edit. The live canvas can't draw rendered scenes or
+  // overlays (and is only an audio orb for voiceover projects), so switching to it looked like the
+  // video vanished. Stale renders get a "Render changes" pill instead.
+  const canViewBaked = Boolean(masterUrl);
   const showingBakedMp4 = canViewBaked && preferBakedMp4 && !isReframeHighlight;
   const isLiveComposite = !showingBakedMp4;
   const activeVideoSrc = showingBakedMp4 ? masterUrl : rawVideoUrl || masterUrl;
@@ -1487,6 +1484,17 @@ export const StageViewport: React.FC<StageViewportProps> = ({
         </div>
 
         <div className="stage-topbar-actions">
+          {showingBakedMp4 && planDirty && (
+            <button
+              type="button"
+              className="stage-stale-pill"
+              onClick={onRenderMaster}
+              title="You've changed the edit since this video was rendered. Render to see it."
+            >
+              <span className="stage-seg-dot warn" />
+              Changes not rendered · Render
+            </button>
+          )}
           {onPinFrame && stageMode !== "slides" && Boolean(activeVideoSrc) && (
             <button
               type="button"
@@ -2238,7 +2246,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
               ) : (
                 <div className="bezel-empty">
                   <div className="stage-empty-title">No clip yet</div>
-                  <div className="muted">Record one in Capture, or add media in Properties → Media.</div>
+                  <div className="muted">Record one in Capture, drop files on the timeline, or attach them in the Director chat.</div>
                 </div>
               )}
             </div>
