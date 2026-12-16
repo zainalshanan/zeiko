@@ -1,0 +1,1169 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use tokio::process::Command;
+
+use crate::config::{BrandConfig, HarnessConfig};
+use crate::transcript::{Transcript, WordToken};
+use crate::zoom::{build_smooth_zoom_filter, ZoomPlan};
+use crate::{VhError, VhResult};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrollPlacement {
+    /// Path relative to project dir, e.g. "raw/proof_example-com_9x16.mp4"
+    pub file: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    /// Layout mode: "fullscreen" (default) | "split-top" (B-roll top + face bottom) | "pip-corner" (B-roll full + face corner PiP) | "card-top" (floating showcase card)
+    /// | "before-after" (main = before, b-roll = after, stacked or side by side) | "wipe-reveal" (b-roll wipes in over the main clip)
+    #[serde(default = "default_broll_layout")]
+    pub layout: String,
+    /// J-Cut audio-lead offset in ms: starts visual B-roll earlier by `j_cut_ms` so cuts feel like Premiere Pro!
+    #[serde(default)]
+    pub j_cut_ms: u64,
+    /// L-Cut visual-trail offset in ms: lets B-roll linger past `end_ms` while next phrase starts!
+    #[serde(default)]
+    pub l_cut_ms: u64,
+}
+
+fn default_broll_layout() -> String {
+    "fullscreen".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MotionOverlayPlacement {
+    /// Path relative to project dir, e.g. "scenes/hook_overlay_rendered.mov"
+    pub clip_path: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SfxPlacement {
+    /// Bundled or custom SFX name ("imessage_ding" | "whoosh" | "vine_boom" | "thud" | "pop" | "camera_flash" | "ding_success" | custom .wav/.mp3 stem)
+    pub kind: String,
+    pub at_ms: u64,
+    #[serde(default)]
+    pub volume: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisualEffectPlacement {
+    /// "flash" | "bw-punch" | "shake" | "whip-zoom" | "vignette"
+    pub kind: String,
+    pub at_ms: u64,
+    #[serde(default = "default_fx_dur")]
+    pub duration_ms: u64,
+}
+
+fn default_fx_dur() -> u64 {
+    160
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MasterRenderRequest {
+    pub source_file: String,
+    #[serde(default = "default_aspect")]
+    pub aspect_ratio: String, // "9:16" | "16:9" | "1:1"
+    #[serde(default = "default_true")]
+    pub trim_cuts: bool,
+    /// Automatically remove dead-air silences longer than this (e.g. 550ms). 0 disables auto silence trim.
+    #[serde(default = "default_silence_trim_ms")]
+    pub trim_silences_ms: u64,
+    #[serde(default = "default_true")]
+    pub burn_subtitles: bool,
+    #[serde(default = "default_true")]
+    pub apply_zooms: bool,
+    /// Mirror / flip the camera horizontally (hflip) — fixes webcam selfie-mirror feel!
+    #[serde(default)]
+    pub flip_horizontal: bool,
+    /// CapCut-style caption preset: "hormozi-pop" | "karaoke-read" | "box-pill" | "viral-bounce" | "minimal-clean"
+    #[serde(default)]
+    pub caption_style: Option<String>,
+    #[serde(default)]
+    pub broll_clips: Vec<BrollPlacement>,
+    #[serde(default)]
+    pub motion_overlays: Vec<MotionOverlayPlacement>,
+    #[serde(default)]
+    pub sfx_cues: Vec<SfxPlacement>,
+    #[serde(default)]
+    pub effects: Vec<VisualEffectPlacement>,
+    /// Optional project-wide color grade: "cinematic" | "moody" | "vibrant" | "warm"
+    #[serde(default)]
+    pub color_grade: Option<String>,
+    #[serde(default)]
+    pub music_file: Option<String>,
+    /// Background music base gain before auto-ducking (0.05..0.5, default 0.16)
+    #[serde(default)]
+    pub music_volume: Option<f64>,
+    /// Normalized horizontal subject center (0.0=left, 0.5=center, 1.0=right) for 16:9 -> 9:16 auto-reframe!
+    #[serde(default = "default_focus_x")]
+    pub focus_x: f64,
+    /// Base framing scale multiplier (0.4..=2.5, default 1.0). Values < 1.0 zoom out cleanly!
+    #[serde(default = "default_frame_scale")]
+    pub frame_scale: f64,
+    /// Normalized vertical subject center (0.0=top, 0.5=center, 1.0=bottom, default 0.5)
+    #[serde(default = "default_frame_y")]
+    pub frame_y: f64,
+    /// Base framing fit mode: "fill" | "fit-blur" | "fit-dark" (default "fill")
+    #[serde(default = "default_frame_fit")]
+    pub frame_fit: String,
+    /// Optional variant label (e.g. a style id) so several versions of one edit render side by side
+    /// as `final_<clip>_<aspect>_<label>.mp4` instead of overwriting each other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_name: Option<String>,
+}
+
+/// Lowercase file-safe slug for variant labels ("Apple Keynote" -> "apple-keynote").
+fn variant_slug(label: &str) -> String {
+    let mut out = String::new();
+    for c in label.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').chars().take(48).collect()
+}
+
+fn default_focus_x() -> f64 {
+    0.5
+}
+fn default_frame_scale() -> f64 {
+    1.0
+}
+fn default_frame_y() -> f64 {
+    0.5
+}
+fn default_frame_fit() -> String {
+    "fill".to_string()
+}
+
+fn default_aspect() -> String {
+    "9:16".to_string()
+}
+fn default_true() -> bool {
+    true
+}
+fn default_silence_trim_ms() -> u64 {
+    550
+}
+
+impl MasterRenderRequest {
+    pub fn load_edit_plan(project_dir: &Path) -> Option<Self> {
+        let p = project_dir.join("edit_plan.json");
+        let raw = fs::read_to_string(p).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub fn save_edit_plan(&self, project_dir: &Path) -> VhResult<()> {
+        let p = project_dir.join("edit_plan.json");
+        fs::write(p, serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MasterRenderResult {
+    pub output_path: String,
+    pub filename: String,
+    pub aspect_ratio: String,
+    pub width: u32,
+    pub height: u32,
+    pub segments_kept: usize,
+    pub broll_applied: usize,
+    pub overlays_applied: usize,
+    pub sfx_applied: usize,
+    pub burned_subtitles: bool,
+    pub applied_zooms: usize,
+    pub normalized_lufs: f64,
+    pub qa_contact_sheet: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct KeepSegment {
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+/// Compute contiguous keep-segments from uncut words (excising struck-through words AND silences > max_gap_ms).
+/// Returns both the keep-segments AND a remapped Transcript aligned 1:1 with the tightened timeline!
+pub fn compute_keep_segments_and_remap(
+    transcript: &Transcript,
+    max_gap_ms: u64,
+    pad_ms: u64,
+) -> (Vec<KeepSegment>, Transcript) {
+    let uncut: Vec<&WordToken> = transcript.words.iter().filter(|w| !w.cut).collect();
+    if uncut.is_empty() {
+        return (vec![], transcript.clone());
+    }
+
+    let mut segments: Vec<KeepSegment> = Vec::new();
+    for w in &uncut {
+        let ws = w.start_ms.saturating_sub(pad_ms);
+        let we = w.end_ms + pad_ms;
+        if let Some(last) = segments.last_mut() {
+            if ws <= last.end_ms + max_gap_ms {
+                last.end_ms = last.end_ms.max(we);
+                continue;
+            }
+        }
+        segments.push(KeepSegment {
+            start_ms: ws,
+            end_ms: we,
+        });
+    }
+
+    let mut remapped_words = Vec::with_capacity(uncut.len());
+    let mut timeline_cursor = 0u64;
+    for seg in &segments {
+        for w in &uncut {
+            if w.start_ms >= seg.start_ms && w.start_ms <= seg.end_ms {
+                let rel_start = w.start_ms.saturating_sub(seg.start_ms);
+                let rel_end = w.end_ms.saturating_sub(seg.start_ms);
+                let mut nw = (*w).clone();
+                nw.start_ms = timeline_cursor + rel_start;
+                nw.end_ms = timeline_cursor + rel_end.max(rel_start + 50);
+                remapped_words.push(nw);
+            }
+        }
+        timeline_cursor += seg.end_ms.saturating_sub(seg.start_ms);
+    }
+
+    let remapped = Transcript {
+        source_media: transcript.source_media.clone(),
+        provider: transcript.provider.clone(),
+        language: transcript.language.clone(),
+        duration_ms: timeline_cursor,
+        words: remapped_words,
+        silences: vec![],
+    };
+
+    (segments, remapped)
+}
+
+/// Locate a real .wav or .mp3 SFX file in `project/audio/sfx/` or workspace `assets/sfx/`.
+fn resolve_sfx_file(project_dir: &Path, kind: &str) -> Option<PathBuf> {
+    let clean = kind.trim().trim_end_matches(".wav").trim_end_matches(".mp3");
+    let mut roots = vec![project_dir.join("audio").join("sfx")];
+    if let Some(p) = project_dir.parent().and_then(|p| p.parent()) {
+        roots.push(p.join("assets").join("sfx"));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.join("assets").join("sfx"));
+    }
+    for root in roots {
+        for ext in ["wav", "mp3", "ogg"] {
+            let candidate = root.join(format!("{clean}.{ext}"));
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Locate a real .mp3 or .wav BGM track in `project/audio/` or workspace `assets/music/`.
+fn resolve_music_file(project_dir: &Path, name: &str) -> Option<PathBuf> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let clean = trimmed.trim_end_matches(".mp3").trim_end_matches(".wav");
+    let mut roots = vec![project_dir.join("audio")];
+    if let Some(p) = project_dir.parent().and_then(|p| p.parent()) {
+        roots.push(p.join("assets").join("music"));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.join("assets").join("music"));
+    }
+    for root in roots {
+        let exact = root.join(trimmed);
+        if exact.exists() {
+            return Some(exact);
+        }
+        for ext in ["mp3", "wav", "m4a", "ogg"] {
+            let candidate = root.join(format!("{clean}.{ext}"));
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+async fn probe_has_audio(media_path: &Path) -> bool {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+            media_path.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .await;
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).contains("audio"),
+        _ => false,
+    }
+}
+
+async fn probe_duration_sec(media_path: &Path) -> f64 {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+            media_path.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .await;
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .trim()
+            .parse::<f64>()
+            .unwrap_or(10.0),
+        _ => 10.0,
+    }
+}
+
+/// Generate a 3x2 visual QA contact sheet (6 frames across the rendered MP4) for AI & human verification.
+pub async fn generate_qa_contact_sheet(video_path: &Path, out_png: &Path) -> Option<String> {
+    if let Some(parent) = out_png.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let dur = probe_duration_sec(video_path).await.max(2.0);
+    let interval = (dur / 6.0).max(0.4);
+    let vf = format!("fps=1/{interval:.3},scale=360:-1,tile=3x2");
+    let out = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-i",
+            video_path.to_string_lossy().as_ref(),
+            "-vf",
+            &vf,
+            "-frames:v",
+            "1",
+            out_png.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .await
+        .ok()?;
+    if out.status.success() && out_png.exists() {
+        Some(out_png.to_string_lossy().into_owned())
+    } else {
+        None
+    }
+}
+
+/// Build V1 Base filter stages (BEFORE color grade / visual FX / B-roll / overlays / subtitles):
+/// 1. WYSIWYG horizontal mirror (`hflip`) BEFORE cropping/framing so `focus_x` matches on-screen coordinates.
+/// 2. Base framing (`fill`, `fit-blur`, `fit-dark`) with `frame_scale` (0.4..=2.5), `focus_x` (0.0..=1.0), `frame_y` (0.0..=1.0).
+/// 3. Smooth zoom keyframes applied on top of the exact base frame.
+/// Always outputs `[vbase]` in `rgba` format at `out_w x out_h`.
+pub fn build_v1_base_filters(
+    v_after_trim: &str,
+    req: &MasterRenderRequest,
+    active_zooms: &[crate::zoom::ZoomKeyframe],
+    out_w: u32,
+    out_h: u32,
+    fps: u32,
+) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+
+    // Apply hflip BEFORE framing/cropping so focus_x is 100% WYSIWYG with the mirrored preview!
+    let v_in = if req.flip_horizontal {
+        parts.push(format!("{v_after_trim}hflip[vflip]"));
+        "[vflip]"
+    } else {
+        v_after_trim
+    };
+
+    let fx = req.focus_x.clamp(0.0, 1.0);
+    let fy = req.frame_y.clamp(0.0, 1.0);
+    let scale = req.frame_scale.clamp(0.4, 2.5);
+    let fg_w = (((out_w as f64) * scale).round() as u32 & !1).max(64);
+    let fg_h = (((out_h as f64) * scale).round() as u32 & !1).max(64);
+    let fit_mode = req.frame_fit.trim().to_lowercase();
+    let fps = fps.max(1);
+
+    let framed_lbl = if active_zooms.is_empty() {
+        "[vbase]"
+    } else {
+        "[vframed]"
+    };
+
+    match fit_mode.as_str() {
+        "fit-blur" => {
+            parts.push(format!("{v_in}split=2[vbg_src][vfg_src]"));
+            parts.push(format!(
+                "[vbg_src]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h},format=yuv420p,boxblur=24:2,eq=brightness=-0.12,format=rgba[vbg]"
+            ));
+            parts.push(format!(
+                "[vfg_src]scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba[vfg]"
+            ));
+            parts.push(format!(
+                "[vbg][vfg]overlay=x='(W-w)*{fx:.3}':y='(H-h)*{fy:.3}',format=rgba{framed_lbl}"
+            ));
+        }
+        "fit-dark" => {
+            parts.push(format!(
+                "color=c=#0B0E14:s={out_w}x{out_h}:r={fps},format=rgba[vbg]"
+            ));
+            parts.push(format!(
+                "{v_in}scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba[vfg]"
+            ));
+            parts.push(format!(
+                "[vbg][vfg]overlay=x='(W-w)*{fx:.3}':y='(H-h)*{fy:.3}':shortest=1,format=rgba{framed_lbl}"
+            ));
+        }
+        _ => {
+            // Default "fill": zoom >= 99% fills & crops canvas; zoom < 99% zooms out inside matte dark canvas
+            if scale >= 0.99 {
+                let fill_w = fg_w.max(out_w);
+                let fill_h = fg_h.max(out_h);
+                parts.push(format!(
+                    "{v_in}scale={fill_w}:{fill_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h}:x='clip(iw*{fx:.3}-ow/2,0,iw-ow)':y='clip(ih*{fy:.3}-oh/2,0,ih-oh)',format=rgba{framed_lbl}"
+                ));
+            } else {
+                parts.push(format!(
+                    "color=c=#0B0E14:s={out_w}x{out_h}:r={fps},format=rgba[vbg]"
+                ));
+                parts.push(format!(
+                    "{v_in}scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba[vfg]"
+                ));
+                parts.push(format!(
+                    "[vbg][vfg]overlay=x='(W-w)*{fx:.3}':y='(H-h)*{fy:.3}':shortest=1,format=rgba{framed_lbl}"
+                ));
+            }
+        }
+    }
+
+    if !active_zooms.is_empty() {
+        parts.push(format!(
+            "[vframed]{},format=rgba[vbase]",
+            build_smooth_zoom_filter(active_zooms, out_w, out_h, 0.5)
+        ));
+    }
+
+    parts
+}
+
+/// Full Multi-Track AI CapCut Compositor:
+/// - Track V1: A-Roll trimmed of dead air & cut words (30ms crossfades) + smooth zooms + 9:16/16:9 reframe
+/// - Track V2: B-Roll cutaways (e.g. website proof clips) spliced cleanly over exact windows
+/// - Track V3: Alpha-transparent Playwright motion graphic overlays composited directly on top
+/// - Track V4: Brand-styled karaoke `.ass` subtitles burned cleanly on top
+/// - Track A2/A3: Synced procedural SFX (`whoosh`, `pop`, `thud`) + optional auto-ducked music + -14 LUFS master
+/// - Post-Pass: Generates 6-frame `qa/contact_sheet.png` for visual QA
+pub async fn render_master_mp4(
+    project_dir: &Path,
+    cfg: &HarnessConfig,
+    brand: &BrandConfig,
+    transcript: Option<&Transcript>,
+    req: &MasterRenderRequest,
+) -> VhResult<MasterRenderResult> {
+    let input = project_dir.join("raw").join(&req.source_file);
+    if !input.exists() {
+        return Err(VhError::NotFound(format!(
+            "Source video not found: {}",
+            input.display()
+        )));
+    }
+
+    let (out_w, out_h) = match req.aspect_ratio.as_str() {
+        "16:9" => (1920u32, 1080u32),
+        "1:1" => (1080u32, 1080u32),
+        "4:5" => (1080u32, 1350u32),
+        _ => (1080u32, 1920u32),
+    };
+
+    let renders_dir = project_dir.join("renders");
+    fs::create_dir_all(&renders_dir)?;
+
+    let stem = input
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("master");
+    let aspect_slug = req.aspect_ratio.replace(':', "x");
+    let variant = req
+        .output_name
+        .as_deref()
+        .map(variant_slug)
+        .filter(|v| !v.is_empty())
+        .map(|v| format!("_{v}"))
+        .unwrap_or_default();
+    let filename = format!("final_{stem}_{aspect_slug}{variant}.mp4");
+    let out_path = renders_dir.join(&filename);
+
+    let has_audio = probe_has_audio(&input).await;
+
+    // 1. Compute tight rough-cut segments (excising cut words AND dead air > trim_silences_ms!)
+    let (segments, effective_transcript) = match (req.trim_cuts, transcript) {
+        (true, Some(t)) if !t.words.is_empty() => {
+            let gap = if req.trim_silences_ms > 0 {
+                req.trim_silences_ms
+            } else {
+                10_000
+            };
+            let has_cuts = t.words.iter().any(|w| w.cut);
+            let (segs, remapped) = compute_keep_segments_and_remap(t, gap, 65);
+            if has_cuts || segs.len() > 1 {
+                (segs, Some(remapped))
+            } else {
+                (vec![], Some(t.clone()))
+            }
+        }
+        (_, Some(t)) => (vec![], Some(t.clone())),
+        _ => (vec![], None),
+    };
+
+    // 2. Write CapCut-styled auto-fit .ass file for exact output resolution
+    let ass_path: Option<PathBuf> = if req.burn_subtitles {
+        if let Some(t) = &effective_transcript {
+            let p = renders_dir.join(format!("subtitles_{aspect_slug}.ass"));
+            let max_w = cfg.providers.asr.options.max_words_per_caption;
+            let style_name = req
+                .caption_style
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&brand.captions.style);
+            fs::write(&p, t.to_ass_styled(brand, out_w, out_h, max_w, style_name))?;
+            Some(p)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // 3. Load zoom keyframes
+    let zoom_plan = ZoomPlan::load(&project_dir.join("zoom_keyframes.json")).unwrap_or_default();
+    let active_zooms = if req.apply_zooms
+        && !zoom_plan.keyframes.is_empty()
+        && (zoom_plan.source_file.is_empty() || zoom_plan.source_file == req.source_file)
+    {
+        zoom_plan.keyframes.clone()
+    } else {
+        vec![]
+    };
+
+    // 4. Filter existing B-roll & alpha motion overlay files
+    let valid_brolls: Vec<(&BrollPlacement, PathBuf)> = req
+        .broll_clips
+        .iter()
+        .filter_map(|b| {
+            let p = project_dir.join(&b.file);
+            if p.exists() && b.end_ms > b.start_ms {
+                Some((b, p))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let valid_overlays: Vec<(&MotionOverlayPlacement, PathBuf)> = req
+        .motion_overlays
+        .iter()
+        .filter_map(|o| {
+            let p = project_dir.join(&o.clip_path);
+            if p.exists() && o.end_ms > o.start_ms {
+                Some((o, p))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let music_path = req
+        .music_file
+        .as_deref()
+        .and_then(|m| resolve_music_file(project_dir, m));
+
+    // 5. Register all FFmpeg inputs in deterministic order
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-i", input.to_string_lossy().as_ref()]); // input 0 = A-roll
+    let mut next_input_idx = 1usize;
+
+    let mut broll_input_indices = Vec::new();
+    for (_b, path) in &valid_brolls {
+        cmd.args(["-i", path.to_string_lossy().as_ref()]);
+        broll_input_indices.push(next_input_idx);
+        next_input_idx += 1;
+    }
+
+    let mut overlay_input_indices = Vec::new();
+    for (_o, path) in &valid_overlays {
+        cmd.args(["-i", path.to_string_lossy().as_ref()]);
+        overlay_input_indices.push(next_input_idx);
+        next_input_idx += 1;
+    }
+
+    let music_input_idx = if let Some(mp) = &music_path {
+        cmd.args(["-stream_loop", "-1", "-i", mp.to_string_lossy().as_ref()]);
+        let idx = next_input_idx;
+        next_input_idx += 1;
+        Some(idx)
+    } else {
+        None
+    };
+
+    // Resolve real WAV/MP3 files for SFX cues (checks project/audio/sfx and workspace assets/sfx)
+    let mut sfx_input_indices: Vec<Option<usize>> = Vec::new();
+    for sfx in req.sfx_cues.iter().take(16) {
+        if let Some(sfx_path) = resolve_sfx_file(project_dir, &sfx.kind) {
+            cmd.args(["-i", sfx_path.to_string_lossy().as_ref()]);
+            sfx_input_indices.push(Some(next_input_idx));
+            next_input_idx += 1;
+        } else {
+            sfx_input_indices.push(None);
+        }
+    }
+    let _ = next_input_idx;
+
+    // 6. Build Multi-Track FFmpeg filter_complex
+    let mut filter_parts: Vec<String> = Vec::new();
+    let v_after_trim: String;
+    let a_after_trim: Option<String>;
+
+    if !segments.is_empty() {
+        let mut v_concat_in = String::new();
+        for (i, seg) in segments.iter().enumerate() {
+            let s = seg.start_ms as f64 / 1000.0;
+            let e = seg.end_ms as f64 / 1000.0;
+            filter_parts.push(format!(
+                "[0:v]trim=start={s:.3}:end={e:.3},setpts=PTS-STARTPTS[vseg{i}]"
+            ));
+            v_concat_in.push_str(&format!("[vseg{i}]"));
+
+            if has_audio {
+                filter_parts.push(format!(
+                    "[0:a]atrim=start={s:.3}:end={e:.3},asetpts=PTS-STARTPTS[aseg{i}]"
+                ));
+            }
+        }
+        filter_parts.push(format!(
+            "{v_concat_in}concat=n={}:v=1:a=0[vtrim]",
+            segments.len()
+        ));
+        v_after_trim = "[vtrim]".to_string();
+
+        if has_audio {
+            // Keep sample-exact A/V sync across all jump-cuts with micro 12ms edge fades (no pops, zero drift!)
+            let mut a_concat_in = String::new();
+            for (i, seg) in segments.iter().enumerate() {
+                let dur_sec = (seg.end_ms.saturating_sub(seg.start_ms) as f64 / 1000.0).max(0.05);
+                let fade = 0.012_f64.min(dur_sec * 0.25);
+                let fade_out_st = (dur_sec - fade).max(0.0);
+                filter_parts.push(format!(
+                    "[aseg{i}]afade=t=in:st=0:d={fade:.3},afade=t=out:st={fade_out_st:.3}:d={fade:.3}[afseg{i}]"
+                ));
+                a_concat_in.push_str(&format!("[afseg{i}]"));
+            }
+            filter_parts.push(format!(
+                "{a_concat_in}concat=n={}:v=0:a=1[atrim]",
+                segments.len()
+            ));
+            a_after_trim = Some("[atrim]".to_string());
+        } else {
+            a_after_trim = None;
+        }
+    } else {
+        v_after_trim = "[0:v]".to_string();
+        a_after_trim = if has_audio { Some("[0:a]".to_string()) } else { None };
+    }
+
+    // V1 Base: Optional WYSIWYG Mirror (hflip) -> Base Framing (fill/fit-blur/fit-dark + frame_scale/focus_x/frame_y) -> Smooth Zooms
+    filter_parts.extend(build_v1_base_filters(
+        &v_after_trim,
+        req,
+        &active_zooms,
+        out_w,
+        out_h,
+        cfg.project.fps,
+    ));
+    let mut cur_v = "[vbase]".to_string();
+
+    // V1.2 Optional Color Grade Look ("cinematic" | "moody" | "vibrant" | "warm")
+    if let Some(grade) = req.color_grade.as_deref() {
+        let g_expr = match grade.trim().to_lowercase().as_str() {
+            "cinematic" => Some("format=yuv420p,eq=contrast=1.10:saturation=1.08:brightness=-0.02,colorbalance=rs=-0.03:bs=0.04:rh=0.03:bh=-0.02,format=rgba"),
+            "moody" => Some("format=yuv420p,eq=contrast=1.18:saturation=0.82:brightness=-0.05,vignette=angle=PI/5,format=rgba"),
+            "vibrant" => Some("format=yuv420p,eq=contrast=1.08:saturation=1.22:brightness=0.03,format=rgba"),
+            "warm" => Some("format=yuv420p,eq=contrast=1.06:saturation=1.10,colorbalance=rs=0.04:gs=0.01:bs=-0.04,format=rgba"),
+            _ => None,
+        };
+        if let Some(expr) = g_expr {
+            filter_parts.push(format!("{cur_v}{expr}[vgrade]"));
+            cur_v = "[vgrade]".to_string();
+        }
+    }
+
+    // V1.5 Timed CapCut Visual FX (flash, bw-punch, camera shake, whip-zoom, vignette)
+    for (i, fx_cue) in req.effects.iter().take(16).enumerate() {
+        let s = fx_cue.at_ms as f64 / 1000.0;
+        let dur = (fx_cue.duration_ms.max(60) as f64) / 1000.0;
+        let e = s + dur;
+        let next_v = format!("[vfx{i}]");
+        let fx_expr = match fx_cue.kind.as_str() {
+            "flash" => format!(
+                "{cur_v}format=yuv420p,eq=brightness=0.72:contrast=1.25:enable='between(t,{s:.3},{e:.3})',format=rgba{next_v}"
+            ),
+            "bw-punch" | "bw" => format!(
+                "{cur_v}format=yuv420p,eq=saturation=0:contrast=1.18:brightness=-0.04:enable='between(t,{s:.3},{e:.3})',format=rgba{next_v}"
+            ),
+            "shake" => {
+                let sw = ((out_w as f64) * 1.07).round() as u32 & !1;
+                let sh = ((out_h as f64) * 1.07).round() as u32 & !1;
+                format!(
+                    "{cur_v}scale={sw}:{sh}:flags=lanczos,\
+                     crop={out_w}:{out_h}:\
+                     x='clip((iw-ow)/2+if(between(t,{s:.3},{e:.3}),18*sin(t*62)*exp(-(t-{s:.3})*7),0),0,iw-ow)':\
+                     y='clip((ih-oh)/2+if(between(t,{s:.3},{e:.3}),14*cos(t*74)*exp(-(t-{s:.3})*7),0),0,ih-oh)'{next_v}"
+                )
+            }
+            "whip-zoom" => {
+                let sw = ((out_w as f64) * 1.20).round() as u32 & !1;
+                let sh = ((out_h as f64) * 1.20).round() as u32 & !1;
+                format!(
+                    "{cur_v}scale={sw}:{sh}:flags=lanczos,\
+                     crop=w='iw/(1+if(between(t,{s:.3},{e:.3}),0.16*sin(PI*(t-{s:.3})/{dur:.3}),0))':\
+                     h='ih/(1+if(between(t,{s:.3},{e:.3}),0.16*sin(PI*(t-{s:.3})/{dur:.3}),0))':\
+                     x='(iw-ow)/2':y='(ih-oh)*0.38',\
+                     scale={out_w}:{out_h}:flags=lanczos{next_v}"
+                )
+            }
+            "vignette" => format!(
+                "{cur_v}vignette=angle=PI/5:enable='between(t,{s:.3},{e:.3})'{next_v}"
+            ),
+            "film-grain" => format!(
+                "{cur_v}format=yuv420p,noise=alls=7:allf=t+u:enable='between(t,{s:.3},{e:.3})',format=rgba{next_v}"
+            ),
+            "rgb-split" | "chromatic" => format!(
+                "{cur_v}rgbashift=rh=-8:bh=8:enable='between(t,{s:.3},{e:.3})'{next_v}"
+            ),
+            "blur-focus" => format!(
+                "{cur_v}format=yuv420p,boxblur=luma_radius=6:luma_power=1:enable='between(t,{s:.3},{e:.3})',format=rgba{next_v}"
+            ),
+            "letterbox" => {
+                let bar_h = ((out_h as f64) * 0.11).round() as u32;
+                let bot_y = out_h.saturating_sub(bar_h);
+                format!(
+                    "{cur_v}drawbox=x=0:y=0:w={out_w}:h={bar_h}:color=black:t=fill:enable='between(t,{s:.3},{e:.3})',drawbox=x=0:y={bot_y}:w={out_w}:h={bar_h}:color=black:t=fill:enable='between(t,{s:.3},{e:.3})'{next_v}"
+                )
+            }
+            "punch-cut" => {
+                let sw = ((out_w as f64) * 1.14).round() as u32 & !1;
+                let sh = ((out_h as f64) * 1.14).round() as u32 & !1;
+                format!(
+                    "{cur_v}scale={sw}:{sh}:flags=lanczos,\
+                     crop=w='if(between(t,{s:.3},{e:.3}),iw/1.14,iw)':\
+                     h='if(between(t,{s:.3},{e:.3}),ih/1.14,ih)':\
+                     x='(iw-ow)/2':y='(ih-oh)*0.36',\
+                     scale={out_w}:{out_h}:flags=lanczos{next_v}"
+                )
+            }
+            _ => continue,
+        };
+        filter_parts.push(fx_expr);
+        cur_v = next_v;
+    }
+
+    // V2 B-Roll Cutaways & PiP Split-Screen Layouts (with J-Cut / L-Cut visual timing offsets!)
+    for (i, ((broll, _), in_idx)) in valid_brolls.iter().zip(broll_input_indices.iter()).enumerate() {
+        let s = broll.start_ms.saturating_sub(broll.j_cut_ms) as f64 / 1000.0;
+        let e = (broll.end_ms + broll.l_cut_ms) as f64 / 1000.0;
+        let b_lbl = format!("[broll{i}]");
+        let next_v = format!("[vbr{i}]");
+
+        match broll.layout.trim().to_lowercase().as_str() {
+            "split-top" => {
+                // Top 54% B-roll + 6px accent divider, Bottom 46% live talking-head face centered cleanly!
+                let top_h = ((out_h as f64) * 0.54).round() as u32 & !1;
+                let bot_h = out_h.saturating_sub(top_h) & !1;
+                let main_a = format!("[vsp_a{i}]");
+                let main_b = format!("[vsp_b{i}]");
+                let cam_bot = format!("[vcambot{i}]");
+                let split_comp = format!("[vsplit{i}]");
+                filter_parts.push(format!("{cur_v}split=2{main_a}{main_b}"));
+                filter_parts.push(format!(
+                    "[{in_idx}:v]scale={out_w}:{top_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{top_h}:x='(iw-ow)/2':y=0,drawbox=x=0:y={}:w={out_w}:h=6:color=#10B981:t=fill,format=rgba,setpts=PTS-STARTPTS+{s:.3}/TB{b_lbl}",
+                    top_h.saturating_sub(6)
+                ));
+                filter_parts.push(format!(
+                    "{main_b}scale={out_w}:{bot_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{bot_h}:x='(iw-ow)/2':y='(ih-oh)*0.52',format=rgba{cam_bot}"
+                ));
+                filter_parts.push(format!(
+                    "{main_a}{b_lbl}overlay=0:0:enable='between(t,{s:.3},{e:.3})':eof_action=pass{split_comp}"
+                ));
+                filter_parts.push(format!(
+                    "{split_comp}{cam_bot}overlay=0:{top_h}:enable='between(t,{s:.3},{e:.3})':eof_action=pass{next_v}"
+                ));
+            }
+            "pip-corner" => {
+                // Full-screen B-roll + framed live webcam PiP bubble in bottom-right above captions!
+                let pip_w = ((out_w as f64) * 0.30).round() as u32 & !1;
+                let pip_h = ((out_h as f64) * 0.22).round() as u32 & !1;
+                let pip_x = out_w.saturating_sub(pip_w + 36);
+                let pip_y = out_h.saturating_sub(pip_h + 440);
+                let main_a = format!("[vpip_a{i}]");
+                let main_b = format!("[vpip_b{i}]");
+                let cam_pip = format!("[vcampip{i}]");
+                let pip_mid = format!("[vpipmid{i}]");
+                filter_parts.push(format!("{cur_v}split=2{main_a}{main_b}"));
+                filter_parts.push(format!(
+                    "[{in_idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h},format=rgba,setpts=PTS-STARTPTS+{s:.3}/TB{b_lbl}"
+                ));
+                filter_parts.push(format!(
+                    "{main_b}scale={pip_w}:{pip_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={pip_w}:{pip_h}:x='(iw-ow)/2':y='(ih-oh)*0.25',pad=w=iw+8:h=ih+8:x=4:y=4:color=#10B981,format=rgba{cam_pip}"
+                ));
+                filter_parts.push(format!(
+                    "{main_a}{b_lbl}overlay=0:0:enable='between(t,{s:.3},{e:.3})':eof_action=pass{pip_mid}"
+                ));
+                filter_parts.push(format!(
+                    "{pip_mid}{cam_pip}overlay={pip_x}:{pip_y}:enable='between(t,{s:.3},{e:.3})':eof_action=pass{next_v}"
+                ));
+            }
+            "card-top" => {
+                // Talking-head full screen with sleek framed showcase card floating in top half
+                let cw = ((out_w as f64) * 0.78).round() as u32 & !1;
+                let ch = ((out_h as f64) * 0.44).round() as u32 & !1;
+                let cx = (out_w.saturating_sub(cw + 12)) / 2;
+                let cy = 140u32;
+                filter_parts.push(format!(
+                    "[{in_idx}:v]scale={cw}:{ch}:force_original_aspect_ratio=increase:flags=lanczos,crop={cw}:{ch}:x='(iw-ow)/2':y=0,pad=w=iw+12:h=ih+12:x=6:y=6:color=#0B0E14,format=rgba,setpts=PTS-STARTPTS+{s:.3}/TB{b_lbl}"
+                ));
+                filter_parts.push(format!(
+                    "{cur_v}{b_lbl}overlay={cx}:{cy}:enable='between(t,{s:.3},{e:.3})':eof_action=pass{next_v}"
+                ));
+            }
+            "before-after" => {
+                // Main clip (before) and b-roll (after) shown together: stacked in vertical video,
+                // side by side in landscape, split by a thin white divider.
+                let vertical = out_h >= out_w;
+                let (half_w, half_h) = if vertical {
+                    (out_w, (out_h / 2) & !1)
+                } else {
+                    ((out_w / 2) & !1, out_h)
+                };
+                let (after_x, after_y) = if vertical { (0, half_h) } else { (half_w, 0) };
+                let main_a = format!("[vba_a{i}]");
+                let main_b = format!("[vba_b{i}]");
+                let before = format!("[vbefore{i}]");
+                let with_before = format!("[vbamid{i}]");
+                filter_parts.push(format!("{cur_v}split=2{main_a}{main_b}"));
+                filter_parts.push(format!(
+                    "{main_b}scale={half_w}:{half_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={half_w}:{half_h},format=rgba{before}"
+                ));
+                filter_parts.push(format!(
+                    "[{in_idx}:v]scale={half_w}:{half_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={half_w}:{half_h},format=rgba,setpts=PTS-STARTPTS+{s:.3}/TB{b_lbl}"
+                ));
+                let divider = if vertical {
+                    format!("drawbox=x=0:y={}:w={out_w}:h=6:color=white:t=fill", half_h.saturating_sub(3))
+                } else {
+                    format!("drawbox=x={}:y=0:w=6:h={out_h}:color=white:t=fill", half_w.saturating_sub(3))
+                };
+                filter_parts.push(format!(
+                    "{main_a}{before}overlay=0:0:enable='between(t,{s:.3},{e:.3})':eof_action=pass{with_before}"
+                ));
+                filter_parts.push(format!(
+                    "{with_before}{b_lbl}overlay={after_x}:{after_y}:enable='between(t,{s:.3},{e:.3})':eof_action=pass,{divider}:enable='between(t,{s:.3},{e:.3})'{next_v}"
+                ));
+            }
+            "wipe-reveal" => {
+                // The b-roll (after) is revealed over the main clip (before) by a hard edge moving
+                // left to right across the first 45% of the placement (capped at 1.6s).
+                let reveal = ((e - s) * 0.45).clamp(0.3, 1.6);
+                filter_parts.push(format!(
+                    "[{in_idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h},format=rgba,setpts=PTS-STARTPTS+{s:.3}/TB,\
+                     geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lte(X,W*min(1,max(0,(T-{s:.3})/{reveal:.3}))),255,0)'{b_lbl}"
+                ));
+                filter_parts.push(format!(
+                    "{cur_v}{b_lbl}overlay=0:0:enable='between(t,{s:.3},{e:.3})':eof_action=pass{next_v}"
+                ));
+            }
+            _ => {
+                // Default fullscreen cutaway
+                filter_parts.push(format!(
+                    "[{in_idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h},setpts=PTS-STARTPTS+{s:.3}/TB{b_lbl}"
+                ));
+                filter_parts.push(format!(
+                    "{cur_v}{b_lbl}overlay=0:0:enable='between(t,{s:.3},{e:.3})':eof_action=pass{next_v}"
+                ));
+            }
+        }
+        cur_v = next_v;
+    }
+
+    // V3 Alpha-Transparent Playwright Motion Overlays (floats crisp animations directly over video!)
+    for (i, ((ov, _), in_idx)) in valid_overlays.iter().zip(overlay_input_indices.iter()).enumerate() {
+        let s = ov.start_ms as f64 / 1000.0;
+        let e = ov.end_ms as f64 / 1000.0;
+        let o_lbl = format!("[mov{i}]");
+        let next_v = format!("[vov{i}]");
+        filter_parts.push(format!(
+            "[{in_idx}:v]scale={out_w}:{out_h}:flags=lanczos,format=rgba,setpts=PTS-STARTPTS+{s:.3}/TB{o_lbl}"
+        ));
+        filter_parts.push(format!(
+            "{cur_v}{o_lbl}overlay=0:0:enable='between(t,{s:.3},{e:.3})':eof_action=pass{next_v}"
+        ));
+        cur_v = next_v;
+    }
+
+    // V4 Burn-in Viral Karaoke ASS Subtitles + convert back to yuv420p
+    if let Some(ass) = &ass_path {
+        let escaped = ass
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace(':', "\\:");
+        filter_parts.push(format!("{cur_v}ass='{escaped}',format=yuv420p[vout]"));
+    } else {
+        filter_parts.push(format!("{cur_v}format=yuv420p[vout]"));
+    }
+
+    // A1/A2/A3 Audio Mastering: Voice + Procedural Synced SFX + Optional Auto-Ducked Music + -14 LUFS
+    let mut sfx_applied = 0usize;
+    let final_a_map = if let Some(al) = a_after_trim {
+        let target_i = cfg.providers.audio.target_lufs;
+        let tp = cfg.providers.audio.true_peak_db;
+
+        let mut mix_inputs = vec!["[voice_clean]".to_string()];
+        filter_parts.push(format!(
+            "{al}highpass=f=75,aresample=48000,aformat=channel_layouts=stereo[voice_clean]"
+        ));
+
+        // Synced Creator SFX cues: loads real WAV/MP3 from project/audio/sfx or assets/sfx (fallback to synth)
+        for (i, (sfx, maybe_in_idx)) in req
+            .sfx_cues
+            .iter()
+            .take(16)
+            .zip(sfx_input_indices.iter())
+            .enumerate()
+        {
+            let delay = sfx.at_ms;
+            let vol = sfx.volume.unwrap_or(0.55).clamp(0.05, 1.5);
+            let sfx_lbl = format!("[sfx{i}]");
+            let chain = if let Some(in_idx) = maybe_in_idx {
+                format!(
+                    "[{in_idx}:a]aresample=48000,aformat=channel_layouts=stereo,volume={vol:.2},adelay={delay}|{delay}{sfx_lbl}"
+                )
+            } else {
+                match sfx.kind.as_str() {
+                    "thud" | "vine_boom" => format!(
+                        "sine=f=95:d=0.22,afade=t=in:st=0:d=0.01,afade=t=out:st=0.03:d=0.19,volume=0.32,aresample=48000,aformat=channel_layouts=stereo,adelay={delay}|{delay}{sfx_lbl}"
+                    ),
+                    "pop" | "imessage_ding" => format!(
+                        "sine=f=880:d=0.14,afade=t=in:st=0:d=0.005,afade=t=out:st=0.02:d=0.12,volume=0.24,aresample=48000,aformat=channel_layouts=stereo,adelay={delay}|{delay}{sfx_lbl}"
+                    ),
+                    _ => format!(
+                        "anoisesrc=c=pink:d=0.28,bandpass=f=750:w=500,afade=t=in:st=0:d=0.08,afade=t=out:st=0.12:d=0.16,volume=0.20,aresample=48000,aformat=channel_layouts=stereo,adelay={delay}|{delay}{sfx_lbl}"
+                    ),
+                }
+            };
+            filter_parts.push(chain);
+            mix_inputs.push(sfx_lbl);
+            sfx_applied += 1;
+        }
+
+        if let Some(m_idx) = music_input_idx {
+            let mvol = req.music_volume.unwrap_or(0.16).clamp(0.03, 0.55);
+            filter_parts.push(format!(
+                "[voice_clean]asplit=2[vmain][vsc];\
+                 [{m_idx}:a]aresample=48000,aformat=channel_layouts=stereo,volume={mvol:.2}[mbed];\
+                 [mbed][vsc]sidechaincompress=threshold=0.035:ratio=6:attack=20:release=280[mduck]"
+            ));
+            mix_inputs[0] = "[vmain]".to_string();
+            mix_inputs.push("[mduck]".to_string());
+        }
+
+        if mix_inputs.len() == 1 {
+            filter_parts.push(format!(
+                "{}loudnorm=I={target_i}:TP={tp}:LRA=11[aout]",
+                mix_inputs[0]
+            ));
+        } else {
+            filter_parts.push(format!(
+                "{}amix=inputs={}:duration=first:dropout_transition=2:normalize=0,loudnorm=I={target_i}:TP={tp}:LRA=11[aout]",
+                mix_inputs.join(""),
+                mix_inputs.len()
+            ));
+        }
+        Some("[aout]")
+    } else {
+        None
+    };
+
+    // Pass the graph via a script file: large multi-track graphs exceed the
+    // Windows command-line limit (os error 206) when given inline.
+    let filter_script = out_path.with_extension("filter.txt");
+    std::fs::write(&filter_script, filter_parts.join(";\n"))?;
+    cmd.arg("-/filter_complex").arg(&filter_script);
+    cmd.args(["-map", "[vout]"]);
+    if let Some(am) = final_a_map {
+        cmd.args(["-map", am, "-c:a", "aac", "-b:a", "192k"]);
+    }
+
+    // Write atomically to a temp file and rename ONLY after FFmpeg exits 0 so
+    // interrupted/cancelled renders NEVER corrupt the playable final MP4!
+    let tmp_out_path = renders_dir.join(format!(".rendering_{filename}"));
+    let _ = std::fs::remove_file(&tmp_out_path);
+
+    cmd.args([
+        "-r",
+        &cfg.project.fps.to_string(),
+        "-c:v",
+        "libx264",
+        "-preset",
+        "fast",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        tmp_out_path.to_string_lossy().as_ref(),
+    ]);
+
+    let out = cmd.output().await?;
+    let stderr_text = String::from_utf8_lossy(&out.stderr).trim().to_string();
+
+    // Always persist full FFmpeg debug log + filtergraph to projects/<name>/logs/render_latest.log
+    let logs_dir = project_dir.join("logs");
+    let _ = std::fs::create_dir_all(&logs_dir);
+    let log_content = format!(
+        "=== Cutroom FFmpeg Master Render Log ===\nOutput: {}\nStatus: {:?}\nSegments: {} | B-Roll: {} | Overlays: {} | SFX: {}\n\n--- FILTERGRAPH ---\n{}\n\n--- FFMPEG STDERR ---\n{}\n",
+        out_path.display(),
+        out.status.code(),
+        segments.len(),
+        valid_brolls.len(),
+        valid_overlays.len(),
+        sfx_applied,
+        filter_parts.join(";\n"),
+        stderr_text
+    );
+    let _ = std::fs::write(logs_dir.join("render_latest.log"), log_content);
+    let _ = std::fs::remove_file(&filter_script);
+
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&tmp_out_path);
+        return Err(VhError::Worker {
+            provider: "ffmpeg-master".into(),
+            message: stderr_text,
+        });
+    }
+
+    // Atomic swap onto final MP4 path
+    let _ = std::fs::remove_file(&out_path);
+    std::fs::rename(&tmp_out_path, &out_path)?;
+
+    // 7. Generate 6-frame Visual QA contact sheet for agent/user inspection
+    let qa_png = project_dir.join("qa").join(format!("contact_{stem}_{aspect_slug}{variant}.png"));
+    let qa_sheet = generate_qa_contact_sheet(&out_path, &qa_png).await;
+
+    Ok(MasterRenderResult {
+        output_path: out_path.to_string_lossy().into_owned(),
+        filename,
+        aspect_ratio: req.aspect_ratio.clone(),
+        width: out_w,
+        height: out_h,
+        segments_kept: if segments.is_empty() { 1 } else { segments.len() },
+        broll_applied: valid_brolls.len(),
+        overlays_applied: valid_overlays.len(),
+        sfx_applied,
+        burned_subtitles: ass_path.is_some(),
+        applied_zooms: active_zooms.len(),
+        normalized_lufs: cfg.providers.audio.target_lufs,
+        qa_contact_sheet: qa_sheet,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keep_segments_trim_cut_words_and_remap_timings() {
+        let mut t = Transcript::from_srt(
+            "1\n00:00:00,000 --> 00:00:02,000\nUm hello world\n\n2\n00:00:04,000 --> 00:00:06,000\nCutroom works.\n",
+            "raw/a.mp4",
+        )
+        .unwrap();
+        t.words[0].cut = true;
+        let (segs, remapped) = compute_keep_segments_and_remap(&t, 700, 50);
+        assert_eq!(segs.len(), 2);
+        assert_eq!(remapped.words.len(), 4);
+        assert!(remapped.words[0].text.contains("hello"));
+        assert!(remapped.duration_ms < 5000);
+    }
+
+    #[test]
+    fn master_render_request_defaults_new_framing_fields() {
+        let req: MasterRenderRequest =
+            serde_json::from_str(r#"{"source_file":"clip.mp4"}"#).unwrap();
+        assert!((req.frame_scale - 1.0).abs() < f64::EPSILON);
+        assert!((req.frame_y - 0.5).abs() < f64::EPSILON);
+        assert_eq!(req.frame_fit, "fill");
+        assert!((req.focus_x - 0.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn v1_base_applies_hflip_before_crop_and_supports_fit_modes() {
+        let mut req: MasterRenderRequest = serde_json::from_str(
+            r#"{"source_file":"clip.mp4","flip_horizontal":true,"focus_x":0.38,"frame_y":0.42,"frame_scale":0.7,"frame_fit":"fit-blur"}"#,
+        )
+        .unwrap();
+
+        // fit-blur: hflip runs first, then split + blurred bg + scaled fg + overlay
+        let parts = build_v1_base_filters("[0:v]", &req, &[], 1080, 1920, 30);
+        assert_eq!(parts[0], "[0:v]hflip[vflip]");
+        assert_eq!(parts[1], "[vflip]split=2[vbg_src][vfg_src]");
+        assert!(parts[2].contains("boxblur=24:2,eq=brightness=-0.12"));
+        assert!(parts[3].contains("scale=756:1344:force_original_aspect_ratio=decrease"));
+        assert!(parts[4].contains("overlay=x='(W-w)*0.380':y='(H-h)*0.420'"));
+        assert!(parts[4].ends_with("[vbase]"));
+
+        // fit-dark: dark canvas with shortest=1
+        req.frame_fit = "fit-dark".into();
+        let parts = build_v1_base_filters("[vtrim]", &req, &[], 1080, 1920, 30);
+        assert_eq!(parts[0], "[vtrim]hflip[vflip]");
+        assert!(parts[1].contains("color=c=#0B0E14:s=1080x1920:r=30"));
+        assert!(parts[3].contains(":shortest=1"));
+
+        // fill with scale < 0.99 falls back cleanly to dark studio backdrop
+        req.frame_fit = "fill".into();
+        let parts = build_v1_base_filters("[0:v]", &req, &[], 1080, 1920, 30);
+        assert!(parts[1].contains("color=c=#0B0E14:s=1080x1920:r=30"));
+        assert!(parts[3].contains(":shortest=1"));
+
+        // fill with scale >= 0.99 uses increase + crop with focus_x & frame_y AFTER hflip
+        req.frame_scale = 1.25;
+        let parts = build_v1_base_filters("[0:v]", &req, &[], 1080, 1920, 30);
+        assert_eq!(parts[0], "[0:v]hflip[vflip]");
+        assert!(parts[1].starts_with("[vflip]scale=1350:2400:force_original_aspect_ratio=increase"));
+        assert!(parts[1].contains("crop=1080:1920:x='clip(iw*0.380-ow/2,0,iw-ow)':y='clip(ih*0.420-oh/2,0,ih-oh)'"));
+
+        // zooms apply AFTER base framing ([vframed] -> [vbase])
+        let zoom = crate::zoom::ZoomKeyframe {
+            start_ms: 1000,
+            end_ms: 3000,
+            cx: 0.5,
+            cy: 0.4,
+            scale: 1.5,
+            easing: "ease-in-out".into(),
+            label: None,
+        };
+        let parts = build_v1_base_filters("[0:v]", &req, &[zoom], 1080, 1920, 30);
+        assert!(parts[1].ends_with("[vframed]"));
+        assert!(parts[2].starts_with("[vframed]"));
+        assert!(parts[2].ends_with(",format=rgba[vbase]"));
+    }
+}

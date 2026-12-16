@@ -1,0 +1,34 @@
+{
+  "name": "Default Studio Brand",
+  "palette": {
+    "background": "#0B0E14",
+    "surface": "#141923",
+    "primary": "#6EE7B7",
+    "accent": "#60A5FA",
+    "text": "#F8FAFC",
+    "muted": "#94A3B8",
+    "danger": "#F87171"
+  },
+  "typography": {
+    "display_font": "Inter, system-ui, sans-serif",
+    "body_font": "Inter, system-ui, sans-serif",
+    "mono_font": "JetBrains Mono, Consolas, monospace"
+  },
+  "captions": {
+    "style": "bold-highlight",
+    "font_size_1080p": 58,
+    "active_word_color": "#6EE7B7",
+    "base_color": "#FFFFFF",
+    "outline_color": "#0B0E14",
+    "outline_width": 4,
+    "position_y_ratio": 0.82
+  },
+  "motion": {
+    "default_easing": "power3.out",
+    "transition_ms": 350
+  },
+  "safe_zones": {
+    "16:9": { "top": 0.05, "bottom": 0.08, "left": 0.05, "right": 0.05 },
+    "9:16": { "top": 0.12, "bottom": 0.22, "left": 0.06, "right": 0.14 }
+  }
+}

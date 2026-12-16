@@ -1,0 +1,66 @@
+version: 1
+project:
+  name: "my-video"
+  fps: 30
+  aspect_ratios:
+    - "16:9"
+    - "9:16"
+  brand_file: "brand.json"
+
+providers:
+  # Audio/Subtitles for existing recordings (TTS reserved for future extension)
+  asr:
+    active: "parakeet-onnx" # parakeet-onnx | whisperx | deepgram | srt-import
+    fallbacks: ["whisperx", "srt-import"]
+    options:
+      model: "nemo-parakeet-tdt-0.6b-v3"
+      vad_chunk_seconds: 25
+      max_words_per_caption: 5
+      remove_fillers: true
+
+  # Motion Graphics — AI can pick per-scene via `auto` or explicit provider override
+  animator:
+    active: "auto" # auto | html-gsap | hyperframes | remotion | manim
+    allowed:
+      - "html-gsap"
+      - "hyperframes"
+      - "remotion"
+      - "manim"
+    default_fallback: "html-gsap"
+
+  # Static / Vector Visuals
+  visuals:
+    active: "code-svg" # code-svg | recraft-svg | nano-banana-3 | flux-2
+    fallbacks: ["code-svg"]
+    options:
+      draft_model: "gemini-nano-banana-2.1"
+      final_model: "gemini-nano-banana-3"
+      prefer_alpha_layers: true
+
+  # Sound Design & Mastering
+  audio:
+    active: "local-sfx" # local-sfx | epidemic-mcp | freesound | mmaudio-v2
+    target_lufs: -14.0
+    true_peak_db: -1.0
+    crossfade_ms: 30
+    ducking_db: -12.0
+
+  # Renderer
+  renderer:
+    active: "ffmpeg-local" # ffmpeg-local | otio-export
+    hardware_accel: "auto" # auto | nvenc | videotoolbox | cpu
+    proxy_height: 720
+
+  # Future Extensions (wired into schema, disabled by default in v1)
+  tts:
+    enabled: false
+    active: "kokoro-local" # future: kokoro-local | qwen3-tts | elevenlabs | cartesia
+
+  capture:
+    enabled: false
+    active: "deferred" # future: playwright-telemetry | screenforge | cap
+
+  publisher:
+    enabled: false
+    active: "local-bundle" # local-bundle | postiz
+    require_approval: true

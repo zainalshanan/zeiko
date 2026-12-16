@@ -1,0 +1,13 @@
+# Optional Python worker dependencies (install only what you enable)
+# Fast local word-level subtitles (Windows/Mac/Linux via ONNX Runtime):
+onnx-asr[cpu,hub]>=0.7.0
+soundfile>=0.13.0
+
+# Alternative multilingual ASR + speaker diarization:
+# whisperx>=3.3.0
+
+# Mathematical / 3Blue1Brown-style diagram animations:
+# manim>=0.19.0
+
+# Future TTS extension:
+# kokoro>=0.9.0

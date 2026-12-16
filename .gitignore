@@ -1,0 +1,56 @@
+# Rust (Cargo.lock is committed: Cutroom is an application)
+target/
+target-alt/
+
+# Node / TypeScript
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Built apps
+*.exe
+
+# User projects live on each machine; only the empty folder is tracked
+/projects/*
+!/projects/.gitkeep
+
+# VideoHarness runtime & media cache
+.vh-cache/
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.mp3
+
+# The bundled sound library is part of the app
+!/assets/sfx/*.wav
+!/assets/sfx/*.mp3
+!/assets/music/*.wav
+!/assets/music/*.mp3
+
+# Personal workspace data (brand kit, rules, devices) stays on each machine
+/brand.json
+/NOTES.md
+/blacklist.md
+/cutroom_devices.json
+
+# OS & Secrets
+.env
+.env.local
+.DS_Store
+Thumbs.db
+.claude/settings.local.json
+
+# Cutroom integrations (may contain API keys)
+integrations.json
+
+# Cutroom per-machine settings
+cutroom_settings.json
+workspace_folders.json

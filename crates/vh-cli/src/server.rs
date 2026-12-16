@@ -1,0 +1,3337 @@
+use anyhow::Result;
+use axum::body::{Body, Bytes};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::io::SeekFrom;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::UNIX_EPOCH;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::Mutex;
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::services::ServeFile;
+use uuid::Uuid;
+
+use vh_core::agent::{
+    detect_cli_agents, run_cli_agent_turn, stream_cli_agent_turn, AgentStreamEvent,
+};
+use vh_core::cache::ContentCache;
+use vh_core::compositor::{render_master_mp4, MasterRenderRequest};
+use vh_core::config::HarnessConfig;
+use vh_core::doctor::inspect_environment;
+use vh_core::integrations::{
+    detect_external_mcp_servers, read_integrations, remove_integration, upsert_integration,
+    McpIntegration, McpIntegrationSummary,
+};
+use vh_core::project::{init_project, list_projects, load_project};
+use vh_core::qa::audit_project;
+use vh_core::recorder::{
+    list_native_devices, start_native_recording, stop_native_recording, ActiveRecording,
+    RecorderPrefs, RecorderStatus,
+};
+use vh_core::router::{choose_animator, provider_catalog};
+use vh_core::timeline::{SceneKind, StoryboardScene};
+use vh_core::transcript::Transcript;
+use vh_core::worker::{WorkerRequest, WorkerSupervisor};
+use vh_core::workspace::{
+    discover_skills, read_brand_memory, run_python_json_script, save_brand_memory,
+    strip_win_prefix, SaveBrandMemoryReq,
+};
+use vh_core::zoom::{render_smooth_zoom_video, ZoomKeyframe, ZoomPlan};
+
+struct PrompterAsrProc {
+    _child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+struct AppState {
+    projects_dir: PathBuf,
+    harness_root: PathBuf,
+    active_recording: Mutex<Option<ActiveRecording>>,
+    prompter_asr: Mutex<Option<PrompterAsrProc>>,
+    active_agent_cancel: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
+    /// Live and recently finished director runs, keyed by project, so the app can reconnect
+    /// to a run after switching projects and show which projects are working in the background.
+    agent_runs: Mutex<HashMap<String, AgentRun>>,
+}
+
+#[derive(Clone)]
+struct AgentRun {
+    driver: String,
+    prompt: String,
+    started_ms: u64,
+    finished_ms: Option<u64>,
+    events: Vec<AgentStreamEvent>,
+    ok: Option<bool>,
+}
+
+/// Cap on buffered events per run; the newest are kept so a reconnecting viewer sees the latest work.
+const MAX_RUN_EVENTS: usize = 4000;
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Fold a run's events into the activity steps the chat shows (same shape as the app's AgentActivityStep).
+fn steps_from_events(events: &[AgentStreamEvent]) -> Vec<serde_json::Value> {
+    let mut steps: Vec<serde_json::Value> = Vec::new();
+    for (i, ev) in events.iter().enumerate() {
+        match ev.kind.as_str() {
+            "tool_start" => steps.push(serde_json::json!({
+                "id": format!("s{i}"),
+                "kind": "tool",
+                "label": ev.label,
+                "detail": ev.detail,
+                "tool_id": ev.tool_id,
+                "status": "running",
+                "elapsed_ms": ev.elapsed_ms,
+            })),
+            "tool_done" => {
+                let target = steps.iter().rposition(|s| {
+                    s["status"] == "running"
+                        && s["kind"] == "tool"
+                        && match &ev.tool_id {
+                            Some(id) => s["tool_id"].as_str() == Some(id.as_str()),
+                            None => true,
+                        }
+                });
+                if let Some(idx) = target {
+                    steps[idx]["status"] = serde_json::json!(if ev.ok == Some(false) { "error" } else { "done" });
+                    steps[idx]["elapsed_ms"] = serde_json::json!(ev.elapsed_ms);
+                    if ev.detail.is_some() {
+                        steps[idx]["output"] = serde_json::json!(ev.detail);
+                    }
+                }
+            }
+            "text" => steps.push(serde_json::json!({
+                "id": format!("n{i}"),
+                "kind": "note",
+                "label": ev.label,
+                "status": if ev.ok == Some(false) { "error" } else { "done" },
+                "elapsed_ms": ev.elapsed_ms,
+            })),
+            _ => {}
+        }
+    }
+    for s in steps.iter_mut() {
+        if s["status"] == "running" {
+            s["status"] = serde_json::json!("done");
+        }
+    }
+    steps
+}
+
+#[derive(Deserialize)]
+struct TranscribeChunkReq {
+    wav_base64: String,
+}
+
+#[derive(Deserialize)]
+struct StartNativeRecReq {
+    project: String,
+    prefs: Option<RecorderPrefs>,
+}
+
+#[derive(Deserialize)]
+struct InitReq {
+    name: String,
+    /// What the user is making (talking-video, voiceover, screen, montage, carousel, ...).
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SwitchReq {
+    stage: String,
+    provider: String,
+}
+
+#[derive(Deserialize)]
+struct SetSceneAnimatorReq {
+    scene_id: String,
+    animator: String,
+    reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ToggleWordCutReq {
+    word_id: String,
+    cut: bool,
+}
+
+#[derive(Deserialize)]
+struct AddSceneReq {
+    title: String,
+    prompt: String,
+    kind: SceneKind,
+    animator: Option<String>,
+    duration_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct SubtitlesReq {
+    filename: String,
+    provider: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct AgentHistoryItem {
+    role: String,
+    text: String,
+    #[serde(default)]
+    driver: Option<String>,
+    #[serde(default)]
+    duration_ms: Option<u64>,
+    /// Activity log of an assistant turn (tool calls, results, narration) so it survives reloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    steps: Option<Vec<serde_json::Value>>,
+}
+
+#[derive(Deserialize)]
+struct AgentPromptReq {
+    driver: String,
+    prompt: String,
+    #[serde(default)]
+    history: Vec<AgentHistoryItem>,
+    #[serde(default = "default_agent_perm")]
+    permission_mode: String,
+}
+
+fn default_agent_perm() -> String {
+    "full-access".to_string()
+}
+
+#[derive(Deserialize)]
+struct CaptureUrlReq {
+    url: String,
+    preset: Option<String>,
+    duration_sec: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct AddZoomReq {
+    source_file: String,
+    start_ms: u64,
+    end_ms: u64,
+    cx: f64,
+    cy: f64,
+    scale: f64,
+    #[serde(default)]
+    easing: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FetchAudioReq {
+    query: String,
+    name: String,
+    #[serde(default = "default_audio_kind")]
+    kind: String, // "sfx" | "music"
+}
+
+fn default_audio_kind() -> String {
+    "sfx".to_string()
+}
+
+#[derive(Deserialize)]
+struct ApplyZoomReq {
+    source_file: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SaveScriptReq {
+    content: String,
+}
+
+#[derive(Deserialize)]
+struct ProjectTtsReq {
+    text: String,
+    #[serde(default)]
+    voice: Option<String>,
+    #[serde(default)]
+    speed: Option<f64>,
+    #[serde(default)]
+    filename: Option<String>,
+    #[serde(default)]
+    write_words: Option<bool>,
+    #[serde(default)]
+    align_asr: Option<bool>,
+}
+
+pub async fn run_server(projects_dir: PathBuf, port: u16) -> Result<()> {
+    fs::create_dir_all(&projects_dir)?;
+    let cwd = std::env::current_dir()?;
+    let state = Arc::new(AppState {
+        projects_dir,
+        harness_root: cwd,
+        active_recording: Mutex::new(None),
+        prompter_asr: Mutex::new(None),
+        active_agent_cancel: Mutex::new(HashMap::new()),
+        agent_runs: Mutex::new(HashMap::new()),
+    });
+
+    let app = Router::new()
+        .route("/api/health", get(health))
+        .route("/api/doctor", get(doctor))
+        .route("/api/agents", get(get_agents))
+        .route("/api/providers", get(providers))
+        .route("/api/skills/catalog", get(get_skills_catalog_api))
+        .route(
+            "/api/brand-memory",
+            get(get_brand_memory_api).post(save_brand_memory_api),
+        )
+        .route("/api/integrations", get(get_integrations_api).post(save_integration_api))
+        .route(
+            "/api/workspace/settings",
+            get(get_workspace_settings_api).post(save_workspace_settings_api),
+        )
+        .route("/api/integrations/{name}", delete(delete_integration_api))
+        .route("/api/audio-library", get(get_audio_library_api))
+        .route("/api/audio-library/fetch", post(fetch_audio_library_api))
+        .route("/api/prompter/transcribe-chunk", post(prompter_transcribe_chunk_api))
+        .route("/api/recorder/devices", get(recorder_devices_api))
+        .route("/api/recorder/prefs", post(recorder_save_prefs_api))
+        .route("/api/recorder/status", get(recorder_status_api))
+        .route("/api/recorder/start", post(recorder_start_api))
+        .route("/api/recorder/stop", post(recorder_stop_api))
+        .route("/api/projects", get(get_projects).post(create_project))
+        .route("/api/projects/{name}", get(get_project).delete(delete_project))
+        .route("/api/projects/{name}/agent/history", get(get_agent_history).delete(clear_agent_history))
+        .route("/api/projects/{name}/agent/prompt", post(agent_prompt))
+        .route("/api/projects/{name}/agent/stream", post(agent_prompt_stream))
+        .route("/api/projects/{name}/agent/cancel", post(agent_cancel_api))
+        .route("/api/projects/{name}/agent/run", get(get_agent_run_api))
+        .route("/api/projects/{name}/save-style", post(save_style_api))
+        .route(
+            "/api/projects/{name}/asset-review",
+            get(get_asset_review_api).post(override_asset_review_api),
+        )
+        .route("/api/agent/runs", get(list_agent_runs_api))
+        .route("/api/projects/{name}/files", get(list_project_files))
+        .route("/api/projects/{name}/files/{filename}", delete(delete_project_file))
+        .route("/api/projects/{name}/open-folder", post(open_project_folder_api))
+        .route("/api/projects/{name}/upload", post(upload_media))
+        .route("/api/projects/{name}/capture-url", post(capture_url_api))
+        .route("/api/projects/{name}/zoom", get(get_zoom_plan).post(add_zoom_api))
+        .route("/api/projects/{name}/zoom/{idx}", delete(delete_zoom_api))
+        .route("/api/projects/{name}/zooms-replace", post(replace_zooms_api))
+        .route("/api/projects/{name}/word-cuts-restore", post(restore_word_cuts_api))
+        .route("/api/projects/{name}/apply-zooms", post(apply_zooms_api))
+        .route("/api/projects/{name}/script", get(get_script_api).post(save_script_api))
+        .route("/api/projects/{name}/tts", post(project_tts_api))
+        .route("/api/projects/{name}/subtitles", post(run_subtitles))
+        .route("/api/projects/{name}/cut-fillers", post(cut_all_fillers))
+        .route("/api/projects/{name}/switch", post(switch_provider))
+        .route("/api/projects/{name}/scenes", post(add_scene))
+        .route("/api/projects/{name}/scene-animator", post(set_scene_animator))
+        .route("/api/projects/{name}/route-scenes", post(route_scenes))
+        .route("/api/projects/{name}/render-scenes", post(render_scenes_api))
+        .route("/api/projects/{name}/render-scene-video", post(render_scene_video_api))
+        .route("/api/projects/{name}/word-cut", post(toggle_word_cut))
+        .route("/api/projects/{name}/qa", get(get_qa))
+        .route("/api/projects/{name}/edit-plan", get(get_edit_plan_api).post(save_edit_plan_api))
+        .route("/api/projects/{name}/render-master", post(render_master_api))
+        .route("/api/projects/{name}/auto-produce", post(auto_produce_api))
+        .route("/api/projects/{name}/export-otio", post(export_otio_api))
+        .route("/media/{name}/{*rel}", get(serve_media))
+        .route("/assets/{*path}", get(serve_asset))
+        .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods(Any)
+                .allow_headers(Any)
+                .expose_headers(Any),
+        )
+        .with_state(state);
+
+    let addr = format!("127.0.0.1:{port}");
+    println!("Cutroom Studio API listening on http://{addr}");
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "ok": true, "service": "video-harness" }))
+}
+
+async fn doctor() -> Json<serde_json::Value> {
+    Json(serde_json::to_value(inspect_environment()).unwrap_or_default())
+}
+
+async fn get_agents() -> Json<serde_json::Value> {
+    Json(serde_json::to_value(detect_cli_agents()).unwrap_or_default())
+}
+
+fn load_chat_history(project_dir: &Path) -> Vec<AgentHistoryItem> {
+    let p = project_dir.join(".vh-cache").join("ai_chat_history.json");
+    fs::read_to_string(p)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<AgentHistoryItem>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_chat_history(project_dir: &Path, items: &[AgentHistoryItem]) {
+    let p = project_dir.join(".vh-cache").join("ai_chat_history.json");
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let trimmed: Vec<AgentHistoryItem> = items.iter().rev().take(40).rev().cloned().collect();
+    if let Ok(raw) = serde_json::to_string_pretty(&trimmed) {
+        let _ = fs::write(p, raw);
+    }
+}
+
+async fn get_agent_history(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Json<serde_json::Value> {
+    let dir = state.projects_dir.join(&name);
+    Json(serde_json::json!({ "messages": load_chat_history(&dir) }))
+}
+
+async fn clear_agent_history(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Json<serde_json::Value> {
+    let dir = state.projects_dir.join(&name);
+    let _ = fs::remove_file(dir.join(".vh-cache").join("ai_chat_history.json"));
+    Json(serde_json::json!({ "ok": true }))
+}
+
+struct NdjsonEventStream(tokio::sync::mpsc::Receiver<AgentStreamEvent>);
+
+impl futures_core::Stream for NdjsonEventStream {
+    type Item = Result<Bytes, std::io::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        match self.0.poll_recv(cx) {
+            Poll::Ready(Some(ev)) => {
+                let mut line = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
+                line.push('\n');
+                Poll::Ready(Some(Ok(Bytes::from(line))))
+            }
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+fn build_prompt_with_history(
+    dir: &Path,
+    req: &AgentPromptReq,
+) -> (Vec<AgentHistoryItem>, String) {
+    // Merge persisted history (works seamlessly across model switches: Claude <-> Gemini <-> Agy!)
+    let persisted = load_chat_history(dir);
+    let effective_history = if !req.history.is_empty() {
+        &req.history
+    } else {
+        &persisted
+    };
+
+    let prompt_with_history = if effective_history.is_empty() {
+        req.prompt.clone()
+    } else {
+        let mut ctx = String::from(
+            "SHARED CONVERSATION HISTORY (may span multiple AI models—continue seamlessly from this context):\n",
+        );
+        for m in effective_history.iter().rev().take(12).rev() {
+            let speaker = if m.role == "user" {
+                "USER".to_string()
+            } else {
+                format!("ASSISTANT ({})", m.driver.as_deref().unwrap_or("ai"))
+            };
+            let snippet: String = m.text.chars().take(1600).collect();
+            ctx.push_str(&format!("[{speaker}]: {snippet}\n\n"));
+        }
+        ctx.push_str("LATEST USER MESSAGE:\n");
+        ctx.push_str(&req.prompt);
+        ctx
+    };
+    (persisted, prompt_with_history)
+}
+
+fn sync_project_subtitles(dir: &Path) {
+    // Sync .srt & .ass automatically if the agent updated words.json or brand.json
+    if let Ok(snap) = load_project(dir) {
+        if let Some(t) = &snap.transcript {
+            let max_w = snap.config.providers.asr.options.max_words_per_caption;
+            let _ = fs::write(dir.join("subtitles.srt"), t.to_srt(max_w));
+            let _ = fs::write(
+                dir.join("subtitles.ass"),
+                t.to_ass(&snap.brand, 1920, 1080, max_w),
+            );
+        }
+    }
+}
+
+async fn agent_prompt(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<AgentPromptReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
+    }
+    let abs_dir = fs::canonicalize(&dir).unwrap_or(dir.clone());
+    let (mut persisted, prompt_with_history) = build_prompt_with_history(&dir, &req);
+
+    let result = run_cli_agent_turn(
+        &req.driver,
+        &abs_dir,
+        &state.harness_root,
+        &prompt_with_history,
+        &req.permission_mode,
+    )
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    // Persist turn to project chat history so model switches & restarts preserve conversation!
+    persisted.push(AgentHistoryItem {
+        role: "user".into(),
+        text: req.prompt.clone(),
+        driver: None,
+        duration_ms: None,
+        steps: None,
+    });
+    persisted.push(AgentHistoryItem {
+        role: "assistant".into(),
+        text: result.output.clone(),
+        driver: Some(result.driver.clone()),
+        duration_ms: Some(result.duration_ms),
+        steps: None,
+    });
+    save_chat_history(&dir, &persisted);
+
+    sync_project_subtitles(&dir);
+
+    Ok(Json(serde_json::to_value(result).unwrap_or_default()))
+}
+
+async fn agent_prompt_stream(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<AgentPromptReq>,
+) -> Result<Response, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
+    }
+    let abs_dir = fs::canonicalize(&dir).unwrap_or(dir.clone());
+    let (mut persisted, prompt_with_history) = build_prompt_with_history(&dir, &req);
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<AgentStreamEvent>(64);
+    let (agent_tx, mut agent_rx) = tokio::sync::mpsc::channel::<AgentStreamEvent>(256);
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+
+    state.agent_runs.lock().await.insert(
+        name.clone(),
+        AgentRun {
+            driver: req.driver.clone(),
+            prompt: req.prompt.clone(),
+            started_ms: epoch_ms(),
+            finished_ms: None,
+            events: Vec::new(),
+            ok: None,
+        },
+    );
+    // Record every event for reconnecting viewers, then forward it to this request's stream
+    // (which may already be gone if the user switched projects; the run continues regardless).
+    let forward_state = Arc::clone(&state);
+    let forward_name = name.clone();
+    let forwarder = tokio::spawn(async move {
+        while let Some(ev) = agent_rx.recv().await {
+            {
+                let mut runs = forward_state.agent_runs.lock().await;
+                if let Some(run) = runs.get_mut(&forward_name) {
+                    if run.events.len() >= MAX_RUN_EVENTS {
+                        run.events.remove(0);
+                    }
+                    run.events.push(ev.clone());
+                }
+            }
+            let _ = tx.send(ev).await;
+        }
+    });
+
+    {
+        let mut map = state.active_agent_cancel.lock().await;
+        if let Some(prev) = map.insert(name.clone(), cancel_tx) {
+            let _ = prev.send(());
+        }
+    }
+
+    let state_bg = Arc::clone(&state);
+    let project_name = name.clone();
+    let dir_bg = dir.clone();
+    let abs_dir_bg = abs_dir.clone();
+    let driver = req.driver.clone();
+    let user_prompt_raw = req.prompt.clone();
+    let perm_mode = req.permission_mode.clone();
+
+    tokio::spawn(async move {
+        let res = stream_cli_agent_turn(
+            &driver,
+            &abs_dir_bg,
+            &state_bg.harness_root,
+            &prompt_with_history,
+            &perm_mode,
+            agent_tx.clone(),
+            cancel_rx,
+        )
+        .await;
+
+        state_bg.active_agent_cancel.lock().await.remove(&project_name);
+        sync_project_subtitles(&dir_bg);
+
+        let recorded_steps = {
+            let runs = state_bg.agent_runs.lock().await;
+            runs.get(&project_name).map(|r| steps_from_events(&r.events))
+        };
+        match res {
+            Ok(turn) => {
+                let was_cancelled = !turn.ok && turn.stderr == "Cancelled by user";
+                if !was_cancelled && !turn.output.trim().is_empty() {
+                    persisted.push(AgentHistoryItem {
+                        role: "user".into(),
+                        text: user_prompt_raw,
+                        driver: None,
+                        duration_ms: None,
+                        steps: None,
+                    });
+                    persisted.push(AgentHistoryItem {
+                        role: "assistant".into(),
+                        text: turn.output,
+                        driver: Some(turn.driver),
+                        duration_ms: Some(turn.duration_ms),
+                        steps: recorded_steps.filter(|s| !s.is_empty()),
+                    });
+                    save_chat_history(&dir_bg, &persisted);
+                }
+            }
+            Err(e) => {
+                let _ = agent_tx
+                    .send(AgentStreamEvent {
+                        kind: "error".into(),
+                        label: e.to_string(),
+                        detail: None,
+                        tool_name: None,
+                        tool_id: None,
+                        elapsed_ms: 0,
+                        output: None,
+                        ok: Some(false),
+                    })
+                    .await;
+            }
+        }
+        drop(agent_tx);
+        let _ = forwarder.await;
+        if let Some(run) = state_bg.agent_runs.lock().await.get_mut(&project_name) {
+            run.finished_ms = Some(epoch_ms());
+            if run.ok.is_none() {
+                run.ok = Some(
+                    run.events
+                        .iter()
+                        .rev()
+                        .find(|e| e.kind == "done" || e.kind == "error")
+                        .map(|e| e.kind == "done" && e.ok != Some(false))
+                        .unwrap_or(false),
+                );
+            }
+        }
+    });
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/x-ndjson"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+
+    Ok((headers, Body::from_stream(NdjsonEventStream(rx))).into_response())
+}
+
+/// The director's verdict on each uploaded file (`ads/asset_review.json`), written by the ad-maker skill.
+async fn get_asset_review_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Json<serde_json::Value> {
+    let path = state.projects_dir.join(&name).join("ads").join("asset_review.json");
+    Json(
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({ "assets": [] })),
+    )
+}
+
+#[derive(Deserialize)]
+struct AssetOverrideReq {
+    file: String,
+    /// "use" | "trim" | "remake" | "skip", or empty to go back to the director's verdict.
+    #[serde(default)]
+    verdict: String,
+}
+
+/// Record the user's own verdict for one file; the director must respect `user_verdict` over its own.
+async fn override_asset_review_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<AssetOverrideReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let verdict = req.verdict.trim().to_lowercase();
+    if !verdict.is_empty() && !["use", "trim", "remake", "skip"].contains(&verdict.as_str()) {
+        return Err((StatusCode::BAD_REQUEST, format!("Unknown verdict '{verdict}'")));
+    }
+    let path = state.projects_dir.join(&name).join("ads").join("asset_review.json");
+    let mut doc = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({ "assets": [] }));
+    let base = |f: &str| f.rsplit(['/', '\\']).next().unwrap_or(f).to_string();
+    let target = base(&req.file);
+    let assets = doc["assets"].as_array_mut().ok_or((StatusCode::BAD_REQUEST, "Malformed asset review".into()))?;
+    let pos = assets.iter().position(|a| a["file"].as_str().map(|f| base(f) == target).unwrap_or(false));
+    let idx = match pos {
+        Some(i) => i,
+        None => {
+            assets.push(serde_json::json!({ "file": format!("raw/{target}"), "verdict": "use", "reason": "Added by the user" }));
+            assets.len() - 1
+        }
+    };
+    if verdict.is_empty() {
+        if let Some(obj) = assets[idx].as_object_mut() {
+            obj.remove("user_verdict");
+        }
+    } else {
+        assets[idx]["user_verdict"] = serde_json::json!(verdict);
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    fs::write(&path, serde_json::to_string_pretty(&doc).unwrap_or_default())
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(doc))
+}
+
+#[derive(Deserialize)]
+struct SaveStyleReq {
+    name: String,
+    #[serde(default)]
+    description: String,
+}
+
+/// Snapshot a project's look into `skills/<slug>/` and add it to the style gallery.
+async fn save_style_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<SaveStyleReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
+    }
+    vh_core::style_pack::save_project_as_style(&dir, &state.harness_root, &req.name, &req.description)
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+}
+
+#[derive(Deserialize)]
+struct RunEventsQuery {
+    #[serde(default)]
+    from: usize,
+}
+
+/// All projects with a director run that is in progress or finished in the last 10 minutes.
+async fn list_agent_runs_api(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let mut runs = state.agent_runs.lock().await;
+    let cutoff = epoch_ms().saturating_sub(10 * 60 * 1000);
+    runs.retain(|_, r| r.finished_ms.map(|f| f >= cutoff).unwrap_or(true));
+    let list: Vec<serde_json::Value> = runs
+        .iter()
+        .map(|(project, r)| {
+            serde_json::json!({
+                "project": project,
+                "running": r.finished_ms.is_none(),
+                "started_ms": r.started_ms,
+                "finished_ms": r.finished_ms,
+                "ok": r.ok,
+            })
+        })
+        .collect();
+    Json(serde_json::json!({ "runs": list }))
+}
+
+/// Events of a project's current or last run, from index `from`, for reconnecting to a background run.
+async fn get_agent_run_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Query(q): Query<RunEventsQuery>,
+) -> Json<serde_json::Value> {
+    let runs = state.agent_runs.lock().await;
+    match runs.get(&name) {
+        Some(r) => {
+            let from = q.from.min(r.events.len());
+            Json(serde_json::json!({
+                "exists": true,
+                "running": r.finished_ms.is_none(),
+                "ok": r.ok,
+                "driver": r.driver,
+                "prompt": r.prompt,
+                "started_ms": r.started_ms,
+                "events": &r.events[from..],
+                "next": r.events.len(),
+            }))
+        }
+        None => Json(serde_json::json!({ "exists": false, "running": false, "events": [], "next": 0 })),
+    }
+}
+
+async fn agent_cancel_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Json<serde_json::Value> {
+    let cancelled = {
+        let mut map = state.active_agent_cancel.lock().await;
+        if let Some(cancel_tx) = map.remove(&name) {
+            cancel_tx.send(()).is_ok()
+        } else {
+            false
+        }
+    };
+    Json(serde_json::json!({ "ok": true, "cancelled": cancelled }))
+}
+
+async fn providers() -> Json<serde_json::Value> {
+    Json(serde_json::to_value(provider_catalog()).unwrap_or_default())
+}
+
+/// Real-time 100% local Parakeet speech-to-text endpoint for the Floating Eye-Line Teleprompter.
+/// Keeps `workers/py/prompter_asr.py` warm in memory so 1.4s mic chunks transcribe in ~80-150ms offline.
+async fn prompter_transcribe_chunk_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TranscribeChunkReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let mut guard = state.prompter_asr.lock().await;
+
+    if guard.is_none() {
+        let py_bin = vh_core::workspace::resolve_python_bin(&state.harness_root);
+        let script = state.harness_root.join("workers").join("py").join("prompter_asr.py");
+        let mut cmd = Command::new(&py_bin);
+        cmd.arg(&script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(0x0800_0000);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Spawn prompter_asr failed: {e}")))?;
+        let stdin = child.stdin.take().ok_or((StatusCode::INTERNAL_SERVER_ERROR, "No stdin".into()))?;
+        let stdout = child.stdout.take().ok_or((StatusCode::INTERNAL_SERVER_ERROR, "No stdout".into()))?;
+        let mut reader = BufReader::new(stdout);
+        let mut ready_line = String::new();
+        reader
+            .read_line(&mut ready_line)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Parakeet init failed: {e}")))?;
+        let ready_json: serde_json::Value =
+            serde_json::from_str(&ready_line).unwrap_or_else(|_| serde_json::json!({"ok": false}));
+        if !ready_json.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ready_json
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Parakeet failed to load")
+                    .to_string(),
+            ));
+        }
+        *guard = Some(PrompterAsrProc {
+            _child: child,
+            stdin,
+            stdout: reader,
+        });
+    }
+
+    let proc = guard.as_mut().unwrap();
+    let payload = serde_json::json!({ "wav_base64": req.wav_base64 }).to_string() + "\n";
+    if proc.stdin.write_all(payload.as_bytes()).await.is_err() {
+        *guard = None;
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Parakeet worker pipe closed".into()));
+    }
+    let _ = proc.stdin.flush().await;
+
+    let mut resp_line = String::new();
+    proc.stdout
+        .read_line(&mut resp_line)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let val: serde_json::Value =
+        serde_json::from_str(resp_line.trim()).unwrap_or_else(|_| serde_json::json!({"ok": false, "text": ""}));
+    Ok(Json(val))
+}
+
+async fn recorder_devices_api(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let devices = list_native_devices().await;
+    let prefs_path = state.harness_root.join("cutroom_devices.json");
+    let mut prefs = RecorderPrefs::load(&prefs_path);
+    // Auto-pick first detected camera & mic on very first run so it works out of the box!
+    if prefs.camera.is_empty() {
+        if let Some(first_cam) = devices.cameras.first() {
+            prefs.camera = first_cam.clone();
+        }
+    }
+    if prefs.microphone.is_empty() {
+        if let Some(first_mic) = devices.microphones.first() {
+            prefs.microphone = first_mic.clone();
+        }
+    }
+    Json(serde_json::json!({ "devices": devices, "prefs": prefs }))
+}
+
+async fn recorder_save_prefs_api(
+    State(state): State<Arc<AppState>>,
+    Json(prefs): Json<RecorderPrefs>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let prefs_path = state.harness_root.join("cutroom_devices.json");
+    prefs
+        .save(&prefs_path)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true, "prefs": prefs })))
+}
+
+async fn recorder_status_api(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let guard = state.active_recording.lock().await;
+    let status = match &*guard {
+        Some(active) => RecorderStatus {
+            recording: true,
+            project: Some(active.project.clone()),
+            filename: Some(active.filename.clone()),
+            mode: Some(active.mode.clone()),
+            elapsed_sec: active.started_at.elapsed().as_secs(),
+        },
+        None => RecorderStatus {
+            recording: false,
+            project: None,
+            filename: None,
+            mode: None,
+            elapsed_sec: 0,
+        },
+    };
+    Json(serde_json::to_value(status).unwrap_or_default())
+}
+
+async fn recorder_start_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<StartNativeRecReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let mut guard = state.active_recording.lock().await;
+    if guard.is_some() {
+        return Err((StatusCode::CONFLICT, "Already recording".into()));
+    }
+    let dir = state.projects_dir.join(&req.project);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{}' not found", req.project)));
+    }
+    let prefs_path = state.harness_root.join("cutroom_devices.json");
+    let prefs = match req.prefs {
+        Some(p) => {
+            let _ = p.save(&prefs_path);
+            p
+        }
+        None => RecorderPrefs::load(&prefs_path),
+    };
+    let active = start_native_recording(&req.project, &dir, &prefs)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    let fname = active.filename.clone();
+    let mode = active.mode.clone();
+    *guard = Some(active);
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "recording": true,
+        "filename": fname,
+        "mode": mode
+    })))
+}
+
+async fn recorder_stop_api(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let active = {
+        let mut guard = state.active_recording.lock().await;
+        guard.take()
+    };
+    let Some(active) = active else {
+        return Err((StatusCode::BAD_REQUEST, "No active recording".into()));
+    };
+    let project = active.project.clone();
+    let (filename, path) = stop_native_recording(active)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "filename": filename,
+        "path": path.to_string_lossy(),
+        "url": format!("/media/{project}/raw/{filename}")
+    })))
+}
+
+async fn get_projects(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let dirs = list_projects(&state.projects_dir);
+    let projects: Vec<String> = dirs
+        .iter()
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    let details: Vec<serde_json::Value> = dirs.iter().map(|d| project_summary(d)).collect();
+    Json(serde_json::json!({ "projects": projects, "details": details }))
+}
+
+fn modified_ms(path: &Path) -> u64 {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Lightweight card data for the project sidebar / home grid.
+fn project_summary(dir: &Path) -> serde_json::Value {
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let kind = fs::read_to_string(dir.join("cutroom_project.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(str::to_string));
+    let files_in = |sub: &str, exts: &[&str]| -> Vec<(String, u64)> {
+        fs::read_dir(dir.join(sub))
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter(|e| e.path().is_file())
+                    .filter_map(|e| {
+                        let fname = e.file_name().to_string_lossy().into_owned();
+                        let lower = fname.to_lowercase();
+                        exts.iter()
+                            .any(|x| lower.ends_with(x))
+                            .then(|| (fname, modified_ms(&e.path())))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let clips = files_in("raw", &[".mp4", ".mov", ".webm", ".mkv", ".wav", ".mp3", ".m4a"]);
+    let renders = files_in("renders", &[".mp4"]);
+    let mut sheets = files_in("qa", &[".png", ".jpg"]);
+    sheets.sort_by(|a, b| b.1.cmp(&a.1));
+    let updated = [
+        modified_ms(dir),
+        modified_ms(&dir.join("edit_plan.json")),
+        clips.iter().map(|c| c.1).max().unwrap_or(0),
+        renders.iter().map(|r| r.1).max().unwrap_or(0),
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(0);
+    serde_json::json!({
+        "name": name,
+        "kind": kind,
+        "updated_ms": updated,
+        "clip_count": clips.len(),
+        "render_count": renders.len(),
+        "thumb_url": sheets.first().map(|(f, _)| format!(
+            "/media/{}/qa/{}",
+            urlencoding_component(&name),
+            urlencoding_component(f)
+        )),
+    })
+}
+
+fn urlencoding_component(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn is_valid_project_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 80
+        && !name.contains("..")
+        && !name.starts_with('.')
+        && !name.chars().any(|c| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+}
+
+async fn create_project(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<InitReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let name = req.name.trim();
+    if !is_valid_project_name(name) {
+        return Err((StatusCode::BAD_REQUEST, "Invalid project name".into()));
+    }
+    let dir = state.projects_dir.join(name);
+    if dir.exists() {
+        return Err((StatusCode::CONFLICT, format!("A project named '{name}' already exists")));
+    }
+    let snap = init_project(&dir, name)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Some(kind) = req.kind.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        let meta = serde_json::json!({ "kind": kind });
+        let _ = fs::write(
+            dir.join("cutroom_project.json"),
+            serde_json::to_string_pretty(&meta).unwrap_or_default(),
+        );
+    }
+    Ok(Json(serde_json::to_value(snap).unwrap_or_default()))
+}
+
+async fn delete_project(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.contains("..") || trimmed.contains('/') || trimmed.contains('\\') {
+        return Err((StatusCode::BAD_REQUEST, "Invalid project name".into()));
+    }
+    // Cancel any running AI Director turn for this project first
+    if let Some(cancel_tx) = state.active_agent_cancel.lock().await.remove(trimmed) {
+        let _ = cancel_tx.send(());
+    }
+    let dir = state.projects_dir.join(trimmed);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{trimmed}' not found")));
+    }
+    fs::remove_dir_all(&dir)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to delete project: {e}")))?;
+    Ok(Json(serde_json::json!({ "ok": true, "deleted": trimmed })))
+}
+
+fn modified_ms_of(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+struct ProjectMediaScan {
+    raw_files: Vec<serde_json::Value>,
+    audio_files: Vec<serde_json::Value>,
+    renders: Vec<serde_json::Value>,
+    qa_sheets: Vec<serde_json::Value>,
+    slides: Vec<serde_json::Value>,
+}
+
+fn collect_slides_in_root(
+    base_dir: &Path,
+    cur_dir: &Path,
+    root_name: &str,
+    project_name: &str,
+    depth: usize,
+    out: &mut Vec<(u64, String, serde_json::Value)>,
+) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(cur_dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        let Some(fname) = e.file_name().to_str().map(String::from) else {
+            continue;
+        };
+        if fname.starts_with('.') {
+            continue;
+        }
+        if p.is_dir() {
+            collect_slides_in_root(base_dir, &p, root_name, project_name, depth + 1, out);
+            continue;
+        }
+        if !p.is_file() {
+            continue;
+        }
+        let ext = p
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "pdf") {
+            continue;
+        }
+        let rel_inside = p
+            .strip_prefix(base_dir)
+            .ok()
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| fname.clone());
+        let rel_path = format!("{root_name}/{rel_inside}");
+        let deck = rel_inside
+            .split('/')
+            .next()
+            .filter(|seg| *seg != fname.as_str())
+            .unwrap_or(root_name)
+            .to_string();
+        let lower_fname = fname.to_ascii_lowercase();
+        let kind = if ext == "pdf" {
+            "pdf"
+        } else if lower_fname == "sheet.png"
+            || lower_fname == "sheet.jpg"
+            || lower_fname.starts_with("contact_")
+        {
+            "sheet"
+        } else {
+            "image"
+        };
+        let meta = e.metadata().ok();
+        let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let mod_ms = meta.as_ref().map(modified_ms_of).unwrap_or(0);
+        let item = serde_json::json!({
+            "name": fname,
+            "rel_path": rel_path,
+            "root": root_name,
+            "deck": deck,
+            "kind": kind,
+            "size_bytes": size,
+            "modified_ms": mod_ms,
+            "url": format!("/media/{project_name}/{rel_path}")
+        });
+        out.push((mod_ms, rel_path, item));
+    }
+}
+
+fn scan_project_media(project_dir: &Path, project_name: &str) -> ProjectMediaScan {
+    // 1. raw_files (all files in raw/, sorted newest-first) + audio_files subset
+    let mut raw_entries: Vec<(u64, String, u64, String)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(project_dir.join("raw")) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if !p.is_file() {
+                continue;
+            }
+            if let Some(fname) = e.file_name().to_str() {
+                let meta = e.metadata().ok();
+                let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                let mod_ms = meta.as_ref().map(modified_ms_of).unwrap_or(0);
+                let ext = p
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                raw_entries.push((mod_ms, fname.to_string(), size, ext));
+            }
+        }
+    }
+    raw_entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut raw_files = Vec::with_capacity(raw_entries.len());
+    let mut audio_files = Vec::new();
+    for (modified_ms, fname, size, ext) in raw_entries {
+        let url = format!("/media/{project_name}/raw/{fname}");
+        raw_files.push(serde_json::json!({
+            "name": fname,
+            "size_bytes": size,
+            "url": url,
+            "modified_ms": modified_ms
+        }));
+        if matches!(ext.as_str(), "wav" | "mp3" | "m4a" | "ogg" | "flac") {
+            audio_files.push(serde_json::json!({
+                "name": fname,
+                "size_bytes": size,
+                "url": format!("/media/{project_name}/raw/{fname}"),
+                "modified_ms": modified_ms,
+                "ext": ext
+            }));
+        }
+    }
+
+    // 2. renders (video files in renders/, sorted newest-first)
+    let mut render_entries: Vec<(u64, String, u64)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(project_dir.join("renders")) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if !p.is_file() {
+                continue;
+            }
+            let ext = p
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !matches!(ext.as_str(), "mp4" | "mov" | "webm" | "mkv" | "m4v") {
+                continue;
+            }
+            if let Some(fname) = e.file_name().to_str() {
+                let meta = e.metadata().ok();
+                let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                let mod_ms = meta.as_ref().map(modified_ms_of).unwrap_or(0);
+                render_entries.push((mod_ms, fname.to_string(), size));
+            }
+        }
+    }
+    render_entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let renders: Vec<serde_json::Value> = render_entries
+        .into_iter()
+        .map(|(modified_ms, fname, size)| {
+            serde_json::json!({
+                "name": fname,
+                "size_bytes": size,
+                "url": format!("/media/{project_name}/renders/{fname}"),
+                "modified_ms": modified_ms
+            })
+        })
+        .collect();
+
+    // 3. qa_sheets (image files in qa/, sorted newest-first)
+    let mut qa_entries: Vec<(u64, String)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(project_dir.join("qa")) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if !p.is_file() {
+                continue;
+            }
+            let ext = p
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+                continue;
+            }
+            if let Some(fname) = e.file_name().to_str() {
+                let mod_ms = e.metadata().ok().as_ref().map(modified_ms_of).unwrap_or(0);
+                qa_entries.push((mod_ms, fname.to_string()));
+            }
+        }
+    }
+    qa_entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let qa_sheets: Vec<serde_json::Value> = qa_entries
+        .into_iter()
+        .map(|(modified_ms, fname)| {
+            serde_json::json!({
+                "name": fname,
+                "url": format!("/media/{project_name}/qa/{fname}"),
+                "modified_ms": modified_ms
+            })
+        })
+        .collect();
+
+    // 4. slides (decks/images/PDFs in slides/ and covers/)
+    let mut slide_entries: Vec<(u64, String, serde_json::Value)> = Vec::new();
+    for root_name in ["slides", "covers"] {
+        let dir = project_dir.join(root_name);
+        if dir.is_dir() {
+            collect_slides_in_root(&dir, &dir, root_name, project_name, 0, &mut slide_entries);
+        }
+    }
+    // Group newest decks first while keeping files inside a deck in clean alphabetical order (slide_01, slide_02, ...)
+    let mut deck_newest: HashMap<String, u64> = HashMap::new();
+    for (mod_ms, _, item) in &slide_entries {
+        let key = format!(
+            "{}/{}",
+            item["root"].as_str().unwrap_or(""),
+            item["deck"].as_str().unwrap_or("")
+        );
+        let entry = deck_newest.entry(key).or_insert(0);
+        if *mod_ms > *entry {
+            *entry = *mod_ms;
+        }
+    }
+    slide_entries.sort_by(|a, b| {
+        let ka = format!(
+            "{}/{}",
+            a.2["root"].as_str().unwrap_or(""),
+            a.2["deck"].as_str().unwrap_or("")
+        );
+        let kb = format!(
+            "{}/{}",
+            b.2["root"].as_str().unwrap_or(""),
+            b.2["deck"].as_str().unwrap_or("")
+        );
+        let ma = deck_newest.get(&ka).copied().unwrap_or(0);
+        let mb = deck_newest.get(&kb).copied().unwrap_or(0);
+        mb.cmp(&ma).then_with(|| a.1.cmp(&b.1))
+    });
+    let slides: Vec<serde_json::Value> = slide_entries.into_iter().map(|(_, _, v)| v).collect();
+
+    ProjectMediaScan {
+        raw_files,
+        audio_files,
+        renders,
+        qa_sheets,
+        slides,
+    }
+}
+
+async fn get_project(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let snap = load_project(&dir)
+        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let mut val = serde_json::to_value(snap).unwrap_or_default();
+    let media = scan_project_media(&dir, &name);
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("audio_files".into(), serde_json::Value::Array(media.audio_files));
+        obj.insert("renders".into(), serde_json::Value::Array(media.renders));
+        obj.insert("qa_sheets".into(), serde_json::Value::Array(media.qa_sheets));
+        obj.insert("slides".into(), serde_json::Value::Array(media.slides));
+    }
+    Ok(Json(val))
+}
+
+async fn list_project_files(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Json<serde_json::Value> {
+    let dir = state.projects_dir.join(&name);
+    let media = scan_project_media(&dir, &name);
+    Json(serde_json::json!({
+        "raw_files": media.raw_files,
+        "audio_files": media.audio_files,
+        "renders": media.renders,
+        "qa_sheets": media.qa_sheets,
+        "slides": media.slides
+    }))
+}
+
+#[derive(Deserialize, Default)]
+struct OpenFolderReq {
+    #[serde(default)]
+    subfolder: Option<String>,
+    #[serde(default)]
+    file: Option<String>,
+}
+
+async fn open_project_folder_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if name.contains("..") || name.contains('/') || name.contains('\\') {
+        return Err((StatusCode::BAD_REQUEST, "Invalid project name".into()));
+    }
+    let dir = state.projects_dir.join(&name);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
+    }
+    let req: OpenFolderReq = if body.is_empty() {
+        OpenFolderReq::default()
+    } else {
+        serde_json::from_slice(&body).unwrap_or_default()
+    };
+
+    let target_dir = if let Some(sub) = req.subfolder.as_deref() {
+        if sub.contains("..") || sub.contains('/') || sub.contains('\\') {
+            return Err((StatusCode::BAD_REQUEST, "Invalid subfolder".into()));
+        }
+        if sub.is_empty() || sub == "root" {
+            dir.clone()
+        } else {
+            let candidate = dir.join(sub);
+            if candidate.exists() { candidate } else { dir.clone() }
+        }
+    } else {
+        let renders = dir.join("renders");
+        if renders.exists() { renders } else { dir.clone() }
+    };
+
+    let abs_dir = fs::canonicalize(&target_dir).unwrap_or(target_dir);
+    let abs_dir_str = abs_dir.to_string_lossy().into_owned();
+    let clean_dir = abs_dir_str
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&abs_dir_str)
+        .to_string();
+
+    let select_file = req.file.as_deref().and_then(|f| {
+        if f.is_empty() || f.contains("..") || f.contains('/') || f.contains('\\') {
+            return None;
+        }
+        let candidate = abs_dir.join(f);
+        if candidate.is_file() {
+            let s = candidate.to_string_lossy().into_owned();
+            Some(s.strip_prefix(r"\\?\").unwrap_or(&s).to_string())
+        } else {
+            None
+        }
+    });
+
+    #[cfg(windows)]
+    {
+        let mut cmd = std::process::Command::new("explorer.exe");
+        if let Some(ref fpath) = select_file {
+            cmd.arg(format!("/select,{fpath}"));
+        } else {
+            cmd.arg(&clean_dir);
+        }
+        cmd.spawn()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to open Explorer: {e}")))?;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        if let Some(ref fpath) = select_file {
+            cmd.args(["-R", fpath]);
+        } else {
+            cmd.arg(&clean_dir);
+        }
+        cmd.spawn()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to open Finder: {e}")))?;
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&clean_dir)
+            .spawn()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to open folder: {e}")))?;
+    }
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "path": select_file.unwrap_or(clean_dir)
+    })))
+}
+
+async fn delete_project_file(
+    State(state): State<Arc<AppState>>,
+    AxumPath((name, filename)): AxumPath<(String, String)>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if filename.contains("..") || filename.contains('/') || filename.contains('\\') {
+        return Err((StatusCode::BAD_REQUEST, "Invalid filename".into()));
+    }
+    let raw_target = state.projects_dir.join(&name).join("raw").join(&filename);
+    let render_target = state.projects_dir.join(&name).join("renders").join(&filename);
+    if raw_target.exists() {
+        fs::remove_file(&raw_target).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    } else if render_target.exists() {
+        fs::remove_file(&render_target).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    } else {
+        return Err((StatusCode::NOT_FOUND, format!("File '{filename}' not found")));
+    }
+    Ok(Json(serde_json::json!({ "ok": true, "deleted": filename })))
+}
+
+async fn upload_media(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
+    }
+    let raw_name = headers
+        .get("x-filename")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("recording.mp4");
+    let safe_name: String = raw_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+
+    let raw_dir = dir.join("raw");
+    fs::create_dir_all(&raw_dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let dest = raw_dir.join(&safe_name);
+    fs::write(&dest, &body).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    // If audio file uploaded, also place in project audio/ & audio/sfx/ so SFX & BGM cues work instantly!
+    let lower_name = safe_name.to_lowercase();
+    let is_audio = lower_name.ends_with(".mp3")
+        || lower_name.ends_with(".wav")
+        || lower_name.ends_with(".m4a")
+        || lower_name.ends_with(".ogg")
+        || lower_name.ends_with(".flac");
+    if is_audio {
+        let audio_dir = dir.join("audio");
+        let sfx_dir = audio_dir.join("sfx");
+        let _ = fs::create_dir_all(&sfx_dir);
+        let _ = fs::write(audio_dir.join(&safe_name), &body);
+        let _ = fs::write(sfx_dir.join(&safe_name), &body);
+    }
+
+    // If user dropped an .srt file, immediately build words.json + subtitles.ass!
+    let mut auto_subtitled = false;
+    if safe_name.to_lowercase().ends_with(".srt") {
+        if let Ok(text) = String::from_utf8(body.to_vec()) {
+            if let Ok(snap) = load_project(&dir) {
+                if let Ok(t) = Transcript::from_srt(&text, format!("raw/{safe_name}")) {
+                    let max_w = snap.config.providers.asr.options.max_words_per_caption;
+                    let _ = t.save(&dir.join("words.json"));
+                    let _ = fs::write(dir.join("subtitles.srt"), t.to_srt(max_w));
+                    let _ = fs::write(dir.join("subtitles.ass"), t.to_ass(&snap.brand, 1920, 1080, max_w));
+                    auto_subtitled = true;
+                }
+            }
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "filename": safe_name,
+        "size_bytes": body.len(),
+        "url": format!("/media/{name}/raw/{safe_name}"),
+        "auto_subtitled": auto_subtitled
+    })))
+}
+
+async fn capture_url_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<CaptureUrlReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
+    }
+    let abs_dir = fs::canonicalize(&dir).unwrap_or(dir.clone());
+    let sup = WorkerSupervisor::discover(&state.harness_root);
+    let payload = serde_json::json!({
+        "url": req.url,
+        "preset": req.preset.unwrap_or_else(|| "mobile-9x16".into()),
+        "duration_sec": req.duration_sec.unwrap_or(10),
+    });
+    let key = ContentCache::compute_key("capture", "playwright-capture", &payload);
+    let wreq = WorkerRequest {
+        job_id: Uuid::new_v4().to_string(),
+        stage: "capture".into(),
+        provider: "playwright-capture".into(),
+        project_dir: abs_dir.to_string_lossy().into_owned(),
+        cache_key: key,
+        payload,
+    };
+    let resp = sup
+        .invoke_ts(&wreq)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !resp.ok {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            resp.error.unwrap_or_else(|| "Browser capture failed".into()),
+        ));
+    }
+    Ok(Json(serde_json::to_value(resp.outputs).unwrap_or_default()))
+}
+
+async fn get_zoom_plan(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let zpath = state.projects_dir.join(&name).join("zoom_keyframes.json");
+    let plan = ZoomPlan::load(&zpath)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::to_value(plan).unwrap_or_default()))
+}
+
+async fn add_zoom_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<AddZoomReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let zpath = dir.join("zoom_keyframes.json");
+    let mut plan = ZoomPlan::load(&zpath)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    plan.source_file = req.source_file;
+    plan.keyframes.push(ZoomKeyframe {
+        start_ms: req.start_ms,
+        end_ms: req.end_ms,
+        cx: req.cx,
+        cy: req.cy,
+        scale: req.scale,
+        easing: req.easing.unwrap_or_else(|| "ease-in-out".into()),
+        label: req.label,
+    });
+    plan.save(&zpath)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::to_value(plan).unwrap_or_default()))
+}
+
+async fn delete_zoom_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath((name, idx)): AxumPath<(String, usize)>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let zpath = state.projects_dir.join(&name).join("zoom_keyframes.json");
+    let mut plan = ZoomPlan::load(&zpath)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if idx < plan.keyframes.len() {
+        plan.keyframes.remove(idx);
+        plan.save(&zpath)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    Ok(Json(serde_json::to_value(plan).unwrap_or_default()))
+}
+
+async fn apply_zooms_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<ApplyZoomReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let zpath = dir.join("zoom_keyframes.json");
+    let mut plan = ZoomPlan::load(&zpath)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Some(sf) = req.source_file {
+        plan.source_file = sf;
+    }
+    if plan.source_file.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "No source_file set in zoom_keyframes.json".into()));
+    }
+    if plan.keyframes.is_empty() {
+        // Default smooth demo zoom-in if user clicked Apply with no manual keyframes yet
+        plan.keyframes.push(ZoomKeyframe {
+            start_ms: 1200,
+            end_ms: 4200,
+            cx: 0.5,
+            cy: 0.35,
+            scale: 1.65,
+            easing: "ease-in-out".into(),
+            label: Some("Auto focus zoom".into()),
+        });
+        let _ = plan.save(&zpath);
+    }
+    let out = render_smooth_zoom_video(&dir, &plan)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let fname = out
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "zoomed.mp4".into());
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "filename": fname,
+        "url": format!("/media/{name}/renders/{fname}")
+    })))
+}
+
+async fn get_script_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Json<serde_json::Value> {
+    let spath = state.projects_dir.join(&name).join("script.md");
+    let content = fs::read_to_string(&spath).unwrap_or_default();
+    Json(serde_json::json!({ "content": content }))
+}
+
+async fn save_script_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<SaveScriptReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let spath = state.projects_dir.join(&name).join("script.md");
+    fs::write(&spath, &req.content).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn run_subtitles(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<SubtitlesReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let snap = load_project(&dir).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let input = dir.join("raw").join(&req.filename);
+    if !input.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Raw file '{}' not found", req.filename)));
+    }
+    let provider = req
+        .provider
+        .unwrap_or_else(|| snap.config.providers.asr.active.clone());
+
+    let is_srt = req.filename.to_lowercase().ends_with(".srt");
+    let transcript = if is_srt || provider == "srt-import" {
+        let raw = fs::read_to_string(&input).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+        Transcript::from_srt(&raw, format!("raw/{}", req.filename))
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?
+    } else {
+        let sup = WorkerSupervisor::discover(&state.harness_root);
+        let payload = serde_json::json!({
+            "input": fs::canonicalize(&input).unwrap_or(input.clone()).to_string_lossy(),
+            "options": snap.config.providers.asr.options
+        });
+        let key = ContentCache::compute_key("asr", &provider, &payload);
+        let wreq = WorkerRequest {
+            job_id: Uuid::new_v4().to_string(),
+            stage: "asr".into(),
+            provider: provider.clone(),
+            project_dir: fs::canonicalize(&dir).unwrap_or(dir.clone()).to_string_lossy().into_owned(),
+            cache_key: key,
+            payload,
+        };
+        let resp = if provider == "deepgram" {
+            sup.invoke_ts(&wreq).await
+        } else {
+            sup.invoke_py("asr_worker.py", &wreq).await
+        }
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+        if !resp.ok {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                resp.error.unwrap_or_else(|| "ASR worker failed".into()),
+            ));
+        }
+        Transcript::load(&dir.join("words.json"))
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    };
+
+    let max_w = snap.config.providers.asr.options.max_words_per_caption;
+    transcript
+        .save(&dir.join("words.json"))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let _ = fs::write(dir.join("subtitles.srt"), transcript.to_srt(max_w));
+    let _ = fs::write(
+        dir.join("subtitles.ass"),
+        transcript.to_ass(&snap.brand, 1920, 1080, max_w),
+    );
+    Ok(Json(serde_json::to_value(transcript).unwrap_or_default()))
+}
+
+async fn cut_all_fillers(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let mut snap = load_project(&dir).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let Some(mut t) = snap.transcript.take() else {
+        return Err((StatusCode::NOT_FOUND, "No words.json".into()));
+    };
+    let mut cut_count = 0usize;
+    for w in &mut t.words {
+        if w.is_filler && !w.cut {
+            w.cut = true;
+            cut_count += 1;
+        }
+    }
+    t.save(&dir.join("words.json"))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let max_w = snap.config.providers.asr.options.max_words_per_caption;
+    let _ = fs::write(dir.join("subtitles.srt"), t.to_srt(max_w));
+    let _ = fs::write(
+        dir.join("subtitles.ass"),
+        t.to_ass(&snap.brand, 1920, 1080, max_w),
+    );
+    Ok(Json(serde_json::json!({ "ok": true, "cut_count": cut_count })))
+}
+
+async fn switch_provider(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<SwitchReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let cfg_path = dir.join("harness.config.yaml");
+    let mut cfg = HarnessConfig::load(&cfg_path)
+        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    cfg.set_provider(&req.stage, &req.provider)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    cfg.save(&cfg_path)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::to_value(cfg).unwrap_or_default()))
+}
+
+async fn add_scene(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<AddSceneReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let mut snap = load_project(&dir).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let Some(mut sb) = snap.storyboard.take() else {
+        return Err((StatusCode::NOT_FOUND, "No storyboard.json".into()));
+    };
+    let next_start = sb
+        .scenes
+        .iter()
+        .map(|s| s.start_ms + s.duration_ms)
+        .max()
+        .unwrap_or(0);
+    let idx = sb.scenes.len() + 1;
+    let slug: String = req
+        .title
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .take(18)
+        .collect();
+    sb.scenes.push(StoryboardScene {
+        id: format!("scene-{idx:02}-{slug}"),
+        title: req.title,
+        kind: req.kind,
+        animator: Some(req.animator.unwrap_or_else(|| "auto".into())),
+        animator_reason: None,
+        word_anchor: None,
+        start_ms: next_start,
+        duration_ms: req.duration_ms.unwrap_or(4000),
+        prompt: req.prompt,
+        visual_assets: vec![],
+        sfx_cue: Some("pop-ui".into()),
+        rendered_clip: None,
+        qa_frames: vec![],
+    });
+    sb.save(&dir.join("storyboard.json"))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::to_value(sb).unwrap_or_default()))
+}
+
+async fn set_scene_animator(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<SetSceneAnimatorReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let mut snap = load_project(&dir).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let Some(mut sb) = snap.storyboard.take() else {
+        return Err((StatusCode::NOT_FOUND, "No storyboard.json".into()));
+    };
+    let Some(scene) = sb.scenes.iter_mut().find(|s| s.id == req.scene_id) else {
+        return Err((StatusCode::NOT_FOUND, format!("Scene '{}' not found", req.scene_id)));
+    };
+    scene.animator = Some(req.animator);
+    scene.animator_reason = req.reason.or_else(|| Some("Selected in Studio".into()));
+    sb.save(&dir.join("storyboard.json"))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::to_value(sb).unwrap_or_default()))
+}
+
+async fn route_scenes(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let mut snap = load_project(&dir).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let env = inspect_environment();
+    let Some(mut sb) = snap.storyboard.take() else {
+        return Err((StatusCode::NOT_FOUND, "No storyboard.json".into()));
+    };
+    for scene in &mut sb.scenes {
+        let decision = choose_animator(
+            &scene.kind,
+            scene.animator.as_deref(),
+            &snap.config.providers.animator,
+            &env,
+        );
+        scene.animator = Some(decision.provider);
+        scene.animator_reason = Some(decision.reason);
+    }
+    sb.save(&dir.join("storyboard.json"))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::to_value(sb).unwrap_or_default()))
+}
+
+async fn render_scenes_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let mut snap = load_project(&dir).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let env = inspect_environment();
+    let sup = WorkerSupervisor::discover(&state.harness_root);
+    let Some(mut sb) = snap.storyboard.take() else {
+        return Err((StatusCode::NOT_FOUND, "No storyboard.json".into()));
+    };
+    let proj_abs = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+    let mut results = Vec::new();
+
+    for sc in &mut sb.scenes {
+        let decision = choose_animator(
+            &sc.kind,
+            sc.animator.as_deref(),
+            &snap.config.providers.animator,
+            &env,
+        );
+        let provider = decision.provider.clone();
+        sc.animator = Some(provider.clone());
+        sc.animator_reason = Some(decision.reason);
+
+        let payload = serde_json::json!({
+            "scene": sc,
+            "brand": snap.brand,
+            "fps": snap.config.project.fps,
+            "dry_run": true
+        });
+        let key = ContentCache::compute_key("animator", &provider, &payload);
+        let req = WorkerRequest {
+            job_id: Uuid::new_v4().to_string(),
+            stage: "animator".into(),
+            provider: provider.clone(),
+            project_dir: proj_abs.to_string_lossy().into_owned(),
+            cache_key: key,
+            payload,
+        };
+        let resp = if provider == "manim" {
+            sup.invoke_py("manim_worker.py", &req).await
+        } else {
+            sup.invoke_ts(&req).await
+        }
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+        if let Some(clip) = resp.outputs.get("artifact_path").and_then(|v| v.as_str()) {
+            sc.rendered_clip = Some(clip.to_string());
+        }
+        results.push(serde_json::json!({
+            "scene_id": sc.id,
+            "provider": provider,
+            "ok": resp.ok,
+            "outputs": resp.outputs
+        }));
+    }
+
+    sb.save(&dir.join("storyboard.json"))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(serde_json::json!({ "ok": true, "compiled": results })))
+}
+
+async fn toggle_word_cut(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<ToggleWordCutReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let mut snap = load_project(&dir).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let Some(mut t) = snap.transcript.take() else {
+        return Err((StatusCode::NOT_FOUND, "No words.json".into()));
+    };
+    if let Some(w) = t.words.iter_mut().find(|w| w.id == req.word_id) {
+        w.cut = req.cut;
+    }
+    t.save(&dir.join("words.json"))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let max_w = snap.config.providers.asr.options.max_words_per_caption;
+    let _ = fs::write(dir.join("subtitles.srt"), t.to_srt(max_w));
+    let _ = fs::write(
+        dir.join("subtitles.ass"),
+        t.to_ass(&snap.brand, 1920, 1080, max_w),
+    );
+    Ok(Json(serde_json::to_value(t).unwrap_or_default()))
+}
+
+async fn get_qa(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let snap = load_project(&dir).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let report = audit_project(
+        &dir,
+        &snap.config,
+        snap.transcript.as_ref(),
+        snap.storyboard.as_ref(),
+        Some(&snap.timeline),
+    );
+    Ok(Json(serde_json::to_value(report).unwrap_or_default()))
+}
+
+async fn export_otio_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let snap = load_project(&dir).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let out = dir.join("timeline.otio");
+    fs::write(&out, serde_json::to_string_pretty(&snap.timeline.to_otio_json()).unwrap_or_default())
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true, "path": out.to_string_lossy() })))
+}
+
+#[derive(Deserialize)]
+struct RenderSceneVideoReq {
+    scene_id: String,
+    html_path: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    fps: Option<u32>,
+    duration_ms: Option<u64>,
+    transparent: Option<bool>,
+}
+
+async fn render_scene_video_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<RenderSceneVideoReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
+    }
+    let abs_dir = fs::canonicalize(&dir).unwrap_or(dir.clone());
+    let rel_html = req
+        .html_path
+        .unwrap_or_else(|| format!("scenes/{}/index.html", req.scene_id));
+    let html_abs = abs_dir.join(&rel_html);
+    let payload = serde_json::json!({
+        "scene_id": req.scene_id,
+        "html_path": html_abs.to_string_lossy(),
+        "width": req.width.unwrap_or(1080),
+        "height": req.height.unwrap_or(1920),
+        "fps": req.fps.unwrap_or(30),
+        "duration_ms": req.duration_ms.unwrap_or(3000),
+        "transparent": req.transparent.unwrap_or(true),
+    });
+    let key = ContentCache::compute_key("render_scene_video", "playwright", &payload);
+    let sup = WorkerSupervisor::discover(&state.harness_root);
+    let wreq = WorkerRequest {
+        job_id: Uuid::new_v4().to_string(),
+        stage: "render_scene_video".into(),
+        provider: "playwright-scene-renderer".into(),
+        project_dir: abs_dir.to_string_lossy().into_owned(),
+        cache_key: key,
+        payload,
+    };
+    let resp = sup
+        .invoke_ts(&wreq)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !resp.ok {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            resp.error.unwrap_or_else(|| "Scene render failed".into()),
+        ));
+    }
+    Ok(Json(resp.outputs))
+}
+
+async fn render_master_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(mut req): Json<MasterRenderRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let snap = load_project(&dir).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    // If edit_plan.json exists and request didn't override tracks, merge its B-roll/overlays/SFX!
+    if let Some(plan) = MasterRenderRequest::load_edit_plan(&dir) {
+        if req.broll_clips.is_empty() {
+            req.broll_clips = plan.broll_clips;
+        }
+        if req.motion_overlays.is_empty() {
+            req.motion_overlays = plan.motion_overlays;
+        }
+        if req.sfx_cues.is_empty() {
+            req.sfx_cues = plan.sfx_cues;
+        }
+        if req.effects.is_empty() {
+            req.effects = plan.effects;
+        }
+        if req.caption_style.is_none() {
+            req.caption_style = plan.caption_style;
+        }
+        if req.color_grade.is_none() {
+            req.color_grade = plan.color_grade;
+        }
+        if req.music_file.is_none() {
+            req.music_file = plan.music_file;
+        }
+        if req.music_volume.is_none() {
+            req.music_volume = plan.music_volume;
+        }
+        if !req.flip_horizontal && plan.flip_horizontal {
+            req.flip_horizontal = true;
+        }
+        if (req.focus_x - 0.5).abs() < f64::EPSILON && (plan.focus_x - 0.5).abs() > f64::EPSILON {
+            req.focus_x = plan.focus_x;
+        }
+        if (req.frame_scale - 1.0).abs() < f64::EPSILON
+            && (plan.frame_scale - 1.0).abs() > f64::EPSILON
+        {
+            req.frame_scale = plan.frame_scale;
+        }
+        if (req.frame_y - 0.5).abs() < f64::EPSILON && (plan.frame_y - 0.5).abs() > f64::EPSILON {
+            req.frame_y = plan.frame_y;
+        }
+        if req.frame_fit == "fill" && plan.frame_fit != "fill" {
+            req.frame_fit = plan.frame_fit;
+        }
+    }
+    let res = render_master_mp4(&dir, &snap.config, &snap.brand, snap.transcript.as_ref(), &req)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let url = format!("/media/{name}/renders/{}", res.filename);
+    let mut val = serde_json::to_value(&res).unwrap_or_default();
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("url".into(), serde_json::Value::String(url));
+    }
+    Ok(Json(val))
+}
+
+#[derive(Deserialize)]
+struct AutoProduceReq {
+    source_file: String,
+    #[serde(default = "default_tiktok_aspect")]
+    aspect_ratio: String,
+}
+
+fn default_tiktok_aspect() -> String {
+    "9:16".to_string()
+}
+
+/// 1-Click "Auto-Produce Viral TikTok":
+/// 1. Runs local Parakeet ASR on the raw clip -> real word-level timestamps
+/// 2. Cuts filler words ("um", "uh") & dead pauses (>700ms) with 30ms crossfades
+/// 3. Auto-generates subtle dynamic punch-in zoom keyframes (viral talking-head pacing)
+/// 4. Auto-reframes 1080p landscape -> 9:16 TikTok (1080x1920), burns karaoke .ass captions, masters to -14 LUFS
+async fn auto_produce_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<AutoProduceReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let mut snap = load_project(&dir).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let input = dir.join("raw").join(&req.source_file);
+    if !input.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Source '{}' not found", req.source_file)));
+    }
+
+    // Step 1: Run local Parakeet ASR to extract clean word-level timestamps
+    let sup = WorkerSupervisor::discover(&state.harness_root);
+    let payload = serde_json::json!({
+        "input": fs::canonicalize(&input).unwrap_or(input.clone()).to_string_lossy(),
+        "options": snap.config.providers.asr.options
+    });
+    let key = ContentCache::compute_key("asr", "parakeet-onnx", &payload);
+    let wreq = WorkerRequest {
+        job_id: Uuid::new_v4().to_string(),
+        stage: "asr".into(),
+        provider: "parakeet-onnx".into(),
+        project_dir: fs::canonicalize(&dir).unwrap_or(dir.clone()).to_string_lossy().into_owned(),
+        cache_key: key,
+        payload,
+    };
+    let asr_resp = sup
+        .invoke_py("asr_worker.py", &wreq)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("ASR failed: {e}")))?;
+    if !asr_resp.ok {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            asr_resp.error.unwrap_or_else(|| "ASR worker failed".into()),
+        ));
+    }
+
+    // Step 2: Load words, auto-cut fillers, regenerate SRT + ASS
+    let mut transcript = Transcript::load(&dir.join("words.json"))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    transcript.annotate_fillers_and_silences(700);
+    let mut fillers_cut = 0usize;
+    for w in &mut transcript.words {
+        if w.is_filler {
+            w.cut = true;
+            fillers_cut += 1;
+        }
+    }
+    transcript
+        .save(&dir.join("words.json"))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let max_w = snap.config.providers.asr.options.max_words_per_caption;
+    let _ = fs::write(dir.join("subtitles.srt"), transcript.to_srt(max_w));
+    let _ = fs::write(
+        dir.join("subtitles.ass"),
+        transcript.to_ass(&snap.brand, 1080, 1920, max_w),
+    );
+
+    // Step 3: Auto-generate subtle dynamic talking-head punch-in zooms every ~10s
+    let dur_ms = transcript.duration_ms.max(12_000);
+    let mut auto_zooms = Vec::new();
+    let mut t = 4_000u64;
+    while t + 4_500 < dur_ms && auto_zooms.len() < 4 {
+        auto_zooms.push(ZoomKeyframe {
+            start_ms: t,
+            end_ms: t + 4_000,
+            cx: 0.5,
+            cy: 0.38,
+            scale: 1.18,
+            easing: "ease-in-out".into(),
+            label: Some("Talking-head punch-in".into()),
+        });
+        t += 10_000;
+    }
+    let zplan = ZoomPlan {
+        source_file: req.source_file.clone(),
+        keyframes: auto_zooms,
+    };
+    let _ = zplan.save(&dir.join("zoom_keyframes.json"));
+
+    // Step 4: Render final 9:16 TikTok MP4 (merge edit_plan.json B-roll/overlays/SFX if present!)
+    snap.transcript = Some(transcript.clone());
+    let existing_plan = MasterRenderRequest::load_edit_plan(&dir);
+    let mreq = MasterRenderRequest {
+        source_file: req.source_file.clone(),
+        aspect_ratio: req.aspect_ratio.clone(),
+        trim_cuts: true,
+        trim_silences_ms: existing_plan.as_ref().map(|p| p.trim_silences_ms).unwrap_or(550),
+        burn_subtitles: true,
+        apply_zooms: true,
+        flip_horizontal: existing_plan.as_ref().map(|p| p.flip_horizontal).unwrap_or(false),
+        caption_style: existing_plan.as_ref().and_then(|p| p.caption_style.clone()),
+        broll_clips: existing_plan.as_ref().map(|p| p.broll_clips.clone()).unwrap_or_default(),
+        motion_overlays: existing_plan.as_ref().map(|p| p.motion_overlays.clone()).unwrap_or_default(),
+        sfx_cues: existing_plan.as_ref().map(|p| p.sfx_cues.clone()).unwrap_or_default(),
+        effects: existing_plan.as_ref().map(|p| p.effects.clone()).unwrap_or_default(),
+        color_grade: existing_plan.as_ref().and_then(|p| p.color_grade.clone()),
+        music_file: existing_plan.as_ref().and_then(|p| p.music_file.clone()),
+        music_volume: existing_plan.as_ref().and_then(|p| p.music_volume),
+        focus_x: existing_plan.as_ref().map(|p| p.focus_x).unwrap_or(0.5),
+        frame_scale: existing_plan.as_ref().map(|p| p.frame_scale).unwrap_or(1.0),
+        frame_y: existing_plan.as_ref().map(|p| p.frame_y).unwrap_or(0.5),
+        frame_fit: existing_plan
+            .as_ref()
+            .map(|p| p.frame_fit.clone())
+            .unwrap_or_else(|| "fill".into()),
+        output_name: None,
+    };
+    let res = render_master_mp4(&dir, &snap.config, &snap.brand, Some(&transcript), &mreq)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let url = format!("/media/{name}/renders/{}", res.filename);
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "filename": res.filename,
+        "url": url,
+        "width": res.width,
+        "height": res.height,
+        "words": transcript.words.len(),
+        "fillers_cut": fillers_cut,
+        "applied_zooms": res.applied_zooms,
+        "burned_subtitles": res.burned_subtitles,
+        "normalized_lufs": res.normalized_lufs
+    })))
+}
+
+const MAX_RANGE_CHUNK: u64 = 4 * 1024 * 1024; // 4 MiB max per 206 Partial Content chunk
+const INLINE_READ_LIMIT: u64 = 16 * 1024 * 1024; // 16 MiB max for direct non-Range GET read
+
+fn mime_for_path(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "html" => "text/html; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mkv" => "video/x-matroska",
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "pdf" => "application/pdf",
+        "srt" | "ass" | "vtt" | "txt" | "tsx" | "py" | "md" => "text/plain; charset=utf-8",
+        "json" | "otio" => "application/json",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Parse an HTTP `Range` header value (e.g. `bytes=0-`, `bytes=100-199`, `bytes=-50`)
+/// against `file_len`. Returns `Some((start, end))` inclusive byte offsets, or `None`
+/// if malformed or unsatisfiable (caller returns `416 Range Not Satisfiable`).
+fn parse_byte_range(range_header: &str, file_len: u64) -> Option<(u64, u64)> {
+    if file_len == 0 {
+        return None;
+    }
+    let trimmed = range_header.trim();
+    let prefix = trimmed.get(..6)?;
+    if !prefix.eq_ignore_ascii_case("bytes=") {
+        return None;
+    }
+    let first_spec = trimmed[6..].split(',').next()?.trim();
+    let (start_str, end_str) = first_spec.split_once('-')?;
+    let start_str = start_str.trim();
+    let end_str = end_str.trim();
+
+    if start_str.is_empty() {
+        // Suffix byte range: `bytes=-N` -> last N bytes
+        if end_str.is_empty() {
+            return None;
+        }
+        let suffix: u64 = end_str.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = file_len.saturating_sub(suffix);
+        return Some((start, file_len - 1));
+    }
+
+    let start: u64 = start_str.parse().ok()?;
+    if start >= file_len {
+        return None;
+    }
+
+    if end_str.is_empty() {
+        // Open-ended range: `bytes=start-`
+        return Some((start, file_len - 1));
+    }
+
+    let raw_end: u64 = end_str.parse().ok()?;
+    if raw_end < start {
+        return None;
+    }
+    let end = raw_end.min(file_len - 1);
+    Some((start, end))
+}
+
+async fn serve_file_with_range(target: &Path, headers: &HeaderMap, method: &Method) -> Response {
+    let meta = match tokio::fs::metadata(target).await {
+        Ok(m) if m.is_file() => m,
+        _ => return (StatusCode::NOT_FOUND, "File not found").into_response(),
+    };
+    let file_len = meta.len();
+    let mime = mime_for_path(target);
+
+    if let Some(range_val) = headers.get(header::RANGE) {
+        let range_str = match range_val.to_str() {
+            Ok(s) => s,
+            Err(_) => {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_RANGE, format!("bytes */{file_len}"))
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .body(Body::empty())
+                    .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response());
+            }
+        };
+        let Some((start, raw_end)) = parse_byte_range(range_str, file_len) else {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{file_len}"))
+                .header(header::ACCEPT_RANGES, "bytes")
+                .body(Body::empty())
+                .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response());
+        };
+
+        // Cap each 206 window cleanly to 4 MiB so large MP4 playback & scrubbing is instantaneous
+        // without ever loading a 400MB file into RAM.
+        let end = raw_end
+            .min(start.saturating_add(MAX_RANGE_CHUNK - 1))
+            .min(file_len - 1);
+        let chunk_len = end - start + 1;
+
+        if *method == Method::HEAD {
+            return Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_TYPE, mime)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{file_len}"))
+                .header(header::CONTENT_LENGTH, chunk_len.to_string())
+                .header(header::CACHE_CONTROL, "no-cache")
+                .body(Body::empty())
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
+
+        let mut file = match tokio::fs::File::open(target).await {
+            Ok(f) => f,
+            Err(_) => return (StatusCode::NOT_FOUND, "File not found").into_response(),
+        };
+        if let Err(e) = file.seek(SeekFrom::Start(start)).await {
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("Seek error: {e}")).into_response();
+        }
+        let mut buf = Vec::with_capacity(chunk_len as usize);
+        if let Err(e) = file.take(chunk_len).read_to_end(&mut buf).await {
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("Read error: {e}")).into_response();
+        }
+        if buf.is_empty() {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{file_len}"))
+                .header(header::ACCEPT_RANGES, "bytes")
+                .body(Body::empty())
+                .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response());
+        }
+        let actual_len = buf.len() as u64;
+        let actual_end = start + actual_len - 1;
+
+        return Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(
+                header::CONTENT_RANGE,
+                format!("bytes {start}-{actual_end}/{file_len}"),
+            )
+            .header(header::CONTENT_LENGTH, actual_len.to_string())
+            .header(header::CACHE_CONTROL, "no-cache")
+            .body(Body::from(buf))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    // No Range header
+    if *method == Method::HEAD {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_LENGTH, file_len.to_string())
+            .header(header::CACHE_CONTROL, "no-cache")
+            .body(Body::empty())
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    if file_len <= INLINE_READ_LIMIT {
+        match tokio::fs::read(target).await {
+            Ok(bytes) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_LENGTH, bytes.len().to_string())
+                .header(header::CACHE_CONTROL, "no-cache")
+                .body(Body::from(bytes))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+            Err(_) => (StatusCode::NOT_FOUND, "File not found").into_response(),
+        }
+    } else {
+        // Stream large files asynchronously via tower-http ServeFile without buffering in RAM.
+        let req = axum::http::Request::builder()
+            .method(Method::GET)
+            .uri("/")
+            .body(Body::empty())
+            .unwrap();
+        match ServeFile::new(target).try_call(req).await {
+            Ok(mut resp) => {
+                resp.headers_mut()
+                    .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                resp.headers_mut()
+                    .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+                resp.headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+                resp.into_response()
+            }
+            Err(_) => (StatusCode::NOT_FOUND, "File not found").into_response(),
+        }
+    }
+}
+
+async fn serve_media(
+    State(state): State<Arc<AppState>>,
+    AxumPath((name, rel)): AxumPath<(String, String)>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    if name.contains("..") || name.contains('/') || name.contains('\\') || rel.contains("..") {
+        return (StatusCode::BAD_REQUEST, "Invalid path").into_response();
+    }
+    let target = state.projects_dir.join(&name).join(&rel);
+    serve_file_with_range(&target, &headers, &method).await
+}
+
+async fn get_edit_plan_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
+    }
+    if let Some(plan) = MasterRenderRequest::load_edit_plan(&dir) {
+        return Ok(Json(serde_json::to_value(plan).unwrap_or_default()));
+    }
+    // Sensible default plan picking the first raw video clip if present
+    let mut default_source = String::new();
+    if let Ok(entries) = fs::read_dir(dir.join("raw")) {
+        let mut vids: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(String::from))
+            .filter(|f| {
+                let low = f.to_lowercase();
+                low.ends_with(".mp4")
+                    || low.ends_with(".mov")
+                    || low.ends_with(".webm")
+                    || low.ends_with(".mkv")
+            })
+            .collect();
+        vids.sort();
+        if let Some(first) = vids.into_iter().next() {
+            default_source = first;
+        }
+    }
+    let default_plan = MasterRenderRequest {
+        source_file: default_source,
+        aspect_ratio: "9:16".into(),
+        trim_cuts: true,
+        trim_silences_ms: 550,
+        burn_subtitles: true,
+        apply_zooms: true,
+        flip_horizontal: false,
+        caption_style: None,
+        broll_clips: vec![],
+        motion_overlays: vec![],
+        sfx_cues: vec![],
+        effects: vec![],
+        color_grade: None,
+        music_file: None,
+        music_volume: Some(0.16),
+        focus_x: 0.5,
+        frame_scale: 1.0,
+        frame_y: 0.5,
+        frame_fit: "fill".into(),
+        output_name: None,
+    };
+    Ok(Json(serde_json::to_value(default_plan).unwrap_or_default()))
+}
+
+async fn save_edit_plan_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(plan): Json<MasterRenderRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
+    }
+    plan.save_edit_plan(&dir)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true, "edit_plan": plan })))
+}
+
+fn scan_audio_dir(dir: &std::path::Path, url_prefix: &str) -> Vec<serde_json::Value> {
+    let mut items: Vec<(String, String, u64)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let path = e.path();
+            if !path.is_file() {
+                continue;
+            }
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if !matches!(ext.as_str(), "wav" | "mp3" | "ogg" | "m4a") {
+                continue;
+            }
+            if let (Some(fname), Some(stem)) = (
+                path.file_name().and_then(|s| s.to_str()),
+                path.file_stem().and_then(|s| s.to_str()),
+            ) {
+                let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                items.push((stem.to_string(), fname.to_string(), size));
+            }
+        }
+    }
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    items
+        .into_iter()
+        .map(|(name, filename, size_bytes)| {
+            serde_json::json!({
+                "name": name,
+                "filename": filename,
+                "url": format!("{url_prefix}/{filename}"),
+                "size_bytes": size_bytes
+            })
+        })
+        .collect()
+}
+
+async fn get_audio_library_api(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let assets_dir = state.harness_root.join("assets");
+    let sfx = scan_audio_dir(&assets_dir.join("sfx"), "/assets/sfx");
+    let music = scan_audio_dir(&assets_dir.join("music"), "/assets/music");
+    Json(serde_json::json!({
+        "sfx": sfx,
+        "music": music
+    }))
+}
+
+async fn fetch_audio_library_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<FetchAudioReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let kind = if req.kind.eq_ignore_ascii_case("music") {
+        "music"
+    } else {
+        "sfx"
+    };
+    let out_dir = state.harness_root.join("assets").join(kind);
+    fs::create_dir_all(&out_dir)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let py_venv_win = state
+        .harness_root
+        .join("workers")
+        .join("py")
+        .join(".venv")
+        .join("Scripts")
+        .join("python.exe");
+    let py_venv_unix = state
+        .harness_root
+        .join("workers")
+        .join("py")
+        .join(".venv")
+        .join("bin")
+        .join("python");
+    let py_bin = if py_venv_win.exists() {
+        py_venv_win.to_string_lossy().into_owned()
+    } else if py_venv_unix.exists() {
+        py_venv_unix.to_string_lossy().into_owned()
+    } else if cfg!(windows) {
+        "python".to_string()
+    } else {
+        "python3".to_string()
+    };
+
+    let script = state
+        .harness_root
+        .join("workers")
+        .join("py")
+        .join("sfx_fetcher.py");
+    if !script.exists() {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("sfx_fetcher.py not found at {}", script.display()),
+        ));
+    }
+
+    let output = Command::new(&py_bin)
+        .args([
+            script.to_string_lossy().as_ref(),
+            "download",
+            req.query.trim(),
+            "--name",
+            req.name.trim(),
+            "--kind",
+            kind,
+            "--out",
+            out_dir.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to spawn sfx_fetcher: {e}")))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let mut parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|_| {
+        serde_json::json!({
+            "ok": output.status.success(),
+            "raw_stdout": stdout,
+            "error": if stderr.is_empty() { "sfx_fetcher failed".to_string() } else { stderr.clone() }
+        })
+    });
+
+    if !output.status.success() || !parsed.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let msg = parsed
+            .get("error")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .unwrap_or_else(|| if stderr.is_empty() { stdout } else { stderr });
+        return Err((StatusCode::BAD_REQUEST, msg));
+    }
+
+    if let Some(obj) = parsed.as_object_mut() {
+        if let Some(fname) = obj.get("filename").and_then(|v| v.as_str()).map(String::from) {
+            obj.insert(
+                "url".into(),
+                serde_json::Value::String(format!("/assets/{kind}/{fname}")),
+            );
+        }
+        obj.insert("kind".into(), serde_json::Value::String(kind.to_string()));
+    }
+
+    Ok(Json(parsed))
+}
+
+fn humanize_skill_title(slug: &str) -> String {
+    slug.split(['-', '_'])
+        .filter(|s| !s.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn build_skills_catalog_json(harness_root: &Path) -> serde_json::Value {
+    let catalog_path = harness_root.join("skills").join("style_catalog.json");
+    let mut root_obj = fs::read_to_string(&catalog_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+
+    let mut styles = root_obj
+        .remove("styles")
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+
+    let mut known: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for item in &styles {
+        if let Some(sk) = item.get("skill").and_then(|v| v.as_str()) {
+            known.insert(sk.to_ascii_lowercase());
+        }
+        if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+            known.insert(id.to_ascii_lowercase());
+        }
+    }
+
+    let discovered = discover_skills(harness_root);
+    for sk in &discovered {
+        let lower = sk.name.to_ascii_lowercase();
+        if known.contains(&lower) {
+            continue;
+        }
+        known.insert(lower);
+        styles.push(serde_json::json!({
+            "id": sk.name,
+            "name": humanize_skill_title(&sk.name),
+            "tagline": sk.summary,
+            "skill": sk.name,
+            "category": "custom",
+            "formats": ["9:16", "16:9"],
+            "palette": ["#111827", "#F8FAFC", "#6366F1", "#34D399"],
+            "badge": if sk.kind == "dir" { "Drop-In" } else { "Skill" },
+            "kind": sk.kind,
+            "has_scripts": sk.has_scripts,
+            "has_assets": sk.has_assets,
+            "discovered": true,
+            "prompt_hint": format!(
+                "Use the {} skill (load via read_skill) to direct and produce this project.",
+                sk.name
+            )
+        }));
+    }
+
+    root_obj.insert("styles".into(), serde_json::Value::Array(styles));
+    root_obj.insert(
+        "skills".into(),
+        serde_json::to_value(&discovered).unwrap_or_else(|_| serde_json::json!([])),
+    );
+    serde_json::Value::Object(root_obj)
+}
+
+async fn get_skills_catalog_api(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    Json(build_skills_catalog_json(&state.harness_root))
+}
+
+#[derive(Deserialize)]
+struct WorkspaceSettingsReq {
+    #[serde(default)]
+    share_brand_kit: Option<bool>,
+    #[serde(default)]
+    folders: Option<Vec<String>>,
+}
+
+fn workspace_settings_json(root: &Path) -> serde_json::Value {
+    serde_json::json!({
+        "share_brand_kit": vh_core::workspace::brand_kit_shared(root),
+        "folders": vh_core::workspace::read_workspace_folders(root),
+    })
+}
+
+async fn get_workspace_settings_api(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    Json(workspace_settings_json(&state.harness_root))
+}
+
+async fn save_workspace_settings_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<WorkspaceSettingsReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if let Some(shared) = req.share_brand_kit {
+        vh_core::workspace::set_brand_kit_shared(&state.harness_root, shared)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    if let Some(folders) = req.folders {
+        vh_core::workspace::save_workspace_folders(&state.harness_root, &folders)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    }
+    Ok(Json(workspace_settings_json(&state.harness_root)))
+}
+
+async fn get_integrations_api(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let managed: Vec<McpIntegrationSummary> = read_integrations(&state.harness_root)
+        .iter()
+        .map(McpIntegrationSummary::from)
+        .collect();
+    let detected = detect_external_mcp_servers(&state.harness_root);
+    Json(serde_json::json!({ "managed": managed, "detected": detected }))
+}
+
+async fn save_integration_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<McpIntegration>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let saved = upsert_integration(&state.harness_root, req)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true, "integration": McpIntegrationSummary::from(&saved) })))
+}
+
+async fn delete_integration_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let removed = remove_integration(&state.harness_root, &name)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !removed {
+        return Err((StatusCode::NOT_FOUND, format!("Integration '{name}' not found")));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn get_brand_memory_api(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let mem = read_brand_memory(&state.harness_root);
+    Json(serde_json::to_value(mem).unwrap_or_else(|_| {
+        serde_json::json!({ "brand": {}, "notes": "", "blacklist": "" })
+    }))
+}
+
+async fn save_brand_memory_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SaveBrandMemoryReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let updated = save_brand_memory(&state.harness_root, &req)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "brand": updated.brand,
+        "notes": updated.notes,
+        "blacklist": updated.blacklist
+    })))
+}
+
+async fn project_tts_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<ProjectTtsReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let trimmed_text = req.text.trim();
+    if trimmed_text.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "Text cannot be empty".into()));
+    }
+    let dir = state.projects_dir.join(&name);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
+    }
+    let abs_dir = fs::canonicalize(&dir).unwrap_or(dir.clone());
+    let raw_dir = abs_dir.join("raw");
+    fs::create_dir_all(&raw_dir)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let fname = match req
+        .filename
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            let safe: String = raw
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            if safe.to_ascii_lowercase().ends_with(".wav") {
+                safe
+            } else {
+                format!("{safe}.wav")
+            }
+        }
+        None => format!("vo_{ts}.wav"),
+    };
+
+    let out_wav = raw_dir.join(&fname);
+    let write_words = req.write_words.unwrap_or(true);
+    let mut py_args = vec![
+        "--text".to_string(),
+        trimmed_text.to_string(),
+        "--out-wav".to_string(),
+        strip_win_prefix(&out_wav),
+    ];
+    if write_words {
+        py_args.push("--out-words".into());
+        py_args.push(strip_win_prefix(&abs_dir.join("words.json")));
+    }
+    if let Some(voice) = req
+        .voice
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        py_args.push("--voice".into());
+        py_args.push(voice.to_string());
+    }
+    if let Some(speed) = req.speed {
+        py_args.push("--speed".into());
+        py_args.push(format!("{speed:.3}"));
+    }
+    if req.align_asr.unwrap_or(false) {
+        py_args.push("--align-asr".into());
+    }
+
+    let mut parsed =
+        run_python_json_script(&state.harness_root, "tts_kokoro.py", &py_args, Some(&abs_dir))
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    if !parsed.get("ok").and_then(|v| v.as_bool()).unwrap_or(true) {
+        let msg = parsed
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("TTS generation failed")
+            .to_string();
+        return Err((StatusCode::BAD_REQUEST, msg));
+    }
+
+    if write_words {
+        sync_project_subtitles(&dir);
+    }
+
+    if let Some(obj) = parsed.as_object_mut() {
+        obj.insert("filename".into(), serde_json::Value::String(fname.clone()));
+        obj.insert(
+            "url".into(),
+            serde_json::Value::String(format!("/media/{name}/raw/{fname}")),
+        );
+    }
+    Ok(Json(parsed))
+}
+
+async fn serve_asset(
+    State(state): State<Arc<AppState>>,
+    AxumPath(path): AxumPath<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    if path.contains("..") || path.starts_with('/') || path.starts_with('\\') {
+        return (StatusCode::BAD_REQUEST, "Invalid asset path").into_response();
+    }
+    let target = state.harness_root.join("assets").join(&path);
+    serve_file_with_range(&target, &headers, &method).await
+}
+
+#[derive(Deserialize)]
+struct RestoreWordCutsReq {
+    cut_word_ids: Vec<String>,
+}
+
+async fn replace_zooms_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(plan): Json<ZoomPlan>,
+) -> Result<Json<ZoomPlan>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    plan.save(&dir.join("zoom_keyframes.json"))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(plan))
+}
+
+async fn restore_word_cuts_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<RestoreWordCutsReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let mut snap = load_project(&dir).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let Some(mut t) = snap.transcript.take() else {
+        return Ok(Json(serde_json::json!({ "ok": true })));
+    };
+    let cut_set: std::collections::HashSet<&str> =
+        req.cut_word_ids.iter().map(String::as_str).collect();
+    for w in &mut t.words {
+        w.cut = cut_set.contains(w.id.as_str());
+    }
+    t.save(&dir.join("words.json"))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let max_w = snap.config.providers.asr.options.max_words_per_caption;
+    let _ = fs::write(dir.join("subtitles.srt"), t.to_srt(max_w));
+    let _ = fs::write(dir.join("subtitles.ass"), t.to_ass(&snap.brand, 1080, 1920, max_w));
+    Ok(Json(serde_json::to_value(t).unwrap_or_default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    #[test]
+    fn test_parse_byte_range_valid_and_invalid() {
+        // Open-ended range
+        assert_eq!(parse_byte_range("bytes=0-", 1000), Some((0, 999)));
+        assert_eq!(parse_byte_range("bytes=250-", 1000), Some((250, 999)));
+        assert_eq!(parse_byte_range("bytes=999-", 1000), Some((999, 999)));
+
+        // Explicit range (including clamping end past EOF)
+        assert_eq!(parse_byte_range("bytes=100-199", 1000), Some((100, 199)));
+        assert_eq!(parse_byte_range("bytes=100-5000", 1000), Some((100, 999)));
+        assert_eq!(parse_byte_range("bytes=0-0", 1000), Some((0, 0)));
+        assert_eq!(parse_byte_range("BYTES=10-20", 1000), Some((10, 20)));
+
+        // Suffix range
+        assert_eq!(parse_byte_range("bytes=-50", 1000), Some((950, 999)));
+        assert_eq!(parse_byte_range("bytes=-5000", 1000), Some((0, 999)));
+        assert_eq!(parse_byte_range("bytes=-1", 1000), Some((999, 999)));
+
+        // Invalid / unsatisfiable ranges
+        assert_eq!(parse_byte_range("bytes=1000-", 1000), None);
+        assert_eq!(parse_byte_range("bytes=1500-2000", 1000), None);
+        assert_eq!(parse_byte_range("bytes=200-100", 1000), None);
+        assert_eq!(parse_byte_range("bytes=-0", 1000), None);
+        assert_eq!(parse_byte_range("bytes=-", 1000), None);
+        assert_eq!(parse_byte_range("bytes=abc-def", 1000), None);
+        assert_eq!(parse_byte_range("items=0-10", 1000), None);
+        assert_eq!(parse_byte_range("bytes=0-", 0), None);
+    }
+
+    #[tokio::test]
+    async fn test_serve_file_with_range_get_head_and_416() {
+        let tmp_dir = std::env::temp_dir().join(format!("cutroom_range_test_{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let sample_path = tmp_dir.join("clip.mp4");
+        let payload: Vec<u8> = (0..1024u32).map(|i| (i % 251) as u8).collect();
+        fs::write(&sample_path, &payload).unwrap();
+
+        // 1. HEAD without Range -> 200 OK, Content-Length=1024, Accept-Ranges=bytes, empty body
+        let resp = serve_file_with_range(&sample_path, &HeaderMap::new(), &Method::HEAD).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
+        assert_eq!(resp.headers().get(header::CONTENT_LENGTH).unwrap(), "1024");
+        assert_eq!(resp.headers().get(header::CONTENT_TYPE).unwrap(), "video/mp4");
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert!(body.is_empty());
+
+        // 2. GET with explicit Range: bytes=100-199 -> 206 Partial Content
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert(header::RANGE, HeaderValue::from_static("bytes=100-199"));
+        let resp = serve_file_with_range(&sample_path, &hdrs, &Method::GET).await;
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(resp.headers().get(header::CONTENT_RANGE).unwrap(), "bytes 100-199/1024");
+        assert_eq!(resp.headers().get(header::CONTENT_LENGTH).unwrap(), "100");
+        assert_eq!(resp.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&body[..], &payload[100..200]);
+
+        // 3. GET with suffix Range: bytes=-50 -> 206 Partial Content
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert(header::RANGE, HeaderValue::from_static("bytes=-50"));
+        let resp = serve_file_with_range(&sample_path, &hdrs, &Method::GET).await;
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(resp.headers().get(header::CONTENT_RANGE).unwrap(), "bytes 974-1023/1024");
+        assert_eq!(resp.headers().get(header::CONTENT_LENGTH).unwrap(), "50");
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&body[..], &payload[974..1024]);
+
+        // 4. GET with invalid Range -> 416 Range Not Satisfiable
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert(header::RANGE, HeaderValue::from_static("bytes=5000-6000"));
+        let resp = serve_file_with_range(&sample_path, &hdrs, &Method::GET).await;
+        assert_eq!(resp.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(resp.headers().get(header::CONTENT_RANGE).unwrap(), "bytes */1024");
+
+        // 5. Open-ended Range: bytes=0- on >4MB file caps single chunk to MAX_RANGE_CHUNK
+        let big_path = tmp_dir.join("big.mp4");
+        let big_size = (MAX_RANGE_CHUNK as usize) + 1024;
+        fs::write(&big_path, vec![0xABu8; big_size]).unwrap();
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert(header::RANGE, HeaderValue::from_static("bytes=0-"));
+        let resp = serve_file_with_range(&big_path, &hdrs, &Method::GET).await;
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_RANGE).unwrap(),
+            &format!("bytes 0-{}/{big_size}", MAX_RANGE_CHUNK - 1)
+        );
+        assert_eq!(
+            resp.headers().get(header::CONTENT_LENGTH).unwrap(),
+            &MAX_RANGE_CHUNK.to_string()
+        );
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body.len(), MAX_RANGE_CHUNK as usize);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_scan_project_media_lists_raw_audio_renders_qa_and_slides() {
+        let tmp_dir = std::env::temp_dir().join(format!("cutroom_scan_test_{}", Uuid::new_v4()));
+        fs::create_dir_all(tmp_dir.join("raw")).unwrap();
+        fs::create_dir_all(tmp_dir.join("renders")).unwrap();
+        fs::create_dir_all(tmp_dir.join("qa")).unwrap();
+        fs::create_dir_all(tmp_dir.join("slides").join("my-deck")).unwrap();
+        fs::create_dir_all(tmp_dir.join("covers").join("thumb")).unwrap();
+
+        fs::write(tmp_dir.join("raw").join("take1.mp4"), b"rawdata").unwrap();
+        fs::write(tmp_dir.join("raw").join("vo_01.wav"), b"wavdata").unwrap();
+        fs::write(tmp_dir.join("raw").join("track.flac"), b"flacdata").unwrap();
+        fs::write(tmp_dir.join("renders").join("final_9x16.mp4"), b"renderdata").unwrap();
+        fs::write(tmp_dir.join("renders").join("subtitles_9x16.ass"), b"subdata").unwrap();
+        fs::write(tmp_dir.join("qa").join("contact_sheet.png"), b"pngdata").unwrap();
+        fs::write(
+            tmp_dir.join("slides").join("my-deck").join("slide_01.png"),
+            b"s1",
+        )
+        .unwrap();
+        fs::write(
+            tmp_dir.join("slides").join("my-deck").join("sheet.png"),
+            b"sheet",
+        )
+        .unwrap();
+        fs::write(
+            tmp_dir.join("slides").join("my-deck").join("deck.pdf"),
+            b"pdf",
+        )
+        .unwrap();
+        fs::write(
+            tmp_dir.join("covers").join("thumb").join("sheet.png"),
+            b"cov",
+        )
+        .unwrap();
+
+        let media = scan_project_media(&tmp_dir, "demo");
+        assert_eq!(media.raw_files.len(), 3);
+        assert_eq!(media.audio_files.len(), 2);
+        let audio_names: Vec<&str> = media
+            .audio_files
+            .iter()
+            .filter_map(|v| v["name"].as_str())
+            .collect();
+        assert!(audio_names.contains(&"vo_01.wav"));
+        assert!(audio_names.contains(&"track.flac"));
+
+        // Non-video .ass file in renders/ must be excluded from renders list
+        assert_eq!(media.renders.len(), 1);
+        assert_eq!(media.renders[0]["name"], "final_9x16.mp4");
+        assert_eq!(media.renders[0]["url"], "/media/demo/renders/final_9x16.mp4");
+        assert_eq!(media.renders[0]["size_bytes"], 10);
+        assert!(media.renders[0]["modified_ms"].as_u64().unwrap() > 0);
+
+        assert_eq!(media.qa_sheets.len(), 1);
+        assert_eq!(media.qa_sheets[0]["name"], "contact_sheet.png");
+        assert_eq!(media.qa_sheets[0]["url"], "/media/demo/qa/contact_sheet.png");
+
+        // Slides & covers include images, contact sheets, and PDFs
+        assert_eq!(media.slides.len(), 4);
+        let rels: Vec<&str> = media
+            .slides
+            .iter()
+            .filter_map(|v| v["rel_path"].as_str())
+            .collect();
+        assert!(rels.contains(&"slides/my-deck/slide_01.png"));
+        assert!(rels.contains(&"slides/my-deck/sheet.png"));
+        assert!(rels.contains(&"slides/my-deck/deck.pdf"));
+        assert!(rels.contains(&"covers/thumb/sheet.png"));
+        let pdf_entry = media
+            .slides
+            .iter()
+            .find(|v| v["name"] == "deck.pdf")
+            .unwrap();
+        assert_eq!(pdf_entry["kind"], "pdf");
+        assert_eq!(pdf_entry["url"], "/media/demo/slides/my-deck/deck.pdf");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_skills_catalog_merges_curated_and_dropin_skills() {
+        let tmp_root =
+            std::env::temp_dir().join(format!("cutroom_catalog_test_{}", Uuid::new_v4()));
+        let skills_dir = tmp_root.join("skills");
+        fs::create_dir_all(skills_dir.join("my-community-pack").join("assets")).unwrap();
+
+        fs::write(
+            skills_dir.join("style_catalog.json"),
+            r#"{"styles":[{"id":"apple-product-demo","name":"Apple Keynote Demo","skill":"apple-product-demo"}],"devices":[{"id":"3d-iphone"}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            skills_dir.join("apple-product-demo.md"),
+            "# Apple Product Demo\nAlready in catalog.\n",
+        )
+        .unwrap();
+        fs::write(
+            skills_dir.join("my-community-pack").join("SKILL.md"),
+            "---\nname: my-community-pack\ndescription: Custom anime kinetic typography pack.\n---\n# Body\n",
+        )
+        .unwrap();
+
+        let catalog = build_skills_catalog_json(&tmp_root);
+        let styles = catalog["styles"].as_array().unwrap();
+        assert_eq!(styles.len(), 2);
+        let custom = styles.iter().find(|s| s["id"] == "my-community-pack").unwrap();
+        assert_eq!(custom["name"], "My Community Pack");
+        assert_eq!(custom["badge"], "Drop-In");
+        assert_eq!(custom["has_assets"], true);
+        assert_eq!(custom["discovered"], true);
+        assert_eq!(catalog["devices"].as_array().unwrap().len(), 1);
+        assert_eq!(catalog["skills"].as_array().unwrap().len(), 2);
+
+        // Verify MIME types for webp, png, mp4, pdf, flac
+        assert_eq!(mime_for_path(Path::new("preview.webp")), "image/webp");
+        assert_eq!(mime_for_path(Path::new("preview.png")), "image/png");
+        assert_eq!(mime_for_path(Path::new("clip.mp4")), "video/mp4");
+        assert_eq!(mime_for_path(Path::new("deck.pdf")), "application/pdf");
+        assert_eq!(mime_for_path(Path::new("voice.flac")), "audio/flac");
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn folds_run_events_into_activity_steps() {
+        let ev = |kind: &str, label: &str, detail: Option<&str>, id: Option<&str>, ok: Option<bool>| AgentStreamEvent {
+            kind: kind.into(),
+            label: label.into(),
+            detail: detail.map(str::to_string),
+            tool_name: None,
+            tool_id: id.map(str::to_string),
+            elapsed_ms: 1,
+            output: None,
+            ok,
+        };
+        let steps = steps_from_events(&[
+            ev("status", "Starting", None, None, None),
+            ev("text", "Checking footage", None, None, None),
+            ev("tool_start", "Render A", Some("args a"), Some("t1"), None),
+            ev("tool_start", "Render B", Some("args b"), Some("t2"), None),
+            ev("tool_done", "Step completed", Some("b.mp4"), Some("t2"), Some(true)),
+            ev("tool_done", "Tool finished with error", Some("boom"), Some("t1"), Some(false)),
+            ev("tool_start", "Never finished", None, Some("t3"), None),
+        ]);
+        assert_eq!(steps.len(), 4);
+        assert_eq!(steps[0]["kind"], "note");
+        assert_eq!(steps[1]["status"], "error");
+        assert_eq!(steps[1]["output"], "boom");
+        assert_eq!(steps[2]["output"], "b.mp4");
+        assert_eq!(steps[3]["status"], "done");
+    }
+}

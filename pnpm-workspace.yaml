@@ -1,0 +1,6 @@
+packages:
+  - "workers/ts"
+  - "apps/studio"
+
+allowBuilds:
+  esbuild: true
