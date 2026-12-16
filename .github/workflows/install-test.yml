@@ -29,6 +29,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: install-test-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   source-mac:
     name: Source install (macOS)
@@ -48,7 +52,8 @@ jobs:
         run: test -x "$HOME/Applications/Cutroom Studio.app/Contents/MacOS/cutroom-launcher"
       - name: Runtime tools are installed
         run: |
-          "$CUTROOM_SRC/target/release/cutroom" setup --check | tee check.txt
+          cd "$CUTROOM_SRC"
+          ./target/release/cutroom setup --check | tee check.txt
           ! grep -q "✗" check.txt
       - name: Desktop app starts the engine
         run: |
