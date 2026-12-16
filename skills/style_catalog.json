@@ -1,0 +1,232 @@
+{
+  "styles": [
+    {
+      "id": "apple-product-demo",
+      "name": "Apple Keynote Demo",
+      "tagline": "3D Titanium iPhone UI walkthroughs, spring physics & restrained foley",
+      "skill": "apple-product-demo",
+      "category": "product",
+      "formats": ["9:16", "16:9", "faceless"],
+      "palette": ["#0B0C10", "#F5F4F2", "#111111", "#34D399"],
+      "preview_image": "/assets/style-previews/apple-product-demo.png",
+      "badge": "Featured",
+      "prompt_hint": "Use the apple-product-demo and remotion-hyperframes skills: extract real brand tokens/assets, build 3D device HyperFrames walkthrough + iOS notification banners, restrained FX/SFX."
+    },
+    {
+      "id": "canvas-minimal",
+      "name": "Canvas Minimal Explainer",
+      "tagline": "Warm gallery paper, editorial paintings & self-drawing cobalt blue-line diagrams",
+      "skill": "canvas-minimal",
+      "category": "explainer",
+      "formats": ["16:9", "9:16"],
+      "palette": ["#F7F5EF", "#18191D", "#1D4ED8", "#E2DFD5"],
+      "preview_image": "/assets/style-previews/canvas-minimal.png",
+      "badge": "Editorial",
+      "prompt_hint": "Use the canvas-minimal skill: warm editorial paper ground, fetch_wikimedia classical/editorial art, self-drawing blue-line flow arrows, versus cards, animated stat charts, 30-35% face time, and quiet device-emitted SFX."
+    },
+    {
+      "id": "papercut-collage",
+      "name": "Papercut Kinetic Collage",
+      "tagline": "Graph-paper & dark-grid cutaways, archival prints, #D22836 red accents & kinetic SFX",
+      "skill": "papercut-collage",
+      "category": "kinetic",
+      "formats": ["9:16", "16:9"],
+      "palette": ["#F3F1EA", "#0E0F12", "#D22836", "#141414"],
+      "preview_image": "/assets/style-previews/papercut-collage.png",
+      "badge": "Kinetic",
+      "prompt_hint": "Use the papercut-collage skill: graph-paper and dark-grid HyperFrames cards, single #D22836 accent per card, fetch_wikimedia archival B&W prints, stepped portals, dealt stickers, and papercut_* synthesized SFX."
+    },
+    {
+      "id": "amethyst-faceless",
+      "name": "Amethyst 3D Glass Posters",
+      "tagline": "Faceless lavender/violet motion posters, 3D Blender glass objects & white-bloom cuts",
+      "skill": "amethyst-faceless",
+      "category": "faceless",
+      "formats": ["9:16", "faceless"],
+      "palette": ["#EFEAF8", "#6B35DF", "#2B1464", "#D9264B"],
+      "preview_image": "/assets/style-previews/amethyst-faceless.png",
+      "badge": "Faceless",
+      "prompt_hint": "Use the amethyst-faceless skill: faceless by default (voice note or tts_kokoro), lavender/violet motion posters with faint dashed grid, assets/art/glass/ 3D glass objects rising with motion blur, white-bloom cuts, and optional subject_matte."
+    },
+    {
+      "id": "persa-shorts",
+      "name": "Persa Creator Shorts",
+      "tagline": "Full-bleed creator, fixed-line one-word captions, text behind head & head-breaking PiP",
+      "skill": "persa-shorts",
+      "category": "talking-head",
+      "formats": ["9:16"],
+      "palette": ["#0F1117", "#FFFFFF", "#34D399", "#60A5FA"],
+      "preview_image": "/assets/style-previews/persa-shorts.png",
+      "badge": "Creator",
+      "prompt_hint": "Use the persa-shorts skill: 9:16 full-bleed talking head, clean fixed-line one-word captions, subject_matte magazine-cover display words behind the head, and head-breaking-card-edge PiP over real apps."
+    },
+    {
+      "id": "screenshare-longform",
+      "name": "Screenshare Longform",
+      "tagline": "16:9 YouTube traveling-camera 12-frame glide & scripted interactive UI demos",
+      "skill": "screenshare-longform",
+      "category": "youtube",
+      "formats": ["16:9"],
+      "palette": ["#0B0E14", "#141923", "#60A5FA", "#F8FAFC"],
+      "preview_image": "/assets/style-previews/screenshare-longform.png",
+      "badge": "YouTube",
+      "prompt_hint": "Use the screenshare-longform skill: 16:9 breathing dot-field studio ground, smooth 12-frame traveling-camera morphs between full-frame, half-screen split, and corner PiP, programmatic zoom-ins, and scripted interactive UI demos."
+    },
+    {
+      "id": "documentary-v1",
+      "name": "Documentary V1",
+      "tagline": "12.5fps montage hook, 0.6-1.5s evidence cuts, cohesive film grade & song-drop sync",
+      "skill": "documentary-v1",
+      "category": "documentary",
+      "formats": ["16:9", "9:16"],
+      "palette": ["#0C0D10", "#F3EFE6", "#FDE047", "#D22836"],
+      "preview_image": "/assets/style-previews/documentary-v1.png",
+      "badge": "Story",
+      "prompt_hint": "Use the documentary-v1 skill: open on a 12.5fps evidence montage hook with voice from frame 0, fast 0.6-1.5s archival proof cuts with highlighter sweeps, cohesive film grading, and beat_detect song-drop alignment."
+    },
+    {
+      "id": "gym-beat-sync",
+      "name": "Gym Beat-Sync Montage",
+      "tagline": "Beat-locked lifts, color-over-B&W flickering plates & glowing white silhouette flashes",
+      "skill": "gym-beat-sync",
+      "category": "montage",
+      "formats": ["16:9", "9:16"],
+      "palette": ["#0A1214", "#DE171A", "#FFFFFF", "#2A6B6E"],
+      "preview_image": "/assets/style-previews/gym-beat-sync.png",
+      "badge": "Music Sync",
+      "prompt_hint": "Use the gym-beat-sync skill: inspect footage with shot_sheets, lock every cut to beat_detect, run subject_matte for color-over-B&W title bands and glowing white silhouette flashes, layer gym_* shutters, and verify with qa_guardrails."
+    },
+    {
+      "id": "hormozi-viral",
+      "name": "Hormozi Viral Short",
+      "tagline": "High-retention punch-in pacing, active-word highlighted captions & bold proof callouts",
+      "skill": "hormozi-viral",
+      "category": "talking-head",
+      "formats": ["9:16"],
+      "palette": ["#0B0C10", "#FFFFFF", "#FACC15", "#22C55E"],
+      "preview_image": "/assets/style-previews/hormozi-viral.png",
+      "badge": "Retention",
+      "prompt_hint": "Use the hormozi-viral skill: tight filler removal, punchy 3-5s visual resets, bold active-word captions, crisp proof callouts, and high-energy retention hooks."
+    },
+    {
+      "id": "carousel-deck",
+      "name": "Carousel Swipe Deck",
+      "tagline": "6-8 slide IG 4:5, LinkedIn PDF & TikTok Photo-Mode decks via local render_slides",
+      "skill": "carousel-deck",
+      "category": "carousel",
+      "formats": ["4:5", "9:16", "pdf"],
+      "palette": ["#F7F5EF", "#0F172A", "#2563EB", "#34D399"],
+      "preview_image": "/assets/style-previews/carousel-deck.png",
+      "badge": "Carousel",
+      "prompt_hint": "Use the carousel-deck skill: build a 6-8 slide hook -> value -> CTA deck using brand.json tokens, zero blacklist.md clichés, render locally via render_slides (1080x1350 PNG+PDF or 1080x1920), and verify contrast/clipping."
+    },
+    {
+      "id": "thumbnail-cover",
+      "name": "4-Up Thumbnail & Cover",
+      "tagline": "4 genuinely distinct YouTube 1280x720 or Reel 1080x1920 variants + comparison grid",
+      "skill": "thumbnail-cover",
+      "category": "packaging",
+      "formats": ["16:9", "9:16"],
+      "palette": ["#0B0E14", "#FFFFFF", "#EF4444", "#34D399"],
+      "preview_image": "/assets/style-previews/thumbnail-cover.png",
+      "badge": "CTR",
+      "prompt_hint": "Use the thumbnail-cover skill: generate 4 contrasting packaging concepts (curiosity cutout, before/after proof, minimal product hero, editorial pattern-interrupt) using optional subject_matte and render_slides + a 2x2 comparison grid."
+    }
+  ],
+  "devices": [
+    {
+      "id": "3d-iphone",
+      "label": "3D iPhone / UI Demo",
+      "hint": "Include a bespoke HyperFrames 3D iPhone/MacBook product walkthrough with tactile tap cursor and iOS notification banner."
+    },
+    {
+      "id": "text-behind-head",
+      "label": "Text Behind Head (Matte)",
+      "hint": "Use subject_matte to place bold magazine-cover display words behind the speaker's head."
+    },
+    {
+      "id": "traveling-camera",
+      "label": "Traveling Camera Glide",
+      "hint": "Use smooth 12-frame morphs between full camera, half-screen split, and corner PiP instead of hard cuts."
+    },
+    {
+      "id": "explainer-charts",
+      "label": "Explainer Charts & Arrows",
+      "hint": "Include clean Canvas-style self-drawing flow arrows, versus cards, and animated stat charts."
+    },
+    {
+      "id": "montage-hook",
+      "label": "12.5fps Montage Hook",
+      "hint": "Open with a rapid 12.5fps picture montage hook (camera shutter clicks, voice running from frame 0)."
+    },
+    {
+      "id": "silhouette-flash",
+      "label": "Silhouette Beat Flashes",
+      "hint": "Use beat_detect + subject_matte for beat-locked glowing white silhouette flash transitions."
+    },
+    {
+      "id": "glass-3d",
+      "label": "3D Glass Objects",
+      "hint": "Layer pre-rendered 3D glass objects from assets/art/glass/ rising with smooth motion blur."
+    }
+  ],
+  "audio_modes": [
+    {
+      "id": "my-recording",
+      "label": "My Recording",
+      "hint": "Use the recorded talking-head or mic voiceover as primary audio."
+    },
+    {
+      "id": "voice-only-faceless",
+      "label": "Faceless Audio / Mic",
+      "hint": "Faceless mode: drive 100% HyperFrames motion graphics from my voice recording with no camera footage."
+    },
+    {
+      "id": "local-tts",
+      "label": "Free Local AI Voice (TTS)",
+      "hint": "Generate voiceover + word timings locally via tts_kokoro from the script and build a 100% faceless motion video."
+    },
+    {
+      "id": "music-beat-sync",
+      "label": "Music Beat-Sync",
+      "hint": "Run beat_detect on the song and lock every cut/transition within 1 frame of the musical beat and drop."
+    },
+    {
+      "id": "apple-foley",
+      "label": "Restrained Apple Foley",
+      "hint": "Cap SFX to crisp foley-matched UI taps, air swooshes, and real iMessage dings; duck BGM cleanly to 0.11."
+    },
+    {
+      "id": "papercut-kinetic",
+      "label": "Papercut Kinetic SFX",
+      "hint": "Use papercut_* synthesized pops, clicks, and sub booms tightly synchronized to word and card hits."
+    }
+  ],
+  "output_formats": [
+    {
+      "id": "9:16-short",
+      "label": "9:16 Short / Reel / TikTok",
+      "hint": "Deliver vertical 1080x1920 30fps MP4 for TikTok, Reels, and YouTube Shorts."
+    },
+    {
+      "id": "16:9-youtube",
+      "label": "16:9 YouTube Long-Form",
+      "hint": "Deliver horizontal 1920x1080 30fps MP4 for YouTube."
+    },
+    {
+      "id": "4:5-carousel",
+      "label": "4:5 IG / LinkedIn Carousel",
+      "hint": "Render a 6–8 slide 1080x1350 PNG + PDF carousel deck via render_slides using carousel-deck skill."
+    },
+    {
+      "id": "9:16-slideshow",
+      "label": "9:16 TikTok Photo Mode",
+      "hint": "Render a 6–8 slide 1080x1920 PNG TikTok photo-mode slideshow via render_slides."
+    },
+    {
+      "id": "16:9-thumbnail",
+      "label": "4-Up Thumbnail / Cover Grid",
+      "hint": "Render 4 contrasting 1280x720 thumbnail or 1080x1920 cover variants + comparison sheet via render_slides."
+    }
+  ]
+}

@@ -1,0 +1,304 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Cutroom style previews</title>
+<!-- Source for assets/style-previews/*.png. Re-render with: node workers/ts/scripts/render-style-previews.mjs -->
+<style>
+  @font-face { font-family: "Anton"; src: url("../../fonts/Anton-Regular.ttf"); }
+  @font-face { font-family: "Barlow Condensed"; font-weight: 600; src: url("../../fonts/BarlowCondensed-600.woff2"); }
+  @font-face { font-family: "Patrick Hand"; src: url("../../fonts/PatrickHand.woff2"); }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #222; font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
+  .card { position: relative; width: 1280px; height: 800px; overflow: hidden; margin-bottom: 20px; }
+  .abs { position: absolute; }
+  img { display: block; }
+
+  /* 1. Apple keynote demo */
+  #apple-product-demo { background: radial-gradient(900px 600px at 68% 45%, #1d2230 0%, #0B0C10 62%); color: #F5F4F2; }
+  #apple-product-demo .kicker { left: 96px; top: 250px; font-size: 22px; letter-spacing: .02em; color: #8E8E93; font-weight: 500; }
+  #apple-product-demo h1 { left: 92px; top: 290px; font-size: 92px; line-height: .98; font-weight: 600; letter-spacing: -.035em; }
+  #apple-product-demo .sub { left: 96px; top: 500px; font-size: 24px; color: #A1A1A6; width: 420px; line-height: 1.4; }
+  .iphone { left: 700px; top: 70px; width: 330px; height: 690px; border-radius: 58px; padding: 12px;
+    background: linear-gradient(140deg, #8a8d93, #3b3d42 30%, #a7aab0 55%, #2c2e33 80%, #6d7076);
+    box-shadow: 0 60px 120px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.08) inset; transform: rotate(-4deg); }
+  .iphone .screen { position: relative; width: 100%; height: 100%; border-radius: 47px; background: #F5F4F2; overflow: hidden; }
+  .island { position: absolute; left: 50%; top: 12px; width: 104px; height: 30px; margin-left: -52px; background: #000; border-radius: 20px; z-index: 3; }
+  .screen .t { position: absolute; left: 26px; top: 70px; font-size: 13px; color: #8a8a8a; font-weight: 600; letter-spacing: .08em; }
+  .screen .h { position: absolute; left: 24px; top: 92px; font-size: 30px; font-weight: 700; color: #111; letter-spacing: -.02em; }
+  .slot { position: absolute; left: 22px; right: 22px; height: 54px; border-radius: 14px; border: 1px solid #E3E1DD; background: #fff;
+    font-size: 17px; font-weight: 600; color: #111; display: flex; align-items: center; justify-content: space-between; padding: 0 18px; }
+  .slot.on { background: #111; color: #fff; border-color: #111; }
+  .slot small { font-weight: 500; opacity: .55; font-size: 13px; }
+  .cta { position: absolute; left: 22px; right: 22px; bottom: 34px; height: 56px; border-radius: 16px; background: #34D399; color: #062b1d;
+    font-weight: 700; font-size: 18px; display: flex; align-items: center; justify-content: center; }
+  .notif { left: 860px; top: 120px; width: 360px; padding: 16px 18px; border-radius: 24px; background: rgba(245,245,247,.82);
+    backdrop-filter: blur(20px); color: #111; box-shadow: 0 24px 60px rgba(0,0,0,.45); display: flex; gap: 12px; transform: rotate(-4deg); }
+  .notif .ic { width: 40px; height: 40px; border-radius: 10px; background: linear-gradient(#5bf675, #0fbd2c); flex: none; }
+  .notif b { font-size: 15px; } .notif p { font-size: 14px; line-height: 1.3; color: #333; margin-top: 2px; }
+
+  /* 2. Canvas minimal */
+  #canvas-minimal { background: #F7F5EF; color: #18191D; }
+  #canvas-minimal .eyebrow { left: 90px; top: 92px; font-size: 18px; letter-spacing: .18em; color: #1D4ED8; font-weight: 600; }
+  #canvas-minimal h1 { left: 86px; top: 128px; font-family: Georgia, "Times New Roman", serif; font-weight: 400; font-size: 76px; letter-spacing: -.02em; line-height: 1.02; width: 760px; }
+  #canvas-minimal h1 i { color: #1D4ED8; }
+  #canvas-minimal .rule { left: 90px; top: 330px; width: 1100px; height: 1px; background: #E2DFD5; }
+  .node { position: absolute; top: 470px; width: 200px; height: 120px; border: 2.5px solid #1D4ED8; border-radius: 6px; background: #fbfaf6;
+    display: flex; flex-direction: column; justify-content: center; padding-left: 22px; }
+  .node b { font-family: Georgia, serif; font-weight: 400; font-size: 30px; } .node span { font-size: 15px; color: #6b6a66; margin-top: 4px; }
+  .node.lost { border-style: dashed; border-color: #18191D; opacity: .55; }
+  #canvas-minimal .art { right: 70px; top: 70px; width: 250px; height: 240px; border-radius: 4px; background:
+     radial-gradient(60px 60px at 70% 30%, #e9c46a 0 40%, transparent 41%), linear-gradient(180deg, #a8c5da 0 58%, #6b8f71 58% 70%, #3e5c46 70%); filter: saturate(.8); box-shadow: 0 0 0 12px #fff, 0 0 0 13px #E2DFD5; }
+
+  /* 3. Papercut collage */
+  #papercut-collage { background-color: #F3F1EA; background-image:
+     linear-gradient(rgba(20,20,20,.09) 1px, transparent 1px), linear-gradient(90deg, rgba(20,20,20,.09) 1px, transparent 1px);
+     background-size: 32px 32px; }
+  #papercut-collage .dark { left: 640px; top: 0; width: 640px; height: 800px; background-color: #0E0F12; background-image:
+     linear-gradient(rgba(255,255,255,.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.06) 1px, transparent 1px); background-size: 32px 32px; }
+  #papercut-collage .print { left: 120px; top: 110px; width: 380px; height: 480px; background: #d9d6cc; transform: rotate(-3deg); padding: 16px;
+     box-shadow: 6px 10px 0 rgba(0,0,0,.18); }
+  #papercut-collage .print div { width: 100%; height: 100%; background: radial-gradient(circle at 50% 30%, #f4f2ea, #b7b3a8); overflow: hidden; position: relative; }
+  #papercut-collage .print img { position: absolute; bottom: -10px; left: 30px; height: 440px; filter: contrast(1.2); }
+  #papercut-collage .bar { left: 520px; top: 330px; background: #D22836; color: #F3F1EA; font-family: Anton, Impact, sans-serif; font-size: 120px;
+     line-height: 1; padding: 18px 34px 14px; transform: rotate(-2deg); box-shadow: 8px 8px 0 #141414; }
+  #papercut-collage .stk { left: 760px; top: 140px; background: #F3F1EA; font-family: "Patrick Hand", cursive; font-size: 40px; padding: 8px 22px; transform: rotate(5deg); color: #141414; }
+  #papercut-collage .num { left: 820px; top: 560px; font-family: Anton, sans-serif; font-size: 150px; color: transparent; -webkit-text-stroke: 3px #F3F1EA; }
+
+  /* 4. Amethyst faceless */
+  #amethyst-faceless { background: radial-gradient(800px 600px at 60% 40%, #f8f5fd, #EFEAF8 60%, #e2d9f5);
+     background-image: radial-gradient(800px 600px at 60% 40%, #fbf9fe, #EFEAF8 60%, #e2d9f5); }
+  #amethyst-faceless .grid { inset: 0; background-image: linear-gradient(90deg, rgba(107,53,223,.14) 1px, transparent 1px), linear-gradient(rgba(107,53,223,.14) 1px, transparent 1px);
+     background-size: 80px 80px; mask-image: radial-gradient(closest-side, #000, transparent); }
+  #amethyst-faceless h1 { left: 90px; top: 200px; font-size: 150px; line-height: .9; font-weight: 800; letter-spacing: -.05em; color: #2B1464; }
+  #amethyst-faceless h1 em { font-style: normal; color: #6B35DF; }
+  #amethyst-faceless p { left: 96px; top: 520px; font-size: 26px; color: #4a3a78; width: 460px; line-height: 1.35; }
+  #amethyst-faceless .pill { left: 96px; top: 140px; font-size: 16px; font-weight: 700; letter-spacing: .14em; color: #fff; background: #D9264B; padding: 8px 14px; border-radius: 999px; }
+  #amethyst-faceless .crystal { left: 700px; top: 120px; width: 520px; filter: drop-shadow(0 40px 40px rgba(43,20,100,.25)); }
+  #amethyst-faceless .gem { left: 620px; top: 520px; width: 200px; transform: rotate(-12deg); filter: blur(1.2px); opacity: .9; }
+
+  /* 5. Persa creator shorts */
+  #persa-shorts { background: radial-gradient(700px 600px at 50% 70%, #1d2433, #0F1117); }
+  #persa-shorts .behind { left: 0; right: 0; top: 120px; text-align: center; font-family: Anton, sans-serif; font-size: 270px; color: #F8FAFC; letter-spacing: .01em; line-height: 1; }
+  #persa-shorts .person { left: 440px; top: 150px; height: 680px; filter: brightness(0) saturate(100%) invert(9%) sepia(12%) saturate(900%) hue-rotate(185deg) brightness(.9);
+     drop-shadow: none; }
+  #persa-shorts .rim { left: 440px; top: 150px; height: 680px; filter: brightness(0) invert(1) blur(14px); opacity: .25; }
+  #persa-shorts .cap { left: 0; right: 0; top: 640px; text-align: center; font-size: 64px; font-weight: 800; color: #fff; letter-spacing: -.02em; }
+  #persa-shorts .cap span { color: #0F1117; background: #34D399; padding: 0 18px; border-radius: 14px; }
+  #persa-shorts .pip { left: 1010px; top: 400px; width: 230px; height: 300px; border-radius: 26px; background: #141923; border: 1px solid rgba(255,255,255,.12);
+     overflow: visible; }
+  #persa-shorts .pip .ui { position: absolute; inset: 18px; border-radius: 12px; background: linear-gradient(#60A5FA33, #60A5FA0a); }
+  #persa-shorts .pip .ui i { display: block; height: 12px; border-radius: 6px; background: rgba(255,255,255,.25); margin: 18px 16px 0; }
+  #persa-shorts .frame { left: 80px; top: 90px; font-size: 18px; font-weight: 600; color: #94a3b8; letter-spacing: .08em; }
+
+  /* 6. Screenshare longform */
+  #screenshare-longform { background-color: #0B0E14; background-image: radial-gradient(rgba(96,165,250,.22) 1.4px, transparent 1.5px); background-size: 28px 28px; }
+  #screenshare-longform .win { left: 90px; top: 80px; width: 900px; height: 600px; border-radius: 16px; background: #141923; border: 1px solid #232a38;
+     box-shadow: 0 40px 100px rgba(0,0,0,.55); overflow: hidden; }
+  .win .bar { height: 44px; background: #10141c; display: flex; align-items: center; gap: 8px; padding-left: 18px; border-bottom: 1px solid #232a38; }
+  .win .bar i { width: 12px; height: 12px; border-radius: 50%; background: #2d3545; }
+  .win .bar span { margin-left: 120px; width: 420px; height: 24px; border-radius: 6px; background: #1b2230; }
+  .win .side { position: absolute; left: 0; top: 44px; bottom: 0; width: 190px; border-right: 1px solid #232a38; padding: 24px 18px; }
+  .win .side i { display: block; height: 12px; border-radius: 6px; background: #232a38; margin-bottom: 20px; }
+  .win .side i.on { background: #60A5FA; width: 70%; }
+  .win .main { position: absolute; left: 220px; top: 80px; right: 30px; }
+  .win .main h3 { color: #F8FAFC; font-size: 30px; font-weight: 600; letter-spacing: -.01em; }
+  .win .kpis { display: flex; gap: 16px; margin-top: 24px; }
+  .win .kpi { flex: 1; height: 100px; border-radius: 12px; background: #1b2230; padding: 16px; color: #94a3b8; font-size: 14px; }
+  .win .kpi b { display: block; color: #F8FAFC; font-size: 32px; margin-top: 6px; }
+  .win .chart { margin-top: 20px; height: 230px; border-radius: 12px; background: #1b2230; position: relative; overflow: hidden; }
+  .zoom { left: 520px; top: 200px; width: 320px; height: 150px; border: 3px solid #60A5FA; border-radius: 14px; box-shadow: 0 0 0 9999px rgba(11,14,20,.35); }
+  #screenshare-longform .cam { left: 1000px; top: 470px; width: 220px; height: 220px; border-radius: 50%; background: linear-gradient(160deg, #2a3446, #141923);
+     border: 3px solid #F8FAFC; overflow: hidden; }
+  #screenshare-longform .cam img { position: absolute; left: 22px; top: 26px; height: 230px; filter: brightness(0) invert(.75) sepia(.2); }
+  #screenshare-longform .chap { left: 90px; top: 712px; color: #F8FAFC; font-size: 20px; font-weight: 600; } #screenshare-longform .chap span { color: #60A5FA; margin-right: 12px; }
+
+  /* 7. Documentary V1 */
+  #documentary-v1 { background: #0C0D10; }
+  #documentary-v1 .photo { left: 0; top: 0; width: 1280px; height: 800px; background:
+     radial-gradient(500px 400px at 35% 45%, #6b6760, #2a2825 70%), #1a1917; filter: grayscale(1) contrast(1.15); }
+  #documentary-v1 .photo img { position: absolute; left: 160px; top: 120px; height: 680px; filter: blur(.6px); opacity: .92; }
+  #documentary-v1 .grain { inset: 0; opacity: .22; mix-blend-mode: overlay; background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/></filter><rect width='200' height='200' filter='url(%23n)'/></svg>"); }
+  #documentary-v1 .lb { left: 0; right: 0; height: 90px; background: #000; }
+  #documentary-v1 h1 { left: 620px; top: 300px; width: 600px; font-family: "Barlow Condensed", Impact, sans-serif; font-weight: 600; font-size: 96px; line-height: .95; color: #F3EFE6; text-transform: uppercase; }
+  #documentary-v1 h1 mark { background: #FDE047; color: #0C0D10; padding: 0 10px; }
+  #documentary-v1 .stamp { left: 624px; top: 240px; font-family: Consolas, monospace; font-size: 20px; color: #D22836; letter-spacing: .12em; }
+  #documentary-v1 .src { left: 624px; top: 640px; font-family: Consolas, monospace; font-size: 15px; color: #8a867c; }
+
+  /* 8. Gym beat sync */
+  #gym-beat-sync { background: radial-gradient(700px 500px at 50% 40%, #2A6B6E, #0A1214 70%); }
+  #gym-beat-sync .word { left: 0; right: 0; top: 70px; text-align: center; font-family: Anton, sans-serif; font-size: 330px; line-height: 1; color: #DE171A; letter-spacing: .02em; }
+  #gym-beat-sync .glow { left: 470px; top: 120px; height: 600px; filter: brightness(0) invert(1) blur(18px); opacity: .7; }
+  #gym-beat-sync .sil { left: 470px; top: 120px; height: 600px; filter: brightness(0) invert(1); }
+  #gym-beat-sync .wave { left: 80px; right: 80px; top: 690px; height: 70px; display: flex; align-items: center; gap: 5px; }
+  #gym-beat-sync .wave i { flex: 1; background: rgba(255,255,255,.35); border-radius: 3px; }
+  #gym-beat-sync .wave i.b { background: #DE171A; }
+  #gym-beat-sync .bpm { left: 80px; top: 640px; color: #fff; font-family: Consolas, monospace; font-size: 18px; letter-spacing: .1em; opacity: .8; }
+
+  /* 9. Hormozi viral */
+  #hormozi-viral { background: radial-gradient(700px 600px at 50% 40%, #1a1c24, #0B0C10); }
+  #hormozi-viral .lines { left: 0; right: 0; top: 190px; text-align: center; font-family: Anton, Impact, sans-serif; text-transform: uppercase; color: #fff;
+     font-size: 140px; line-height: 1.02; -webkit-text-stroke: 6px #000; paint-order: stroke fill; text-shadow: 0 10px 0 rgba(0,0,0,.5); }
+  #hormozi-viral .y { color: #FACC15; } #hormozi-viral .g { color: #22C55E; }
+  #hormozi-viral .emoji { left: 1020px; top: 70px; font-size: 110px; transform: rotate(12deg); }
+  #hormozi-viral .prog { left: 0; bottom: 0; height: 12px; width: 62%; background: #FACC15; }
+
+  /* 10. Carousel deck */
+  #carousel-deck { background: #e9e6dd; }
+  .slide { position: absolute; top: 120px; width: 440px; height: 550px; border-radius: 18px; background: #F7F5EF; box-shadow: 0 30px 60px rgba(15,23,42,.18);
+     padding: 44px 40px; color: #0F172A; }
+  .slide .n { font-size: 16px; font-weight: 700; color: #2563EB; letter-spacing: .14em; }
+  .slide h2 { font-size: 52px; line-height: 1.02; letter-spacing: -.03em; font-weight: 800; margin-top: 20px; }
+  .slide p { font-size: 20px; color: #475569; margin-top: 20px; line-height: 1.4; }
+  .slide .foot { position: absolute; left: 40px; right: 40px; bottom: 34px; display: flex; justify-content: space-between; font-size: 15px; color: #64748b; font-weight: 600; }
+  .slide .bars { display: flex; gap: 14px; align-items: flex-end; height: 160px; margin-top: 34px; }
+  .slide .bars i { flex: 1; background: #2563EB; border-radius: 8px 8px 0 0; } .slide .bars i.k { background: #34D399; }
+  .slide.c { background: #0F172A; color: #F7F5EF; } .slide.c p { color: #cbd5e1; }
+
+  /* 11. Thumbnail cover */
+  #thumbnail-cover { background: #0B0E14; }
+  .thumbs { position: absolute; inset: 50px 80px; display: grid; grid-template-columns: 1fr 1fr; gap: 26px; }
+  .th { position: relative; border-radius: 14px; overflow: hidden; }
+  .th .lbl { position: absolute; left: 14px; top: 12px; font-size: 14px; font-weight: 700; color: #fff; background: rgba(0,0,0,.55); padding: 4px 10px; border-radius: 6px; letter-spacing: .06em; }
+  .th .ctr { position: absolute; right: 14px; top: 12px; font-size: 14px; font-weight: 700; color: #0B0E14; background: #34D399; padding: 4px 10px; border-radius: 6px; }
+  .th .big { position: absolute; left: 26px; bottom: 26px; font-family: Anton, sans-serif; font-size: 64px; line-height: .95; color: #fff; text-transform: uppercase; -webkit-text-stroke: 3px #000; paint-order: stroke fill; }
+  .th img { position: absolute; right: 10px; bottom: -10px; height: 300px; filter: brightness(0) invert(.92); }
+</style>
+</head>
+<body>
+
+<section class="card" id="apple-product-demo">
+  <div class="abs kicker">Booking, reimagined</div>
+  <h1 class="abs">One tap.<br/>Booked.</h1>
+  <div class="abs sub">Real product UI, rebuilt as a clean 3D device walkthrough.</div>
+  <div class="abs iphone"><div class="screen">
+    <div class="island"></div>
+    <div class="t">CHOOSE A TIME</div>
+    <div class="h">Thursday</div>
+    <div class="slot" style="top:150px">5:00 PM <small>Available</small></div>
+    <div class="slot" style="top:216px">6:30 PM <small>Available</small></div>
+    <div class="slot on" style="top:282px">7:30 PM <small>After hours</small></div>
+    <div class="slot" style="top:348px">8:15 PM <small>Available</small></div>
+    <div class="cta">Confirm booking</div>
+  </div></div>
+  <div class="abs notif"><div class="ic"></div><div><b>Messages</b><p>Reminder: your appointment is tomorrow at 7:30 PM. Reply C to confirm.</p></div></div>
+</section>
+
+<section class="card" id="canvas-minimal">
+  <div class="abs eyebrow">CHAPTER 02</div>
+  <h1 class="abs">Growth isn't a traffic problem. It's <i>friction.</i></h1>
+  <div class="abs art"></div>
+  <div class="abs rule"></div>
+  <div class="node" style="left:90px"><b>Visit</b><span>1,000 / week</span></div>
+  <div class="node" style="left:380px"><b>Call</b><span>9 to 5 only</span></div>
+  <div class="node" style="left:670px"><b>Wait</b><span>on hold</span></div>
+  <div class="node lost" style="left:960px"><b>Lost</b><span>62% drop off</span></div>
+  <svg class="abs" style="left:0;top:0" width="1280" height="800" fill="none" stroke="#1D4ED8" stroke-width="2.5" stroke-linecap="round">
+    <path d="M296 530 C320 515, 350 515, 372 530"/><path d="M362 522 l10 8 -12 4"/>
+    <path d="M586 530 C610 515, 640 515, 662 530"/><path d="M652 522 l10 8 -12 4"/>
+    <path d="M876 530 C900 515, 930 515, 952 530"/><path d="M942 522 l10 8 -12 4"/>
+    <path d="M120 640 C 400 700, 800 700, 1080 650" stroke-dasharray="2 9"/>
+  </svg>
+</section>
+
+<section class="card" id="papercut-collage">
+  <div class="abs dark"></div>
+  <div class="abs print"><div><img src="../../art/people/bust2.webp"/></div></div>
+  <div class="abs stk">no one tells you this</div>
+  <div class="abs bar">THE SYSTEM</div>
+  <div class="abs num">03</div>
+</section>
+
+<section class="card" id="amethyst-faceless">
+  <div class="abs grid"></div>
+  <div class="abs pill">FACELESS · VOICE ONLY</div>
+  <h1 class="abs">$0 to<br/><em>launch.</em></h1>
+  <p class="abs">Lavender motion posters, 3D glass objects and white-bloom cuts. No camera required.</p>
+  <img class="abs crystal" src="../../art/glass/crystal.webp"/>
+  <img class="abs gem" src="../../art/glass/gem.webp"/>
+</section>
+
+<section class="card" id="persa-shorts">
+  <div class="abs frame">9:16 · CREATOR</div>
+  <div class="abs behind">SYSTEMS</div>
+  <img class="abs rim" src="../../art/people/bust1.webp"/>
+  <img class="abs person" src="../../art/people/bust1.webp"/>
+  <div class="abs pip"><div class="ui"><i></i><i style="width:60%"></i><i style="width:75%"></i><i style="width:40%"></i></div></div>
+  <div class="abs cap">that get you <span>booked</span></div>
+</section>
+
+<section class="card" id="screenshare-longform">
+  <div class="abs win">
+    <div class="bar"><i></i><i></i><i></i><span></span></div>
+    <div class="side"><i class="on"></i><i></i><i style="width:60%"></i><i></i><i style="width:50%"></i></div>
+    <div class="main">
+      <h3>Revenue overview</h3>
+      <div class="kpis"><div class="kpi">MRR<b>$48.2k</b></div><div class="kpi">Churn<b>1.8%</b></div><div class="kpi">Trials<b>312</b></div></div>
+      <div class="chart"><svg width="100%" height="100%" viewBox="0 0 640 230" preserveAspectRatio="none"><path d="M0 190 C80 180 120 150 180 140 S300 120 340 90 S460 70 520 50 S600 30 640 20" stroke="#60A5FA" stroke-width="4" fill="none"/><path d="M0 190 C80 180 120 150 180 140 S300 120 340 90 S460 70 520 50 S600 30 640 20 V230 H0Z" fill="#60A5FA22"/></svg></div>
+    </div>
+  </div>
+  <div class="abs zoom"></div>
+  <div class="abs cam"><img src="../../art/people/bust3.webp"/></div>
+  <div class="abs chap"><span>04:12</span>How the dashboard works</div>
+</section>
+
+<section class="card" id="documentary-v1">
+  <div class="abs photo"><img src="../../art/people/walk2.webp" style="filter:brightness(.25)"/></div>
+  <div class="abs grain"></div>
+  <div class="abs lb" style="top:0"></div><div class="abs lb" style="bottom:0"></div>
+  <div class="abs stamp">● ARCHIVE — 1998</div>
+  <h1 class="abs">They said it <mark>would never</mark> work.</h1>
+  <div class="abs src">SOURCE: Wikimedia Commons · Public domain</div>
+</section>
+
+<section class="card" id="gym-beat-sync">
+  <div class="abs word">LOCK IN</div>
+  <img class="abs glow" src="../../art/people/walk1.webp"/>
+  <img class="abs sil" src="../../art/people/walk1.webp" style="filter:brightness(0)"/>
+  <div class="abs bpm">142 BPM · DROP @ 0:31</div>
+  <div class="abs wave" id="wave"></div>
+</section>
+
+<section class="card" id="hormozi-viral">
+  <div class="abs lines">This is how<br/>you <span class="y">grow</span><br/><span class="g">10x faster</span></div>
+  <div class="abs emoji">📈</div>
+  <div class="abs prog"></div>
+</section>
+
+<section class="card" id="carousel-deck">
+  <div class="slide" style="left:90px; transform: rotate(-4deg) translateY(20px); opacity:.95">
+    <div class="n">01 / 08</div><h2>5 mistakes killing your bookings</h2><p>And the simple system that fixes all of them.</p>
+    <div class="foot"><span>@yourbrand</span><span>Swipe →</span></div>
+  </div>
+  <div class="slide c" style="left:420px; z-index:2">
+    <div class="n" style="color:#34D399">03 / 08</div><h2>Phone-only booking</h2><p>62% of people won't call. They'll book somewhere else.</p>
+    <div class="bars"><i style="height:40%"></i><i style="height:55%"></i><i style="height:48%"></i><i class="k" style="height:95%"></i></div>
+    <div class="foot"><span>@yourbrand</span><span>→</span></div>
+  </div>
+  <div class="slide" style="left:760px; transform: rotate(4deg) translateY(20px);">
+    <div class="n">08 / 08</div><h2>Want this for your business?</h2><p>Comment SYSTEM and I'll send you the checklist.</p>
+    <div class="foot"><span>@yourbrand</span><span>Save ↓</span></div>
+  </div>
+</section>
+
+<section class="card" id="thumbnail-cover">
+  <div class="thumbs">
+    <div class="th" style="background:linear-gradient(135deg,#EF4444,#7f1d1d)"><div class="lbl">A</div><div class="ctr">9.4%</div><div class="big">I quit<br/>my job</div><img src="../../art/people/bust4.webp"/></div>
+    <div class="th" style="background:linear-gradient(135deg,#1e293b,#0B0E14)"><div class="lbl">B</div><div class="big">$0 →<br/><span style="color:#34D399">$10K</span></div><img src="../../art/people/bust5.webp" style="right:-40px"/></div>
+    <div class="th" style="background:linear-gradient(135deg,#FACC15,#ca8a04)"><div class="lbl">C</div><div class="big" style="color:#0B0E14;-webkit-text-stroke:0">Don't do<br/>this</div><img src="../../art/people/bust3.webp" style="filter:brightness(0)"/></div>
+    <div class="th" style="background:linear-gradient(135deg,#34D399,#065f46)"><div class="lbl">D</div><div class="big">30 days<br/>later</div><img src="../../art/people/bust1.webp"/></div>
+  </div>
+</section>
+
+<script>
+  const wave = document.getElementById("wave");
+  for (let i = 0; i < 90; i++) {
+    const el = document.createElement("i");
+    const beat = i % 8 === 0;
+    el.className = beat ? "b" : "";
+    el.style.height = (beat ? 100 : 18 + Math.abs(Math.sin(i * 1.7) * 55)) + "%";
+    wave.appendChild(el);
+  }
+</script>
+</body>
+</html>

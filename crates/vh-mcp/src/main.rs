@@ -1,0 +1,1457 @@
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+use vh_core::cache::ContentCache;
+use vh_core::compositor::{
+    compute_keep_segments_and_remap, render_master_mp4, MasterRenderRequest,
+};
+use vh_core::config::HarnessConfig;
+use vh_core::doctor::inspect_environment;
+use vh_core::project::load_project;
+use vh_core::qa::audit_project;
+use vh_core::router::provider_catalog;
+use vh_core::timeline::{SceneKind, StoryboardScene};
+use vh_core::worker::{WorkerRequest, WorkerSupervisor};
+use vh_core::workspace::{
+    discover_skills, read_brand_memory, read_skill_doc, run_python_json_script, save_brand_memory,
+    strip_win_prefix, SaveBrandMemoryReq,
+};
+use vh_core::zoom::{render_smooth_zoom_video, ZoomKeyframe, ZoomPlan};
+
+#[derive(Deserialize)]
+struct RpcRequest {
+    #[allow(dead_code)]
+    jsonrpc: String,
+    #[serde(default)]
+    id: Option<Value>,
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+
+#[derive(Serialize)]
+struct RpcResponse {
+    jsonrpc: &'static str,
+    id: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<Value>,
+}
+
+/// Cutroom Code Mode MCP Server (Cloudflare-style 2-tool architecture).
+/// Cuts tool-schema context token bloat by ~85% by exposing only:
+///   1. `cutroom_search`  — inspect compact TypeScript SDK & provider catalog
+///   2. `cutroom_execute` — run a multi-step batch of video edits in ONE round-trip
+#[tokio::main]
+async fn main() -> Result<()> {
+    let stdin = tokio::io::stdin();
+    let mut stdout = tokio::io::stdout();
+    let mut reader = BufReader::new(stdin).lines();
+
+    while let Some(line) = reader.next_line().await? {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: RpcRequest = match serde_json::from_str(trimmed) {
+            Ok(r) => r,
+            Err(e) => {
+                let err = RpcResponse {
+                    jsonrpc: "2.0",
+                    id: Value::Null,
+                    result: None,
+                    error: Some(json!({ "code": -32700, "message": format!("Parse error: {e}") })),
+                };
+                write_line(&mut stdout, &err).await?;
+                continue;
+            }
+        };
+
+        let Some(id) = req.id else {
+            continue;
+        };
+
+        let resp = match req.method.as_str() {
+            "initialize" => RpcResponse {
+                jsonrpc: "2.0",
+                id,
+                result: Some(json!({
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": { "tools": {} },
+                    "serverInfo": {
+                        "name": "cutroom-mcp",
+                        "version": env!("CARGO_PKG_VERSION"),
+                        "mode": "code-mode"
+                    }
+                })),
+                error: None,
+            },
+            "tools/list" => RpcResponse {
+                jsonrpc: "2.0",
+                id,
+                result: Some(json!({ "tools": code_mode_tools() })),
+                error: None,
+            },
+            "tools/call" => {
+                let name = req.params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let args = req.params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                match dispatch_code_mode(name, args).await {
+                    Ok(val) => RpcResponse {
+                        jsonrpc: "2.0",
+                        id,
+                        result: Some(json!({
+                            "content": [{ "type": "text", "text": serde_json::to_string_pretty(&val)? }]
+                        })),
+                        error: None,
+                    },
+                    Err(e) => RpcResponse {
+                        jsonrpc: "2.0",
+                        id,
+                        result: Some(json!({
+                            "isError": true,
+                            "content": [{ "type": "text", "text": e.to_string() }]
+                        })),
+                        error: None,
+                    },
+                }
+            }
+            other => RpcResponse {
+                jsonrpc: "2.0",
+                id,
+                result: None,
+                error: Some(json!({ "code": -32601, "message": format!("Method not found: {other}") })),
+            },
+        };
+
+        write_line(&mut stdout, &resp).await?;
+    }
+
+    Ok(())
+}
+
+async fn write_line(stdout: &mut tokio::io::Stdout, resp: &RpcResponse) -> Result<()> {
+    let mut s = serde_json::to_string(resp)?;
+    s.push('\n');
+    stdout.write_all(s.as_bytes()).await?;
+    stdout.flush().await?;
+    Ok(())
+}
+
+/// Only 2 tiny tools instead of 15+ verbose schemas (Cloudflare Code Mode).
+fn code_mode_tools() -> Value {
+    json!([
+        {
+            "name": "cutroom_search",
+            "description": "Search Cutroom's compact TypeScript SDK and available swappable providers (saves tokens vs loading full schemas).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Optional filter (e.g. 'zoom', 'animator', 'asr')" }
+                }
+            }
+        },
+        {
+            "name": "cutroom_execute",
+            "description": "Execute a multi-step batch of Cutroom autonomous editing ops in ONE round-trip (list_project_state, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, shot_sheets, subject_matte, fetch_wikimedia, qa_guardrails, fetch_sfx, capture_url, write_overlay_scene, render_scene_video, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_edit_plan, render_composite, add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_dir", "actions"],
+                "properties": {
+                    "project_dir": { "type": "string" },
+                    "actions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["op"],
+                            "properties": {
+                                "op": { "type": "string" },
+                                "args": { "type": "object" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    ])
+}
+
+async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
+    match name {
+        "cutroom_search" => {
+            let q = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let providers: Vec<_> = provider_catalog()
+                .into_iter()
+                .filter(|p| {
+                    q.is_empty()
+                        || p.id.to_lowercase().contains(&q)
+                        || p.stage.to_lowercase().contains(&q)
+                        || p.description.to_lowercase().contains(&q)
+                })
+                .map(|p| json!({ "stage": p.stage, "id": p.id, "runtime": p.runtime, "best_for": p.best_for }))
+                .collect();
+
+            Ok(json!({
+                "ops": [
+                    "doctor",
+                    "list_project_state",
+                    "list_skills",
+                    "read_skill",
+                    "read_brand_memory",
+                    "save_brand_memory",
+                    "switch_provider",
+                    "cut_fillers",
+                    "fix_subtitles",
+                    "add_scene",
+                    "set_scene_animator",
+                    "write_overlay_scene",
+                    "render_scene_video",
+                    "render_slides",
+                    "tts_kokoro",
+                    "beat_detect",
+                    "shot_sheets",
+                    "subject_matte",
+                    "fetch_wikimedia",
+                    "qa_guardrails",
+                    "capture_url",
+                    "fetch_sfx",
+                    "add_zoom",
+                    "set_zooms",
+                    "apply_zooms",
+                    "save_edit_plan",
+                    "render_composite",
+                    "qa",
+                    "export_otio"
+                ],
+                "presets": {
+                    "caption_styles": ["hormozi-pop", "karaoke-read", "box-pill", "viral-bounce", "minimal-clean"],
+                    "visual_effects": ["flash", "bw-punch", "shake", "whip-zoom", "vignette", "film-grain", "rgb-split", "blur-focus", "letterbox", "punch-cut"],
+                    "color_grades": ["cinematic", "moody", "vibrant", "warm"],
+                    "broll_layouts": ["fullscreen", "split-top", "pip-corner", "card-top"],
+                    "frame_fits": ["fill", "fit-blur", "fit-dark"],
+                    "capture_presets": ["mobile-9x16", "desktop-16x9"]
+                },
+                "providers": providers
+            }))
+        }
+        "cutroom_execute" => {
+            let dir = PathBuf::from(
+                args.get("project_dir")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| anyhow::anyhow!("Missing project_dir"))?,
+            );
+            let actions = args
+                .get("actions")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| anyhow::anyhow!("Missing actions array"))?;
+
+            let mut summary = Vec::new();
+            for act in actions {
+                let op = act.get("op").and_then(|v| v.as_str()).unwrap_or("");
+                let a = act.get("args").cloned().unwrap_or_else(|| json!({}));
+                let res = run_action(&dir, op, a).await?;
+                summary.push(json!({ "op": op, "result": res }));
+            }
+            Ok(json!({ "ok": true, "executed": summary.len(), "results": summary }))
+        }
+        other => anyhow::bail!("Unknown Code Mode tool: {other}"),
+    }
+}
+
+fn find_harness_root(project_dir: &Path) -> PathBuf {
+    let mut candidates = Vec::new();
+    candidates.push(project_dir.to_path_buf());
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.to_path_buf());
+        }
+    }
+    for start in candidates {
+        let mut cur = Some(start);
+        while let Some(d) = cur {
+            if d.join("workers").join("ts").exists() || d.join("assets").join("sfx").exists() {
+                return d;
+            }
+            cur = d.parent().map(Path::to_path_buf);
+        }
+    }
+    project_dir.to_path_buf()
+}
+
+fn list_dir_files(dir: &Path) -> Vec<Value> {
+    let mut out = Vec::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        let mut items: Vec<(String, bool, u64)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_str()?.to_string();
+                let meta = e.metadata().ok();
+                let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+                let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                Some((name, is_dir, size))
+            })
+            .collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, is_dir, size_bytes) in items {
+            if is_dir {
+                out.push(json!({ "name": name, "dir": true }));
+            } else {
+                out.push(json!({ "name": name, "size_bytes": size_bytes }));
+            }
+        }
+    }
+    out
+}
+
+fn list_audio_stems(dir: &Path) -> Vec<Value> {
+    let mut items: Vec<(String, String)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if !p.is_file() {
+                continue;
+            }
+            let ext = p
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if !matches!(ext.as_str(), "wav" | "mp3" | "ogg" | "m4a") {
+                continue;
+            }
+            if let (Some(stem), Some(fname)) = (
+                p.file_stem().and_then(|s| s.to_str()),
+                p.file_name().and_then(|s| s.to_str()),
+            ) {
+                items.push((stem.to_string(), fname.to_string()));
+            }
+        }
+    }
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    items
+        .into_iter()
+        .map(|(name, filename)| json!({ "name": name, "filename": filename }))
+        .collect()
+}
+
+fn resolve_project_or_asset_path(
+    abs_dir: &Path,
+    harness_root: &Path,
+    raw: &str,
+    project_subdirs: &[&str],
+    check_harness_assets: bool,
+) -> PathBuf {
+    let trimmed = raw.trim();
+    let p = PathBuf::from(trimmed);
+    if p.is_absolute() {
+        return p;
+    }
+
+    let direct = abs_dir.join(trimmed);
+    if direct.exists() {
+        return direct;
+    }
+    for sub in project_subdirs {
+        let cand = abs_dir.join(sub).join(trimmed);
+        if cand.exists() {
+            return cand;
+        }
+    }
+    if check_harness_assets {
+        let h_direct = harness_root.join(trimmed);
+        if h_direct.exists() {
+            return h_direct;
+        }
+        let h_assets = harness_root.join("assets").join(trimmed);
+        if h_assets.exists() {
+            return h_assets;
+        }
+        let h_music = harness_root.join("assets").join("music").join(trimmed);
+        if h_music.exists() {
+            return h_music;
+        }
+        let h_sfx = harness_root.join("assets").join("sfx").join(trimmed);
+        if h_sfx.exists() {
+            return h_sfx;
+        }
+    }
+    direct
+}
+
+fn resolve_output_path(abs_dir: &Path, raw: &str) -> PathBuf {
+    let p = PathBuf::from(raw.trim());
+    if p.is_absolute() {
+        p
+    } else {
+        abs_dir.join(p)
+    }
+}
+
+fn unix_secs_stamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
+    let harness_root = find_harness_root(dir);
+    let abs_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+
+    match op {
+        "doctor" => Ok(serde_json::to_value(inspect_environment())?),
+        "list_skills" => {
+            let skills = discover_skills(&harness_root);
+            Ok(json!({ "skills": skills }))
+        }
+        "read_skill" => {
+            let raw_name = args
+                .get("name")
+                .or_else(|| args.get("skill"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let doc = read_skill_doc(&harness_root, raw_name)?;
+            Ok(serde_json::to_value(doc)?)
+        }
+        "read_brand_memory" => {
+            if !vh_core::workspace::brand_kit_shared(&harness_root) {
+                return Ok(json!({
+                    "disabled": true,
+                    "message": "The user has not shared a brand kit. Work without one and don't ask for it."
+                }));
+            }
+            let mem = read_brand_memory(&harness_root);
+            Ok(serde_json::to_value(mem)?)
+        }
+        "save_brand_memory" => {
+            if !vh_core::workspace::brand_kit_shared(&harness_root) {
+                anyhow::bail!("Brand kit sharing is turned off in Cutroom Settings, so the AI can't change it.");
+            }
+            let req: SaveBrandMemoryReq = serde_json::from_value(args)?;
+            let updated = save_brand_memory(&harness_root, &req)?;
+            Ok(json!({
+                "ok": true,
+                "brand": updated.brand,
+                "notes": updated.notes,
+                "blacklist": updated.blacklist
+            }))
+        }
+        "fix_subtitles" => {
+            let mut snap = load_project(dir)?;
+            let Some(mut t) = snap.transcript.take() else {
+                anyhow::bail!("No words.json found in project");
+            };
+            let mut updated = 0usize;
+            let mut cut_count = 0usize;
+
+            // 1. Cut / uncut word ID lists
+            if let Some(arr) = args.get("cut_word_ids").and_then(|v| v.as_array()) {
+                let ids: std::collections::HashSet<&str> =
+                    arr.iter().filter_map(|v| v.as_str()).collect();
+                for w in &mut t.words {
+                    if ids.contains(w.id.as_str()) {
+                        w.cut = true;
+                        cut_count += 1;
+                    }
+                }
+            }
+            if let Some(arr) = args.get("uncut_word_ids").and_then(|v| v.as_array()) {
+                let ids: std::collections::HashSet<&str> =
+                    arr.iter().filter_map(|v| v.as_str()).collect();
+                for w in &mut t.words {
+                    if ids.contains(w.id.as_str()) {
+                        w.cut = false;
+                        updated += 1;
+                    }
+                }
+            }
+
+            // 2. Per-word text/cut edits: [{ id, text?, cut? }]
+            if let Some(edits) = args.get("edits").and_then(|v| v.as_array()) {
+                for ed in edits {
+                    let Some(id) = ed.get("id").and_then(|v| v.as_str()) else { continue };
+                    if let Some(w) = t.words.iter_mut().find(|w| w.id == id) {
+                        if let Some(txt) = ed.get("text").and_then(|v| v.as_str()) {
+                            w.text = txt.to_string();
+                            updated += 1;
+                        }
+                        if let Some(c) = ed.get("cut").and_then(|v| v.as_bool()) {
+                            w.cut = c;
+                            if c { cut_count += 1; }
+                        }
+                    }
+                }
+            }
+
+            // 3. Merge consecutive ranges into a single clean token (e.g. "acme studio dot com" -> "acmestudio.com")
+            if let Some(merges) = args.get("merge_ranges").and_then(|v| v.as_array()) {
+                for m in merges {
+                    let (Some(s_id), Some(e_id), Some(txt)) = (
+                        m.get("start_id").and_then(|v| v.as_str()),
+                        m.get("end_id").and_then(|v| v.as_str()),
+                        m.get("text").and_then(|v| v.as_str()),
+                    ) else { continue };
+                    let s_idx = t.words.iter().position(|w| w.id == s_id);
+                    let e_idx = t.words.iter().position(|w| w.id == e_id);
+                    if let (Some(si), Some(ei)) = (s_idx, e_idx) {
+                        if ei >= si {
+                            let new_end = t.words[ei].end_ms;
+                            t.words[si].text = txt.to_string();
+                            t.words[si].end_ms = new_end;
+                            if ei > si {
+                                t.words.drain((si + 1)..=ei);
+                            }
+                            updated += 1;
+                        }
+                    }
+                }
+            }
+
+            t.save(&dir.join("words.json"))?;
+            let max_w = snap.config.providers.asr.options.max_words_per_caption;
+            fs::write(dir.join("subtitles.srt"), t.to_srt(max_w))?;
+            fs::write(dir.join("subtitles.ass"), t.to_ass(&snap.brand, 1080, 1920, max_w))?;
+            Ok(json!({ "ok": true, "words_total": t.words.len(), "updated": updated, "cut_count": cut_count }))
+        }
+        "list_project_state" => {
+            let edit_plan = MasterRenderRequest::load_edit_plan(dir);
+            let zoom_plan = ZoomPlan::load(&dir.join("zoom_keyframes.json")).unwrap_or_default();
+            let trim_silences_ms = edit_plan
+                .as_ref()
+                .map(|p| p.trim_silences_ms)
+                .unwrap_or(550);
+
+            let transcript_summary = if let Ok(snap) = load_project(dir) {
+                if let Some(t) = snap.transcript {
+                    let gap = if trim_silences_ms > 0 {
+                        trim_silences_ms
+                    } else {
+                        10_000
+                    };
+                    let (segs, remapped) = compute_keep_segments_and_remap(&t, gap, 65);
+                    let cut_words = t.words.iter().filter(|w| w.cut).count();
+                    let keep_segments: Vec<Value> = segs
+                        .iter()
+                        .map(|s| json!({ "start_ms": s.start_ms, "end_ms": s.end_ms }))
+                        .collect();
+                    let remapped_words: Vec<Value> = remapped
+                        .words
+                        .iter()
+                        .map(|w| {
+                            json!({
+                                "id": w.id,
+                                "text": w.text,
+                                "start_ms": w.start_ms,
+                                "end_ms": w.end_ms
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "raw_duration_ms": t.duration_ms,
+                        "remapped_duration_ms": remapped.duration_ms,
+                        "total_words": t.words.len(),
+                        "cut_words": cut_words,
+                        "keep_segments": keep_segments,
+                        "remapped_words": remapped_words
+                    })
+                } else {
+                    Value::Null
+                }
+            } else {
+                Value::Null
+            };
+
+            Ok(json!({
+                "project_dir": strip_win_prefix(&abs_dir),
+                "harness_root": strip_win_prefix(&harness_root),
+                "raw": list_dir_files(&dir.join("raw")),
+                "renders": list_dir_files(&dir.join("renders")),
+                "scenes": list_dir_files(&dir.join("scenes")),
+                "slides": list_dir_files(&dir.join("slides")),
+                "covers": list_dir_files(&dir.join("covers")),
+                "qa": list_dir_files(&dir.join("qa")),
+                "assets_sfx": list_audio_stems(&harness_root.join("assets").join("sfx")),
+                "assets_music": list_audio_stems(&harness_root.join("assets").join("music")),
+                "edit_plan": edit_plan,
+                "zoom_keyframes": zoom_plan,
+                "transcript_remapped": transcript_summary
+            }))
+        }
+        "fetch_sfx" => {
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Missing 'query' for fetch_sfx"))?;
+            let kind = match args.get("kind").and_then(|v| v.as_str()) {
+                Some(k) if k.eq_ignore_ascii_case("music") => "music",
+                _ => "sfx",
+            };
+            let default_name: String = query
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            let name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&default_name);
+
+            let out_dir = harness_root.join("assets").join(kind);
+            fs::create_dir_all(&out_dir)?;
+
+            let py_args = vec![
+                "download".to_string(),
+                query.to_string(),
+                "--name".to_string(),
+                name.to_string(),
+                "--kind".to_string(),
+                kind.to_string(),
+                "--out".to_string(),
+                strip_win_prefix(&out_dir),
+            ];
+            let parsed =
+                run_python_json_script(&harness_root, "sfx_fetcher.py", &py_args, None).await?;
+            Ok(parsed)
+        }
+        "render_slides" => {
+            let mut payload = serde_json::Map::new();
+            let allowed_keys = [
+                "deck_id",
+                "out_dir",
+                "html_path",
+                "html",
+                "slides",
+                "width",
+                "height",
+                "device_scale_factor",
+                "selector",
+                "format",
+                "make_contact_sheet",
+                "make_pdf",
+            ];
+            for k in allowed_keys {
+                if let Some(v) = args.get(k) {
+                    if !v.is_null() {
+                        payload.insert(k.to_string(), v.clone());
+                    }
+                }
+            }
+            let payload_val = Value::Object(payload);
+            let key =
+                ContentCache::compute_key("render_slides", "playwright-slides", &payload_val);
+            let sup = WorkerSupervisor::new(harness_root);
+            let wreq = WorkerRequest {
+                job_id: uuid::Uuid::new_v4().to_string(),
+                stage: "render_slides".into(),
+                provider: "playwright-slides".into(),
+                project_dir: strip_win_prefix(&abs_dir),
+                cache_key: key,
+                payload: payload_val,
+            };
+            let resp = sup.invoke_ts(&wreq).await?;
+            if !resp.ok {
+                anyhow::bail!(
+                    "{}",
+                    resp.error.unwrap_or_else(|| "Slide deck render failed".into())
+                );
+            }
+            Ok(resp.outputs)
+        }
+        "tts_kokoro" => {
+            let mut py_args: Vec<String> = Vec::new();
+            if let Some(text) = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                py_args.push("--text".into());
+                py_args.push(text.to_string());
+            }
+            if let Some(sf) = args
+                .get("script_file")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let resolved = resolve_project_or_asset_path(&abs_dir, &harness_root, sf, &[], false);
+                py_args.push("--script-file".into());
+                py_args.push(strip_win_prefix(&resolved));
+            }
+            if py_args.is_empty() {
+                anyhow::bail!("Provide 'text' or 'script_file' for tts_kokoro");
+            }
+
+            let out_wav = match args
+                .get("out_wav")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(p) => resolve_output_path(&abs_dir, p),
+                None => abs_dir
+                    .join("raw")
+                    .join(format!("vo_{}.wav", unix_secs_stamp())),
+            };
+            if let Some(parent) = out_wav.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            py_args.push("--out-wav".into());
+            py_args.push(strip_win_prefix(&out_wav));
+
+            let write_words = args
+                .get("write_words")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let out_words_opt = args
+                .get("out_words")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|p| resolve_output_path(&abs_dir, p))
+                .or_else(|| {
+                    if write_words {
+                        Some(abs_dir.join("words.json"))
+                    } else {
+                        None
+                    }
+                });
+            if let Some(ow) = out_words_opt {
+                if let Some(parent) = ow.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                py_args.push("--out-words".into());
+                py_args.push(strip_win_prefix(&ow));
+            }
+
+            if let Some(voice) = args
+                .get("voice")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                py_args.push("--voice".into());
+                py_args.push(voice.to_string());
+            }
+            if let Some(speed) = args.get("speed").and_then(|v| v.as_f64()) {
+                py_args.push("--speed".into());
+                py_args.push(format!("{speed:.3}"));
+            }
+            if args.get("align_asr").and_then(|v| v.as_bool()).unwrap_or(false) {
+                py_args.push("--align-asr".into());
+            }
+
+            let parsed =
+                run_python_json_script(&harness_root, "tts_kokoro.py", &py_args, Some(&abs_dir))
+                    .await?;
+            Ok(parsed)
+        }
+        "beat_detect" => {
+            let raw_input = args
+                .get("input")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Missing 'input' for beat_detect"))?;
+            let resolved_in = resolve_project_or_asset_path(
+                &abs_dir,
+                &harness_root,
+                raw_input,
+                &["raw", "audio"],
+                true,
+            );
+
+            let out_json = match args
+                .get("out_json")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(p) => resolve_output_path(&abs_dir, p),
+                None => abs_dir.join("beats.json"),
+            };
+            if let Some(parent) = out_json.parent() {
+                fs::create_dir_all(parent)?;
+            }
+
+            let mut py_args = vec![
+                "--input".into(),
+                strip_win_prefix(&resolved_in),
+                "--out-json".into(),
+                strip_win_prefix(&out_json),
+            ];
+            if let Some(out_png) = args
+                .get("out_png")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let resolved_png = resolve_output_path(&abs_dir, out_png);
+                if let Some(parent) = resolved_png.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                py_args.push("--out-png".into());
+                py_args.push(strip_win_prefix(&resolved_png));
+            }
+            if let Some(sec) = args.get("section_sec").and_then(|v| v.as_f64()) {
+                py_args.push("--section-sec".into());
+                py_args.push(format!("{sec}"));
+            }
+
+            let parsed =
+                run_python_json_script(&harness_root, "beat_detect.py", &py_args, Some(&abs_dir))
+                    .await?;
+            Ok(parsed)
+        }
+        "shot_sheets" => {
+            // Agents often pass several clips at once; run one sheet per file instead of failing.
+            if let Some(list) = args.get("files").or_else(|| args.get("inputs")).and_then(|v| v.as_array()).cloned() {
+                let mut sheets = Vec::new();
+                for f in list.iter().filter_map(|v| v.as_str()) {
+                    let mut one = args.clone();
+                    if let Some(obj) = one.as_object_mut() {
+                        obj.remove("files");
+                        obj.remove("inputs");
+                        obj.insert("input".into(), json!(f));
+                    }
+                    let res = Box::pin(run_action(dir, "shot_sheets", one)).await?;
+                    sheets.push(json!({ "input": f, "result": res }));
+                }
+                return Ok(json!({ "ok": true, "sheets": sheets }));
+            }
+            let raw_input = args
+                .get("input")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Missing 'input' for shot_sheets"))?;
+            let resolved_in = resolve_project_or_asset_path(
+                &abs_dir,
+                &harness_root,
+                raw_input,
+                &["raw", "renders"],
+                false,
+            );
+
+            let out_dir = match args
+                .get("out_dir")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(p) => resolve_output_path(&abs_dir, p),
+                None => abs_dir.join("qa").join("shots"),
+            };
+            fs::create_dir_all(&out_dir)?;
+
+            let mut py_args = vec![
+                "--input".into(),
+                strip_win_prefix(&resolved_in),
+                "--out-dir".into(),
+                strip_win_prefix(&out_dir),
+            ];
+            if let Some(max_shots) = args.get("max_shots").and_then(|v| v.as_u64()) {
+                py_args.push("--max-shots".into());
+                py_args.push(max_shots.to_string());
+            }
+            if let Some(threshold) = args.get("threshold").and_then(|v| v.as_f64()) {
+                py_args.push("--threshold".into());
+                py_args.push(format!("{threshold}"));
+            }
+
+            let parsed =
+                run_python_json_script(&harness_root, "shot_sheets.py", &py_args, Some(&abs_dir))
+                    .await?;
+            Ok(parsed)
+        }
+        "subject_matte" => {
+            let raw_input = args
+                .get("input")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Missing 'input' for subject_matte"))?;
+            let resolved_in = resolve_project_or_asset_path(
+                &abs_dir,
+                &harness_root,
+                raw_input,
+                &["raw", "renders", "assets"],
+                true,
+            );
+            let mode = args
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            let out_path = match args
+                .get("out")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(p) => resolve_output_path(&abs_dir, p),
+                None => {
+                    let default_name = if mode == Some("video") {
+                        "subject_matte.mov"
+                    } else {
+                        "subject_matte.png"
+                    };
+                    abs_dir.join("scenes").join(default_name)
+                }
+            };
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+
+            let mut py_args = vec![
+                "--input".into(),
+                strip_win_prefix(&resolved_in),
+                "--out".into(),
+                strip_win_prefix(&out_path),
+            ];
+            if let Some(m) = mode {
+                py_args.push("--mode".into());
+                py_args.push(m.to_string());
+            }
+            if let Some(fps) = args
+                .get("fps")
+                .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.round() as u64)))
+            {
+                py_args.push("--fps".into());
+                py_args.push(fps.to_string());
+            }
+            if let Some(max_sec) = args.get("max_sec").and_then(|v| v.as_f64()) {
+                py_args.push("--max-sec".into());
+                py_args.push(format!("{max_sec}"));
+            }
+
+            let parsed =
+                run_python_json_script(&harness_root, "subject_matte.py", &py_args, Some(&abs_dir))
+                    .await?;
+            Ok(parsed)
+        }
+        "fetch_wikimedia" => {
+            let out_dir = match args
+                .get("out_dir")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(p) => resolve_output_path(&abs_dir, p),
+                None => abs_dir.join("assets").join("stock"),
+            };
+            fs::create_dir_all(&out_dir)?;
+
+            let mut queries: Vec<String> = Vec::new();
+            if let Some(arr) = args.get("queries").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        queries.push(s.to_string());
+                    }
+                }
+            } else if let Some(single) = args
+                .get("queries")
+                .or_else(|| args.get("query"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                queries.push(single.to_string());
+            }
+            if queries.is_empty() {
+                anyhow::bail!("Missing 'queries' for fetch_wikimedia");
+            }
+
+            let queries_json = serde_json::to_string(&queries)?;
+            let mut py_args = vec![
+                "--out-dir".into(),
+                strip_win_prefix(&out_dir),
+                "--queries".into(),
+                queries_json,
+            ];
+            if let Some(per_q) = args.get("per_query").and_then(|v| v.as_u64()) {
+                py_args.push("--per-query".into());
+                py_args.push(per_q.to_string());
+            }
+
+            let parsed = run_python_json_script(
+                &harness_root,
+                "fetch_wikimedia.py",
+                &py_args,
+                Some(&abs_dir),
+            )
+            .await?;
+            Ok(parsed)
+        }
+        "qa_guardrails" => {
+            let raw_input = args
+                .get("input")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Missing 'input' for qa_guardrails"))?;
+            let resolved_in = resolve_project_or_asset_path(
+                &abs_dir,
+                &harness_root,
+                raw_input,
+                &["renders", "raw"],
+                false,
+            );
+
+            let out_md = match args
+                .get("out_md")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(p) => resolve_output_path(&abs_dir, p),
+                None => abs_dir.join("qa").join("qa_report.md"),
+            };
+            if let Some(parent) = out_md.parent() {
+                fs::create_dir_all(parent)?;
+            }
+
+            let mut py_args = vec![
+                "--input".into(),
+                strip_win_prefix(&resolved_in),
+                "--out-md".into(),
+                strip_win_prefix(&out_md),
+            ];
+            if let Some(lufs) = args.get("target_lufs").and_then(|v| v.as_f64()) {
+                py_args.push("--target-lufs".into());
+                py_args.push(format!("{lufs}"));
+            }
+
+            let parsed =
+                run_python_json_script(&harness_root, "qa_guardrails.py", &py_args, Some(&abs_dir))
+                    .await?;
+            Ok(parsed)
+        }
+        "capture_url" => {
+            let url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Missing 'url' for capture_url"))?;
+            let preset = args
+                .get("preset")
+                .and_then(|v| v.as_str())
+                .unwrap_or("mobile-9x16");
+            let duration_sec = args
+                .get("duration_sec")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(10);
+
+            let payload = json!({
+                "url": url,
+                "preset": preset,
+                "duration_sec": duration_sec
+            });
+            let key = ContentCache::compute_key("capture", "playwright-capture", &payload);
+            let sup = WorkerSupervisor::new(harness_root);
+            let wreq = WorkerRequest {
+                job_id: uuid::Uuid::new_v4().to_string(),
+                stage: "capture".into(),
+                provider: "playwright-capture".into(),
+                project_dir: abs_dir.to_string_lossy().into_owned(),
+                cache_key: key,
+                payload,
+            };
+            let resp = sup.invoke_ts(&wreq).await?;
+            if !resp.ok {
+                anyhow::bail!(
+                    "{}",
+                    resp.error.unwrap_or_else(|| "Browser capture failed".into())
+                );
+            }
+            Ok(resp.outputs)
+        }
+        "switch_provider" => {
+            let stage = args["stage"].as_str().unwrap_or("");
+            let provider = args["provider"].as_str().unwrap_or("");
+            let cfg_path = dir.join("harness.config.yaml");
+            let mut cfg = HarnessConfig::load(&cfg_path)?;
+            cfg.set_provider(stage, provider)?;
+            cfg.save(&cfg_path)?;
+            Ok(json!({ "stage": stage, "active": provider }))
+        }
+        "cut_fillers" => {
+            let mut snap = load_project(dir)?;
+            let Some(mut t) = snap.transcript.take() else {
+                return Ok(json!({ "cut_count": 0, "note": "No words.json" }));
+            };
+            let mut n = 0usize;
+            for w in &mut t.words {
+                if w.is_filler && !w.cut {
+                    w.cut = true;
+                    n += 1;
+                }
+            }
+            t.save(&dir.join("words.json"))?;
+            let max_w = snap.config.providers.asr.options.max_words_per_caption;
+            fs::write(dir.join("subtitles.srt"), t.to_srt(max_w))?;
+            fs::write(dir.join("subtitles.ass"), t.to_ass(&snap.brand, 1920, 1080, max_w))?;
+            Ok(json!({ "cut_count": n }))
+        }
+        "add_scene" => {
+            let mut snap = load_project(dir)?;
+            let Some(mut sb) = snap.storyboard.take() else {
+                anyhow::bail!("No storyboard.json");
+            };
+            let title = args["title"].as_str().unwrap_or("New Scene").to_string();
+            let prompt = args["prompt"].as_str().unwrap_or(&title).to_string();
+            let kind: SceneKind = serde_json::from_value(
+                args.get("kind").cloned().unwrap_or_else(|| json!("kinetic-typography")),
+            )?;
+            let next_start = sb.scenes.iter().map(|s| s.start_ms + s.duration_ms).max().unwrap_or(0);
+            let id = format!("scene-{:02}", sb.scenes.len() + 1);
+            sb.scenes.push(StoryboardScene {
+                id: id.clone(),
+                title,
+                kind,
+                animator: args.get("animator").and_then(|v| v.as_str()).map(String::from),
+                animator_reason: Some("Added via Code Mode".into()),
+                word_anchor: None,
+                start_ms: next_start,
+                duration_ms: args.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(4000),
+                prompt,
+                visual_assets: vec![],
+                sfx_cue: Some("pop-ui".into()),
+                rendered_clip: None,
+                qa_frames: vec![],
+            });
+            sb.save(&dir.join("storyboard.json"))?;
+            Ok(json!({ "scene_id": id }))
+        }
+        "set_scene_animator" => {
+            let scene_id = args["scene_id"].as_str().unwrap_or("");
+            let animator = args["animator"].as_str().unwrap_or("auto");
+            let mut snap = load_project(dir)?;
+            let Some(mut sb) = snap.storyboard.take() else {
+                anyhow::bail!("No storyboard.json");
+            };
+            let Some(sc) = sb.scenes.iter_mut().find(|s| s.id == scene_id) else {
+                anyhow::bail!("Scene '{scene_id}' not found");
+            };
+            sc.animator = Some(animator.to_string());
+            sc.animator_reason = args.get("reason").and_then(|v| v.as_str()).map(String::from);
+            sb.save(&dir.join("storyboard.json"))?;
+            Ok(json!({ "scene_id": scene_id, "animator": animator }))
+        }
+        "add_zoom" => {
+            let zpath = dir.join("zoom_keyframes.json");
+            let mut plan = ZoomPlan::load(&zpath)?;
+            if let Some(sf) = args.get("source_file").and_then(|v| v.as_str()) {
+                plan.source_file = sf.to_string();
+            }
+            plan.keyframes.push(ZoomKeyframe {
+                start_ms: args["start_ms"].as_u64().unwrap_or(1000),
+                end_ms: args["end_ms"].as_u64().unwrap_or(4000),
+                cx: args["cx"].as_f64().unwrap_or(0.5),
+                cy: args["cy"].as_f64().unwrap_or(0.5),
+                scale: args["scale"].as_f64().unwrap_or(1.65),
+                easing: args["easing"].as_str().unwrap_or("ease-in-out").to_string(),
+                label: args.get("label").and_then(|v| v.as_str()).map(String::from),
+            });
+            plan.save(&zpath)?;
+            Ok(json!({ "keyframes": plan.keyframes.len(), "source_file": plan.source_file }))
+        }
+        "set_zooms" => {
+            let zpath = dir.join("zoom_keyframes.json");
+            let existing = ZoomPlan::load(&zpath).unwrap_or_default();
+            let source_file = args
+                .get("source_file")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .unwrap_or(existing.source_file);
+            let keyframes: Vec<ZoomKeyframe> = match args.get("keyframes") {
+                Some(kfs) => serde_json::from_value(kfs.clone())?,
+                None => vec![],
+            };
+            let plan = ZoomPlan {
+                source_file,
+                keyframes,
+            };
+            plan.save(&zpath)?;
+            Ok(json!({
+                "saved": "zoom_keyframes.json",
+                "source_file": plan.source_file,
+                "keyframes": plan.keyframes.len()
+            }))
+        }
+        "apply_zooms" => {
+            let zpath = dir.join("zoom_keyframes.json");
+            let mut plan = ZoomPlan::load(&zpath)?;
+            if let Some(sf) = args.get("source_file").and_then(|v| v.as_str()) {
+                plan.source_file = sf.to_string();
+            }
+            let out = render_smooth_zoom_video(dir, &plan).await?;
+            Ok(json!({ "rendered": out.to_string_lossy() }))
+        }
+        "write_overlay_scene" => {
+            let raw_id = args
+                .get("scene_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Missing 'scene_id' for write_overlay_scene"))?;
+            let scene_id: String = raw_id
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let html = args
+                .get("html")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow::anyhow!("Missing 'html' content for write_overlay_scene"))?;
+
+            let scene_dir = abs_dir.join("scenes").join(&scene_id);
+            fs::create_dir_all(&scene_dir)?;
+            let html_abs = scene_dir.join("index.html");
+            fs::write(&html_abs, html)?;
+
+            let width = args["width"].as_u64().unwrap_or(1080);
+            let height = args["height"].as_u64().unwrap_or(1920);
+            let fps = args["fps"].as_u64().unwrap_or(30);
+            let duration_ms = args["duration_ms"].as_u64().unwrap_or(3000);
+            let transparent = args["transparent"].as_bool().unwrap_or(true);
+
+            let payload = json!({
+                "scene_id": scene_id,
+                "html_path": html_abs.to_string_lossy(),
+                "width": width,
+                "height": height,
+                "fps": fps,
+                "duration_ms": duration_ms,
+                "transparent": transparent
+            });
+            let key = ContentCache::compute_key("render_scene_video", "playwright", &payload);
+            let sup = WorkerSupervisor::new(harness_root);
+            let wreq = WorkerRequest {
+                job_id: uuid::Uuid::new_v4().to_string(),
+                stage: "render_scene_video".into(),
+                provider: "playwright-scene-renderer".into(),
+                project_dir: abs_dir.to_string_lossy().into_owned(),
+                cache_key: key,
+                payload,
+            };
+            let resp = sup.invoke_ts(&wreq).await?;
+            if !resp.ok {
+                anyhow::bail!(
+                    "{}",
+                    resp.error.unwrap_or_else(|| "Overlay scene render failed".into())
+                );
+            }
+            Ok(json!({
+                "scene_id": scene_id,
+                "html_path": format!("scenes/{scene_id}/index.html"),
+                "render": resp.outputs
+            }))
+        }
+        "render_scene_video" => {
+            let scene_id = args["scene_id"].as_str().unwrap_or("scene");
+            let rel_html = args["html_path"]
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| format!("scenes/{scene_id}/index.html"));
+            let html_abs = abs_dir.join(&rel_html);
+            let width = args["width"].as_u64().unwrap_or(1080);
+            let height = args["height"].as_u64().unwrap_or(1920);
+            let fps = args["fps"].as_u64().unwrap_or(30);
+            let duration_ms = args["duration_ms"].as_u64().unwrap_or(3000);
+            let transparent = args["transparent"].as_bool().unwrap_or(true);
+
+            let payload = json!({
+                "scene_id": scene_id,
+                "html_path": html_abs.to_string_lossy(),
+                "width": width,
+                "height": height,
+                "fps": fps,
+                "duration_ms": duration_ms,
+                "transparent": transparent
+            });
+            let key = ContentCache::compute_key("render_scene_video", "playwright", &payload);
+            let sup = WorkerSupervisor::new(harness_root);
+            let wreq = WorkerRequest {
+                job_id: uuid::Uuid::new_v4().to_string(),
+                stage: "render_scene_video".into(),
+                provider: "playwright-scene-renderer".into(),
+                project_dir: abs_dir.to_string_lossy().into_owned(),
+                cache_key: key,
+                payload,
+            };
+            let resp = sup.invoke_ts(&wreq).await?;
+            if !resp.ok {
+                anyhow::bail!("{}", resp.error.unwrap_or_else(|| "Scene render failed".into()));
+            }
+            Ok(resp.outputs)
+        }
+        "save_edit_plan" => {
+            let plan_val = args.get("edit_plan").cloned().unwrap_or(args);
+            let plan: MasterRenderRequest = serde_json::from_value(plan_val)?;
+            plan.save_edit_plan(dir)?;
+            Ok(json!({
+                "saved": "edit_plan.json",
+                "source_file": plan.source_file,
+                "aspect_ratio": plan.aspect_ratio,
+                "broll_clips": plan.broll_clips.len(),
+                "motion_overlays": plan.motion_overlays.len(),
+                "sfx_cues": plan.sfx_cues.len(),
+                "effects": plan.effects.len(),
+                "color_grade": plan.color_grade,
+                "music_file": plan.music_file,
+                "frame_scale": plan.frame_scale,
+                "frame_y": plan.frame_y,
+                "frame_fit": plan.frame_fit
+            }))
+        }
+        "render_composite" => {
+            let snap = load_project(dir)?;
+            let plan: MasterRenderRequest = if let Some(existing) = MasterRenderRequest::load_edit_plan(dir) {
+                let mut merged = serde_json::to_value(existing)?;
+                if let (Some(base_obj), Some(override_obj)) = (merged.as_object_mut(), args.as_object()) {
+                    for (k, v) in override_obj {
+                        if !v.is_null() {
+                            base_obj.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+                serde_json::from_value(merged)?
+            } else {
+                serde_json::from_value::<MasterRenderRequest>(args.clone())?
+            };
+            let res = render_master_mp4(dir, &snap.config, &snap.brand, snap.transcript.as_ref(), &plan).await?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "qa" => {
+            let snap = load_project(dir)?;
+            let r = audit_project(dir, &snap.config, snap.transcript.as_ref(), snap.storyboard.as_ref(), Some(&snap.timeline));
+            Ok(json!({ "passed": r.passed, "summary": r.summary, "issue_count": r.issues.len() }))
+        }
+        "export_otio" => {
+            let snap = load_project(dir)?;
+            let out = dir.join("timeline.otio");
+            fs::write(&out, serde_json::to_string_pretty(&snap.timeline.to_otio_json())?)?;
+            Ok(json!({ "otio_path": out.to_string_lossy() }))
+        }
+        other => anyhow::bail!("Unknown Code Mode op: '{other}'"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cutroom_search_lists_all_multimodal_ops() {
+        let res = dispatch_code_mode("cutroom_search", json!({})).await.unwrap();
+        let ops: Vec<&str> = res["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        for required in [
+            "render_slides",
+            "tts_kokoro",
+            "beat_detect",
+            "shot_sheets",
+            "subject_matte",
+            "fetch_wikimedia",
+            "qa_guardrails",
+            "read_brand_memory",
+            "save_brand_memory",
+            "list_skills",
+            "read_skill",
+        ] {
+            assert!(ops.contains(&required), "Missing op in cutroom_search: {required}");
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_skills_and_brand_memory_ops_roundtrip() {
+        let root = std::env::temp_dir().join(format!(
+            "cutroom_mcp_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let proj = root.join("projects").join("demo");
+        fs::create_dir_all(root.join("workers").join("ts")).unwrap();
+        fs::create_dir_all(root.join("skills").join("dropin-pack").join("scripts")).unwrap();
+        fs::create_dir_all(&proj).unwrap();
+
+        fs::write(root.join("skills").join("flat-pack.md"), "# Flat Pack\nDetails\n").unwrap();
+        fs::write(
+            root.join("skills").join("dropin-pack").join("SKILL.md"),
+            "---\nname: dropin-pack\ndescription: Community drop-in pack\n---\n# Drop-In\n",
+        )
+        .unwrap();
+
+        let listed = run_action(&proj, "list_skills", json!({})).await.unwrap();
+        let skills = listed["skills"].as_array().unwrap();
+        assert_eq!(skills.len(), 2);
+        let dropin = skills.iter().find(|s| s["name"] == "dropin-pack").unwrap();
+        assert_eq!(dropin["kind"], "dir");
+        assert_eq!(dropin["has_scripts"], true);
+        assert_eq!(dropin["has_assets"], false);
+
+        let read_dir = run_action(&proj, "read_skill", json!({ "name": "dropin-pack" }))
+            .await
+            .unwrap();
+        assert_eq!(read_dir["kind"], "dir");
+        assert!(read_dir["content"].as_str().unwrap().contains("# Drop-In"));
+
+        let read_flat = run_action(&proj, "read_skill", json!({ "name": "flat-pack" }))
+            .await
+            .unwrap();
+        assert_eq!(read_flat["kind"], "file");
+
+        // Brand kit is opt-in: the AI can neither read nor change it until the user shares it.
+        let hidden = run_action(&proj, "read_brand_memory", json!({})).await.unwrap();
+        assert_eq!(hidden["disabled"], true);
+        assert!(run_action(&proj, "save_brand_memory", json!({ "append_note": "x" })).await.is_err());
+        vh_core::workspace::set_brand_kit_shared(&root, true).unwrap();
+
+        let saved = run_action(
+            &proj,
+            "save_brand_memory",
+            json!({
+                "brand": { "handle": "@cutroom" },
+                "append_note": "Keep hooks under 2 seconds",
+                "blacklist": "- stock handshakes"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["ok"], true);
+        assert_eq!(saved["brand"]["handle"], "@cutroom");
+        assert!(saved["notes"].as_str().unwrap().contains("- Keep hooks under 2 seconds"));
+
+        let loaded = run_action(&proj, "read_brand_memory", json!({})).await.unwrap();
+        assert_eq!(loaded["brand"]["handle"], "@cutroom");
+        assert!(loaded["blacklist"].as_str().unwrap().contains("stock handshakes"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

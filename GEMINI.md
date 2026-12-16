@@ -1,0 +1,45 @@
+# Cutroom — Autonomous AI Director Guide
+
+Cutroom (`VideoHarness`) is a Rust-core multi-track AI video editor with a 2-tool Code Mode MCP server (`cutroom-mcp`), Playwright alpha motion overlay & web-capture workers, local Parakeet ASR, and a real royalty-free SFX/BGM library.
+
+## MCP Code Mode Tools (`cutroom`)
+
+1. **`cutroom_search`** — Discover all ops, caption/FX/color/layout presets, and swappable providers.
+2. **`cutroom_execute`** — Batch multiple editing ops in one call (`{ project_dir, actions: [{ op, args }] }`):
+   - `list_project_state` — Inspect `raw/`, `renders/`, `scenes/`, `qa/`, `assets/sfx/`, `assets/music/`, `edit_plan.json`, `zoom_keyframes.json`, and **post-trim remapped word timings**.
+   - `cut_fillers` — Cut filler words in `words.json` and regenerate `.srt`/`.ass`.
+   - `fetch_sfx` — Fetch any royalty-free SFX or BGM from Mixkit/Freesound on demand (`{ query, name, kind: "sfx"|"music" }`).
+   - `capture_url` — Record any live website into `raw/` (`{ url, preset: "mobile-9x16"|"desktop-16x9", duration_sec }`).
+   - `write_overlay_scene` — Write transparent HTML/CSS/GSAP to `scenes/<scene_id>/index.html` and render it to an alpha `.mov` in ONE step (`background: transparent`, expose `window.__VH_SEEK__(frame)`).
+   - `render_scene_video` — Render an existing `scenes/<scene_id>/index.html` to alpha `.mov`.
+   - `set_zooms` / `add_zoom` — Save `zoom_keyframes.json` for smooth camera zoom and multi-point pan/follow.
+   - `save_edit_plan` — Save the full multi-track recipe to `edit_plan.json`.
+   - `render_composite` — Composite A-roll, B-roll, alpha overlays, captions, SFX, auto-ducked BGM, FX, color grade, and zooms into final MP4 + 6-frame `qa/contact_*.png`.
+   - `qa` / `export_otio` / `switch_provider` / `doctor`
+
+## Creative Palette (`edit_plan.json`)
+
+- **Caption Presets (`caption_style`)**: `hormozi-pop` | `karaoke-read` | `box-pill` | `viral-bounce` | `minimal-clean`
+- **Color Grades (`color_grade`)**: `cinematic` | `moody` | `vibrant` | `warm`
+- **Visual FX (`effects`)**: `flash` | `bw-punch` | `shake` | `whip-zoom` | `vignette` (`{ kind, at_ms, duration_ms }`)
+- **B-Roll Layouts (`broll_clips`)**: `fullscreen` | `split-top` | `pip-corner` | `card-top`, plus `j_cut_ms` & `l_cut_ms`
+- **Camera Framing & Smooth Pan/Follow**:
+  - `focus_x` (`0.0..1.0`, default `0.5`) and `flip_horizontal` (`bool`)
+  - `zoom_keyframes.json`: `{ source_file, keyframes: [{ start_ms, end_ms, cx, cy, scale, easing, label }] }` — adjacent or overlapping keyframes automatically crossfade for smooth cursor/UI/subject pan & follow!
+- **Real SFX (`assets/sfx/`)**: `message_pop`, `imessage_ding_real`, `whoosh_real`, `swoosh_transition`, `camera_shutter_real`, `boom_impact_real`, `pop_real`, `cash_register`, `bell_ding`, `typing_click`, `glitch_cut`, `tension_riser` (or download any new sound via `fetch_sfx`)
+- **Auto-Ducked BGM (`assets/music/`)**: `lofi_founder_beat.mp3`, `tech_minimal_bed.mp3` (auto-sidechain-ducks under speech; control base gain via `music_volume`, default `0.16`)
+
+## Standard Autonomous Workflow + Self-QA Loop
+
+1. Run `list_project_state` to inspect clips, assets, and **remapped** post-trim word timings.
+2. Cut filler words / mistakes in `words.json` if needed.
+3. Capture live web B-roll (`capture_url`), fetch custom SFX/music (`fetch_sfx`), create alpha motion overlays (`write_overlay_scene`), and author smooth camera pan/zoom paths (`set_zooms`).
+4. Save `edit_plan.json` (`save_edit_plan`) and render (`render_composite`).
+5. **Self-QA Loop**: Open and visually inspect `qa/contact_*.png`. Check subject framing, caption safe zones, overlay readability, and B-roll layout. Fix any issue and re-render until clean.
+
+## Key Paths
+
+- Rust workspace: `crates/vh-core`, `crates/vh-cli` (`cutroom`), `crates/vh-mcp` (`cutroom-mcp`)
+- Compact SDK types: `sdk/cutroom.d.ts`
+- Workers: `workers/ts/` (Playwright capture & scene render), `workers/py/` (Parakeet ASR & `sfx_fetcher.py`)
+- Shared audio assets: `assets/sfx/` and `assets/music/`
