@@ -32,6 +32,12 @@ function Winget-Install([string]$id, [string[]]$extra = @()) {
 
 Refresh-Path
 
+# The Rust build creates files about 145 characters below this folder, and the Microsoft linker can't
+# open paths over 260 characters. Stop early with a clear message instead of a linker error later.
+if ($Root.Length -gt 100) {
+  Fail "This folder's path is too long for the Windows build tools ($($Root.Length) characters):`n  $Root`nMove the folder somewhere shorter, such as $env:USERPROFILE\Cutroom-src, then run setup again."
+}
+
 # Rebuilding replaces the app's files, which Windows can't do while Cutroom is open.
 $running = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^cutroom' -and $_.Path -and $_.Path.StartsWith($Root, [StringComparison]::OrdinalIgnoreCase) }
 if ($running) { Fail "Cutroom is open. Close it (and any Cutroom window in the taskbar), then run setup again." }
