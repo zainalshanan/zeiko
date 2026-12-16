@@ -276,6 +276,14 @@ export interface AgentActivityStep {
   elapsed_ms?: number;
 }
 
+export interface AgentUsage {
+  input_tokens?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  output_tokens?: number;
+  total_cost_usd?: number;
+}
+
 export interface AgentStreamEvent {
   kind: "status" | "tool_start" | "tool_done" | "text" | "refresh" | "done" | "error";
   label: string;
@@ -285,6 +293,8 @@ export interface AgentStreamEvent {
   elapsed_ms: number;
   output?: string;
   ok?: boolean;
+  usage?: AgentUsage;
+  resumed?: boolean;
 }
 
 export interface ChatMsg {
@@ -293,6 +303,9 @@ export interface ChatMsg {
   text: string;
   duration_ms?: number;
   steps?: AgentActivityStep[];
+  usage?: AgentUsage;
+  resumed?: boolean;
+  checkpoint_id?: string;
 }
 
 export const DEFAULT_EDIT_PLAN: EditPlan = {

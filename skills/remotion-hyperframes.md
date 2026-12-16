@@ -13,7 +13,10 @@ Cutroom supports **deterministic frame-accurate code-based motion graphics** (th
 - **Two modes via `render_scene_video`:**
   1. **`transparent: true` → Lossless RGBA `.mov`** (for floating badges, iOS notification banners, stat cards, and kinetic typography composited OVER talking-head footage).
   2. **`transparent: false` → Crisp H.264 `.mp4`** (for full-screen Apple Keynote 3D iPhone product demos, animated booking walkthroughs, and motion-design B-roll cutaways dropped into `broll_clips`!).
-- **Why it shines:** Zero React bundler overhead, renders 180–240 frames in ~8–15s via Cutroom's Playwright Chromium renderer, supports CSS 3D perspective, `backdrop-filter`, SVG path animations, real brand fonts & images, and Apache-2.0 freedom.
+- **Why it shines:** Zero React bundler overhead, supports CSS 3D perspective, `backdrop-filter`, SVG path animations, real brand fonts & images, and Apache-2.0 freedom.
+- **Built-In Parallel Rendering, Caching & Resume (No Artificial Splitting Needed):**
+  - Cutroom's `render_scene_video` worker automatically parallelizes `window.__VH_SEEK__(frame)` across multiple concurrent Chromium pages inside one browser, uses fast frame capture for opaque `.mp4` scenes, checkpoints frames atomically (so an interrupted render resumes where it left off), and caches completed scenes by content hash in `.vh-cache/`.
+  - Keep your scene structure clean and token-efficient: use **one cohesive HTML scene** for a unified multi-beat motion storytime, or **separate overlay scenes** when layering independent callouts on talking-head footage (consecutive scene ops in a `cutroom_execute` batch also render up to 3 in parallel).
 
 ## Engine 2: Remotion (`remotion` + `@remotion/renderer` — React Component Videos)
 - **When to reach for Remotion:**

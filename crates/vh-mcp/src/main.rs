@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use vh_core::cache::ContentCache;
+use vh_core::cache::{CacheEntry, ContentCache};
 use vh_core::compositor::{
     compute_keep_segments_and_remap, render_master_mp4, MasterRenderRequest,
 };
@@ -161,7 +161,7 @@ fn code_mode_tools() -> Value {
         },
         {
             "name": "cutroom_execute",
-            "description": "Execute a multi-step batch of Cutroom autonomous editing ops in ONE round-trip (list_project_state, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, shot_sheets, subject_matte, fetch_wikimedia, qa_guardrails, fetch_sfx, capture_url, write_overlay_scene, render_scene_video, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_edit_plan, render_composite, add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
+            "description": "Execute a multi-step batch of Cutroom autonomous editing ops in ONE round-trip (list_project_state, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, shot_sheets, subject_matte, fetch_wikimedia, qa_guardrails, fetch_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_edit_plan, render_composite, add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_dir", "actions"],
@@ -216,6 +216,7 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
                     "fix_subtitles",
                     "add_scene",
                     "set_scene_animator",
+                    "preview_scene",
                     "write_overlay_scene",
                     "render_scene_video",
                     "render_slides",
@@ -257,12 +258,99 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
                 .and_then(|v| v.as_array())
                 .ok_or_else(|| anyhow::anyhow!("Missing actions array"))?;
 
-            let mut summary = Vec::new();
-            for act in actions {
-                let op = act.get("op").and_then(|v| v.as_str()).unwrap_or("");
-                let a = act.get("args").cloned().unwrap_or_else(|| json!({}));
+            let mut summary = Vec::with_capacity(actions.len());
+            let mut idx = 0usize;
+            while idx < actions.len() {
+                let op = actions[idx].get("op").and_then(|v| v.as_str()).unwrap_or("");
+                let is_scene_render = matches!(op, "write_overlay_scene" | "render_scene_video");
+
+                if is_scene_render {
+                    // Collect a contiguous run of scene renders with distinct scene_ids and run up to 3 in parallel.
+                    let mut batch_end = idx + 1;
+                    let mut seen_ids = std::collections::HashSet::new();
+                    let first_id = actions[idx]
+                        .get("args")
+                        .and_then(|a| a.get("scene_id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    seen_ids.insert(first_id);
+
+                    while batch_end < actions.len() {
+                        let next_op = actions[batch_end]
+                            .get("op")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if !matches!(next_op, "write_overlay_scene" | "render_scene_video") {
+                            break;
+                        }
+                        let next_id = actions[batch_end]
+                            .get("args")
+                            .and_then(|a| a.get("scene_id"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if !next_id.is_empty() && !seen_ids.insert(next_id) {
+                            break;
+                        }
+                        batch_end += 1;
+                    }
+
+                    if batch_end - idx > 1 {
+                        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(3));
+                        let mut join_set = tokio::task::JoinSet::new();
+                        for pos in idx..batch_end {
+                            let sem = sem.clone();
+                            let dir_clone = dir.clone();
+                            let op_str = actions[pos]
+                                .get("op")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let a_val = actions[pos]
+                                .get("args")
+                                .cloned()
+                                .unwrap_or_else(|| json!({}));
+                            join_set.spawn(async move {
+                                let _permit = sem.acquire_owned().await;
+                                let res = run_action(&dir_clone, &op_str, a_val).await;
+                                (pos, op_str, res)
+                            });
+                        }
+
+                        let mut ordered: Vec<(usize, Value)> = Vec::with_capacity(batch_end - idx);
+                        let mut first_err: Option<anyhow::Error> = None;
+                        while let Some(joined) = join_set.join_next().await {
+                            match joined {
+                                Ok((pos, op_str, Ok(res))) => {
+                                    ordered.push((pos, json!({ "op": op_str, "result": res })));
+                                }
+                                Ok((_pos, _op_str, Err(e))) => {
+                                    if first_err.is_none() {
+                                        first_err = Some(e);
+                                    }
+                                }
+                                Err(e) => {
+                                    if first_err.is_none() {
+                                        first_err = Some(anyhow::anyhow!("Scene render task failed: {e}"));
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(err) = first_err {
+                            return Err(err);
+                        }
+                        ordered.sort_by_key(|(pos, _)| *pos);
+                        summary.extend(ordered.into_iter().map(|(_, v)| v));
+                        idx = batch_end;
+                        continue;
+                    }
+                }
+
+                let a = actions[idx].get("args").cloned().unwrap_or_else(|| json!({}));
                 let res = run_action(&dir, op, a).await?;
                 summary.push(json!({ "op": op, "result": res }));
+                idx += 1;
             }
             Ok(json!({ "ok": true, "executed": summary.len(), "results": summary }))
         }
@@ -529,46 +617,131 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             Ok(json!({ "ok": true, "words_total": t.words.len(), "updated": updated, "cut_count": cut_count }))
         }
         "list_project_state" => {
+            let include_set: Option<std::collections::HashSet<String>> = args
+                .get("include")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()))
+                        .collect()
+                });
+            let want = |k: &str| -> bool {
+                match &include_set {
+                    Some(s) => s.contains(k),
+                    None => true,
+                }
+            };
+            let words_mode = args
+                .get("words_mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("auto")
+                .to_ascii_lowercase();
+
             let edit_plan = MasterRenderRequest::load_edit_plan(dir);
-            let zoom_plan = ZoomPlan::load(&dir.join("zoom_keyframes.json")).unwrap_or_default();
+            let zoom_plan = if want("zooms") || want("zoom_keyframes") {
+                Some(ZoomPlan::load(&dir.join("zoom_keyframes.json")).unwrap_or_default())
+            } else {
+                None
+            };
             let trim_silences_ms = edit_plan
                 .as_ref()
                 .map(|p| p.trim_silences_ms)
                 .unwrap_or(550);
 
-            let transcript_summary = if let Ok(snap) = load_project(dir) {
-                if let Some(t) = snap.transcript {
-                    let gap = if trim_silences_ms > 0 {
-                        trim_silences_ms
-                    } else {
-                        10_000
-                    };
-                    let (segs, remapped) = compute_keep_segments_and_remap(&t, gap, 65);
-                    let cut_words = t.words.iter().filter(|w| w.cut).count();
-                    let keep_segments: Vec<Value> = segs
-                        .iter()
-                        .map(|s| json!({ "start_ms": s.start_ms, "end_ms": s.end_ms }))
-                        .collect();
-                    let remapped_words: Vec<Value> = remapped
-                        .words
-                        .iter()
-                        .map(|w| {
+            let transcript_summary = if want("transcript") || want("words") {
+                if let Ok(snap) = load_project(dir) {
+                    if let Some(t) = snap.transcript {
+                        let gap = if trim_silences_ms > 0 {
+                            trim_silences_ms
+                        } else {
+                            10_000
+                        };
+                        let (segs, remapped) = compute_keep_segments_and_remap(&t, gap, 65);
+                        let cut_words = t.words.iter().filter(|w| w.cut).count();
+                        let keep_segments: Vec<Value> = segs
+                            .iter()
+                            .map(|s| json!({ "start_ms": s.start_ms, "end_ms": s.end_ms }))
+                            .collect();
+
+                        let use_phrases = words_mode == "phrases"
+                            || (words_mode == "auto" && remapped.words.len() > 100);
+                        let use_summary_only = words_mode == "summary";
+
+                        if use_summary_only {
                             json!({
-                                "id": w.id,
-                                "text": w.text,
-                                "start_ms": w.start_ms,
-                                "end_ms": w.end_ms
+                                "raw_duration_ms": t.duration_ms,
+                                "remapped_duration_ms": remapped.duration_ms,
+                                "total_words": t.words.len(),
+                                "cut_words": cut_words,
+                                "keep_segments_count": keep_segments.len(),
+                                "words_path": "words.json"
                             })
-                        })
-                        .collect();
-                    json!({
-                        "raw_duration_ms": t.duration_ms,
-                        "remapped_duration_ms": remapped.duration_ms,
-                        "total_words": t.words.len(),
-                        "cut_words": cut_words,
-                        "keep_segments": keep_segments,
-                        "remapped_words": remapped_words
-                    })
+                        } else if use_phrases {
+                            // Group words into concise ~8-word timed phrases (saves ~80% tokens on long videos!).
+                            let mut phrases: Vec<String> = Vec::new();
+                            let mut cur_text = Vec::new();
+                            let mut cur_start = 0u64;
+                            let mut cur_end = 0u64;
+                            for w in &remapped.words {
+                                let gap_break = !cur_text.is_empty() && w.start_ms > cur_end + 350;
+                                if gap_break || cur_text.len() >= 8 {
+                                    phrases.push(format!(
+                                        "[{:.2}-{:.2}s] {}",
+                                        cur_start as f64 / 1000.0,
+                                        cur_end as f64 / 1000.0,
+                                        cur_text.join(" ")
+                                    ));
+                                    cur_text.clear();
+                                }
+                                if cur_text.is_empty() {
+                                    cur_start = w.start_ms;
+                                }
+                                cur_end = w.end_ms;
+                                cur_text.push(w.text.as_str());
+                            }
+                            if !cur_text.is_empty() {
+                                phrases.push(format!(
+                                    "[{:.2}-{:.2}s] {}",
+                                    cur_start as f64 / 1000.0,
+                                    cur_end as f64 / 1000.0,
+                                    cur_text.join(" ")
+                                ));
+                            }
+                            json!({
+                                "raw_duration_ms": t.duration_ms,
+                                "remapped_duration_ms": remapped.duration_ms,
+                                "total_words": t.words.len(),
+                                "cut_words": cut_words,
+                                "keep_segments_count": keep_segments.len(),
+                                "remapped_phrases": phrases,
+                                "words_path": "words.json",
+                                "note": "Compact phrase mode active to save tokens; pass words_mode:'words' or read words.json for per-word IDs."
+                            })
+                        } else {
+                            let remapped_words: Vec<Value> = remapped
+                                .words
+                                .iter()
+                                .map(|w| {
+                                    json!({
+                                        "id": w.id,
+                                        "text": w.text,
+                                        "start_ms": w.start_ms,
+                                        "end_ms": w.end_ms
+                                    })
+                                })
+                                .collect();
+                            json!({
+                                "raw_duration_ms": t.duration_ms,
+                                "remapped_duration_ms": remapped.duration_ms,
+                                "total_words": t.words.len(),
+                                "cut_words": cut_words,
+                                "keep_segments": keep_segments,
+                                "remapped_words": remapped_words
+                            })
+                        }
+                    } else {
+                        Value::Null
+                    }
                 } else {
                     Value::Null
                 }
@@ -576,21 +749,41 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                 Value::Null
             };
 
-            Ok(json!({
-                "project_dir": strip_win_prefix(&abs_dir),
-                "harness_root": strip_win_prefix(&harness_root),
-                "raw": list_dir_files(&dir.join("raw")),
-                "renders": list_dir_files(&dir.join("renders")),
-                "scenes": list_dir_files(&dir.join("scenes")),
-                "slides": list_dir_files(&dir.join("slides")),
-                "covers": list_dir_files(&dir.join("covers")),
-                "qa": list_dir_files(&dir.join("qa")),
-                "assets_sfx": list_audio_stems(&harness_root.join("assets").join("sfx")),
-                "assets_music": list_audio_stems(&harness_root.join("assets").join("music")),
-                "edit_plan": edit_plan,
-                "zoom_keyframes": zoom_plan,
-                "transcript_remapped": transcript_summary
-            }))
+            let mut out = serde_json::Map::new();
+            out.insert("project_dir".into(), json!(strip_win_prefix(&abs_dir)));
+            out.insert("harness_root".into(), json!(strip_win_prefix(&harness_root)));
+            if want("raw") || want("files") {
+                out.insert("raw".into(), json!(list_dir_files(&dir.join("raw"))));
+            }
+            if want("renders") || want("files") {
+                out.insert("renders".into(), json!(list_dir_files(&dir.join("renders"))));
+            }
+            if want("scenes") || want("files") {
+                out.insert("scenes".into(), json!(list_dir_files(&dir.join("scenes"))));
+            }
+            if want("slides") || want("files") {
+                out.insert("slides".into(), json!(list_dir_files(&dir.join("slides"))));
+            }
+            if want("covers") || want("files") {
+                out.insert("covers".into(), json!(list_dir_files(&dir.join("covers"))));
+            }
+            if want("qa") || want("files") {
+                out.insert("qa".into(), json!(list_dir_files(&dir.join("qa"))));
+            }
+            if want("audio") || want("sfx") {
+                out.insert("assets_sfx".into(), json!(list_audio_stems(&harness_root.join("assets").join("sfx"))));
+                out.insert("assets_music".into(), json!(list_audio_stems(&harness_root.join("assets").join("music"))));
+            }
+            if want("plan") || want("edit_plan") {
+                out.insert("edit_plan".into(), json!(edit_plan));
+            }
+            if let Some(zp) = zoom_plan {
+                out.insert("zoom_keyframes".into(), json!(zp));
+            }
+            if want("transcript") || want("words") {
+                out.insert("transcript_remapped".into(), transcript_summary);
+            }
+            Ok(Value::Object(out))
         }
         "fetch_sfx" => {
             let query = args
@@ -1209,6 +1402,73 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             let out = render_smooth_zoom_video(dir, &plan).await?;
             Ok(json!({ "rendered": out.to_string_lossy() }))
         }
+        "preview_scene" => {
+            let raw_id = args
+                .get("scene_id")
+                .or_else(|| args.get("id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("scene");
+            let scene_id: String = raw_id
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+
+            let html_abs = if let Some(html) = args.get("html").and_then(|v| v.as_str()) {
+                let scene_dir = abs_dir.join("scenes").join(&scene_id);
+                fs::create_dir_all(&scene_dir)?;
+                let p = scene_dir.join("index.html");
+                fs::write(&p, html)?;
+                p
+            } else {
+                let rel_html = args["html_path"]
+                    .as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("scenes/{scene_id}/index.html"));
+                abs_dir.join(&rel_html)
+            };
+
+            let width = args["width"].as_u64().unwrap_or(1080);
+            let height = args["height"].as_u64().unwrap_or(1920);
+            let fps = args["fps"].as_u64().unwrap_or(30);
+            let duration_ms = args["duration_ms"].as_u64().unwrap_or(5000);
+            let transparent = args["transparent"].as_bool().unwrap_or(false);
+
+            let worker_payload = json!({
+                "scene_id": scene_id,
+                "html_path": strip_win_prefix(&html_abs),
+                "width": width,
+                "height": height,
+                "fps": fps,
+                "duration_ms": duration_ms,
+                "transparent": transparent,
+                "preview_only": true
+            });
+            let sup = WorkerSupervisor::new(harness_root);
+            let wreq = WorkerRequest {
+                job_id: uuid::Uuid::new_v4().to_string(),
+                stage: "render_scene_video".into(),
+                provider: "playwright-scene-renderer".into(),
+                project_dir: strip_win_prefix(&abs_dir),
+                cache_key: format!("preview_{scene_id}"),
+                payload: worker_payload,
+            };
+            let resp = sup.invoke_ts(&wreq).await?;
+            if !resp.ok {
+                anyhow::bail!(
+                    "{}",
+                    resp.error.unwrap_or_else(|| "Scene preview failed".into())
+                );
+            }
+            Ok(resp.outputs)
+        }
         "write_overlay_scene" => {
             let raw_id = args
                 .get("scene_id")
@@ -1241,37 +1501,26 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             let fps = args["fps"].as_u64().unwrap_or(30);
             let duration_ms = args["duration_ms"].as_u64().unwrap_or(3000);
             let transparent = args["transparent"].as_bool().unwrap_or(true);
+            let force = args["force"].as_bool().unwrap_or(false);
 
-            let payload = json!({
-                "scene_id": scene_id,
-                "html_path": html_abs.to_string_lossy(),
-                "width": width,
-                "height": height,
-                "fps": fps,
-                "duration_ms": duration_ms,
-                "transparent": transparent
-            });
-            let key = ContentCache::compute_key("render_scene_video", "playwright", &payload);
-            let sup = WorkerSupervisor::new(harness_root);
-            let wreq = WorkerRequest {
-                job_id: uuid::Uuid::new_v4().to_string(),
-                stage: "render_scene_video".into(),
-                provider: "playwright-scene-renderer".into(),
-                project_dir: abs_dir.to_string_lossy().into_owned(),
-                cache_key: key,
-                payload,
-            };
-            let resp = sup.invoke_ts(&wreq).await?;
-            if !resp.ok {
-                anyhow::bail!(
-                    "{}",
-                    resp.error.unwrap_or_else(|| "Overlay scene render failed".into())
-                );
-            }
+            let render_out = render_scene_video_cached(
+                &abs_dir,
+                &harness_root,
+                &scene_id,
+                &html_abs,
+                html,
+                width,
+                height,
+                fps,
+                duration_ms,
+                transparent,
+                force,
+            )
+            .await?;
             Ok(json!({
                 "scene_id": scene_id,
                 "html_path": format!("scenes/{scene_id}/index.html"),
-                "render": resp.outputs
+                "render": render_out
             }))
         }
         "render_scene_video" => {
@@ -1281,36 +1530,29 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                 .map(String::from)
                 .unwrap_or_else(|| format!("scenes/{scene_id}/index.html"));
             let html_abs = abs_dir.join(&rel_html);
+            let html_content = fs::read_to_string(&html_abs)
+                .map_err(|e| anyhow::anyhow!("Failed to read scene HTML '{}': {e}", html_abs.display()))?;
             let width = args["width"].as_u64().unwrap_or(1080);
             let height = args["height"].as_u64().unwrap_or(1920);
             let fps = args["fps"].as_u64().unwrap_or(30);
             let duration_ms = args["duration_ms"].as_u64().unwrap_or(3000);
             let transparent = args["transparent"].as_bool().unwrap_or(true);
+            let force = args["force"].as_bool().unwrap_or(false);
 
-            let payload = json!({
-                "scene_id": scene_id,
-                "html_path": html_abs.to_string_lossy(),
-                "width": width,
-                "height": height,
-                "fps": fps,
-                "duration_ms": duration_ms,
-                "transparent": transparent
-            });
-            let key = ContentCache::compute_key("render_scene_video", "playwright", &payload);
-            let sup = WorkerSupervisor::new(harness_root);
-            let wreq = WorkerRequest {
-                job_id: uuid::Uuid::new_v4().to_string(),
-                stage: "render_scene_video".into(),
-                provider: "playwright-scene-renderer".into(),
-                project_dir: abs_dir.to_string_lossy().into_owned(),
-                cache_key: key,
-                payload,
-            };
-            let resp = sup.invoke_ts(&wreq).await?;
-            if !resp.ok {
-                anyhow::bail!("{}", resp.error.unwrap_or_else(|| "Scene render failed".into()));
-            }
-            Ok(resp.outputs)
+            render_scene_video_cached(
+                &abs_dir,
+                &harness_root,
+                scene_id,
+                &html_abs,
+                &html_content,
+                width,
+                height,
+                fps,
+                duration_ms,
+                transparent,
+                force,
+            )
+            .await
         }
         "save_edit_plan" => {
             let plan_val = args.get("edit_plan").cloned().unwrap_or(args);
@@ -1362,6 +1604,121 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
         }
         other => anyhow::bail!("Unknown Code Mode op: '{other}'"),
     }
+}
+
+/// Content-addressed Playwright scene render: skips re-rendering unchanged scenes on disk so
+/// multi-scene builds survive interruptions, token limits, and single-beat tweaks.
+#[allow(clippy::too_many_arguments)]
+async fn render_scene_video_cached(
+    abs_dir: &Path,
+    harness_root: &Path,
+    scene_id: &str,
+    html_abs: &Path,
+    html_content: &str,
+    width: u64,
+    height: u64,
+    fps: u64,
+    duration_ms: u64,
+    transparent: bool,
+    force: bool,
+) -> Result<Value> {
+    let out_ext = if transparent { "mov" } else { "mp4" };
+    let expected_rel = format!("scenes/{scene_id}_rendered.{out_ext}");
+    let expected_abs = abs_dir.join(&expected_rel);
+
+    let cache_payload = json!({
+        "scene_id": scene_id,
+        "html_content": html_content,
+        "width": width,
+        "height": height,
+        "fps": fps,
+        "duration_ms": duration_ms,
+        "transparent": transparent
+    });
+    let key = ContentCache::compute_key("render_scene_video", "playwright", &cache_payload);
+
+    if !force {
+        if let Ok(cache) = ContentCache::open(abs_dir) {
+            if let Some(entry) = cache.get(&key) {
+                let cached_path = PathBuf::from(&entry.output_path);
+                if cached_path.exists() && expected_abs.exists() {
+                    let total_frames = (((duration_ms as f64 / 1000.0) * fps as f64).round() as u64).max(1);
+                    return Ok(json!({
+                        "scene_id": scene_id,
+                        "artifact_path": expected_rel,
+                        "absolute_path": strip_win_prefix(&expected_abs),
+                        "transparent": transparent,
+                        "width": width,
+                        "height": height,
+                        "fps": fps,
+                        "total_frames": total_frames,
+                        "cached": true
+                    }));
+                }
+            }
+        }
+    }
+
+    let detected_encoder = if transparent {
+        "png".to_string()
+    } else {
+        tokio::task::spawn_blocking(vh_core::ffmpeg::detect_h264_encoder)
+            .await
+            .map(|e| e.ffmpeg_name().to_string())
+            .unwrap_or_else(|_| "libx264".to_string())
+    };
+    let worker_payload = json!({
+        "scene_id": scene_id,
+        "html_path": strip_win_prefix(html_abs),
+        "width": width,
+        "height": height,
+        "fps": fps,
+        "duration_ms": duration_ms,
+        "transparent": transparent,
+        "video_encoder": detected_encoder
+    });
+    let sup = WorkerSupervisor::new(harness_root.to_path_buf());
+    let wreq = WorkerRequest {
+        job_id: uuid::Uuid::new_v4().to_string(),
+        stage: "render_scene_video".into(),
+        provider: "playwright-scene-renderer".into(),
+        project_dir: strip_win_prefix(abs_dir),
+        cache_key: key.clone(),
+        payload: worker_payload,
+    };
+    let resp = sup.invoke_ts(&wreq).await?;
+    if !resp.ok {
+        anyhow::bail!(
+            "{}",
+            resp.error.unwrap_or_else(|| "Scene render failed".into())
+        );
+    }
+
+    if let Ok(cache) = ContentCache::open(abs_dir) {
+        let out_abs = resp
+            .outputs
+            .get("absolute_path")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .unwrap_or_else(|| strip_win_prefix(&expected_abs));
+        let created_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs().to_string())
+            .unwrap_or_default();
+        let _ = cache.put(&CacheEntry {
+            key,
+            stage: "render_scene_video".into(),
+            provider: "playwright-scene-renderer".into(),
+            output_path: out_abs,
+            created_at,
+        });
+    }
+
+    let mut outputs = resp.outputs;
+    if let Some(obj) = outputs.as_object_mut() {
+        obj.insert("cached".into(), json!(false));
+    }
+    Ok(outputs)
 }
 
 #[cfg(test)]
@@ -1455,6 +1812,52 @@ mod tests {
         let loaded = run_action(&proj, "read_brand_memory", json!({})).await.unwrap();
         assert_eq!(loaded["brand"]["handle"], "@cutroom");
         assert!(loaded["blacklist"].as_str().unwrap().contains("stock handshakes"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn scene_render_hits_content_cache_without_spawning_worker() {
+        let root = std::env::temp_dir().join(format!("cutroom_scene_cache_{}", uuid::Uuid::new_v4()));
+        let proj = root.join("projects").join("demo");
+        let scene_dir = proj.join("scenes").join("beat_01");
+        fs::create_dir_all(&scene_dir).unwrap();
+
+        let html = "<!doctype html><html><body>Beat 1</body></html>";
+        let html_abs = scene_dir.join("index.html");
+        fs::write(&html_abs, html).unwrap();
+
+        let rendered_abs = proj.join("scenes").join("beat_01_rendered.mov");
+        fs::write(&rendered_abs, b"fake-mov-data").unwrap();
+
+        let cache_payload = json!({
+            "scene_id": "beat_01",
+            "html_content": html,
+            "width": 1080u64,
+            "height": 1920u64,
+            "fps": 30u64,
+            "duration_ms": 3000u64,
+            "transparent": true
+        });
+        let key = ContentCache::compute_key("render_scene_video", "playwright", &cache_payload);
+        let cache = ContentCache::open(&proj).unwrap();
+        cache
+            .put(&CacheEntry {
+                key,
+                stage: "render_scene_video".into(),
+                provider: "playwright-scene-renderer".into(),
+                output_path: strip_win_prefix(&rendered_abs),
+                created_at: "1".into(),
+            })
+            .unwrap();
+
+        let out = render_scene_video_cached(
+            &proj, &root, "beat_01", &html_abs, html, 1080, 1920, 30, 3000, true, false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out["cached"], true);
+        assert_eq!(out["artifact_path"], "scenes/beat_01_rendered.mov");
 
         let _ = fs::remove_dir_all(&root);
     }

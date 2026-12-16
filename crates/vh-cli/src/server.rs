@@ -23,7 +23,8 @@ use tower_http::services::ServeFile;
 use uuid::Uuid;
 
 use vh_core::agent::{
-    detect_cli_agents, run_cli_agent_turn, stream_cli_agent_turn, AgentStreamEvent,
+    clear_driver_sessions, detect_cli_agents, run_cli_agent_turn, stream_cli_agent_turn_resumable,
+    AgentStreamEvent, AgentUsage,
 };
 use vh_core::cache::ContentCache;
 use vh_core::compositor::{render_master_mp4, MasterRenderRequest};
@@ -210,6 +211,12 @@ struct AgentHistoryItem {
     /// Activity log of an assistant turn (tool calls, results, narration) so it survives reloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     steps: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage: Option<AgentUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resumed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkpoint_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -329,6 +336,7 @@ pub async fn run_server(projects_dir: PathBuf, port: u16) -> Result<()> {
         .route("/api/projects", get(get_projects).post(create_project))
         .route("/api/projects/{name}", get(get_project).delete(delete_project))
         .route("/api/projects/{name}/agent/history", get(get_agent_history).delete(clear_agent_history))
+        .route("/api/projects/{name}/checkpoints/{id}/restore", post(restore_checkpoint_api))
         .route("/api/projects/{name}/agent/prompt", post(agent_prompt))
         .route("/api/projects/{name}/agent/stream", post(agent_prompt_stream))
         .route("/api/projects/{name}/agent/cancel", post(agent_cancel_api))
@@ -342,6 +350,9 @@ pub async fn run_server(projects_dir: PathBuf, port: u16) -> Result<()> {
         .route("/api/projects/{name}/files", get(list_project_files))
         .route("/api/projects/{name}/files/{filename}", delete(delete_project_file))
         .route("/api/projects/{name}/open-folder", post(open_project_folder_api))
+        .route("/api/projects/{name}/open-path", post(open_project_path_api))
+        .route("/api/projects/{name}/file-preview", get(file_preview_api))
+        .route("/api/projects/{name}/file-raw", get(serve_allowed_file_raw))
         .route("/api/projects/{name}/upload", post(upload_media))
         .route("/api/projects/{name}/capture-url", post(capture_url_api))
         .route("/api/projects/{name}/zoom", get(get_zoom_plan).post(add_zoom_api))
@@ -503,7 +514,84 @@ async fn clear_agent_history(
 ) -> Json<serde_json::Value> {
     let dir = state.projects_dir.join(&name);
     let _ = fs::remove_file(dir.join(".vh-cache").join("ai_chat_history.json"));
+    clear_driver_sessions(&dir);
     Json(serde_json::json!({ "ok": true }))
+}
+
+#[derive(Serialize, Deserialize)]
+struct TurnCheckpoint {
+    id: String,
+    created_ms: u64,
+    edit_plan: Option<String>,
+    zoom_keyframes: Option<String>,
+    words: Option<String>,
+}
+
+fn save_turn_checkpoint(dir: &Path) -> Option<String> {
+    let cp_dir = dir.join(".vh-cache").join("checkpoints");
+    fs::create_dir_all(&cp_dir).ok()?;
+    let id = format!("cp_{}_{}", epoch_ms(), &Uuid::new_v4().to_string()[..8]);
+    let cp = TurnCheckpoint {
+        id: id.clone(),
+        created_ms: epoch_ms(),
+        edit_plan: fs::read_to_string(dir.join("edit_plan.json")).ok(),
+        zoom_keyframes: fs::read_to_string(dir.join("zoom_keyframes.json")).ok(),
+        words: fs::read_to_string(dir.join("words.json")).ok(),
+    };
+    let body = serde_json::to_string(&cp).ok()?;
+    fs::write(cp_dir.join(format!("{id}.json")), body).ok()?;
+    Some(id)
+}
+
+async fn restore_checkpoint_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath((name, id)): AxumPath<(String, String)>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if name.contains("..") || name.contains('/') || name.contains('\\') {
+        return Err((StatusCode::BAD_REQUEST, "Invalid project name".into()));
+    }
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err((StatusCode::BAD_REQUEST, "Invalid checkpoint id".into()));
+    }
+    let dir = state.projects_dir.join(&name);
+    let cp_path = dir
+        .join(".vh-cache")
+        .join("checkpoints")
+        .join(format!("{id}.json"));
+    let raw = fs::read_to_string(&cp_path)
+        .map_err(|_| (StatusCode::NOT_FOUND, format!("Checkpoint '{id}' not found")))?;
+    let cp: TurnCheckpoint = serde_json::from_str(&raw)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Corrupt checkpoint: {e}")))?;
+
+    let restore_file = |fname: &str, contents: Option<&str>| -> Result<(), (StatusCode, String)> {
+        let p = dir.join(fname);
+        if let Some(txt) = contents {
+            fs::write(&p, txt).map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed to restore {fname}: {e}"),
+                )
+            })?;
+        } else if p.exists() {
+            let _ = fs::remove_file(&p);
+        }
+        Ok(())
+    };
+
+    restore_file("edit_plan.json", cp.edit_plan.as_deref())?;
+    restore_file("zoom_keyframes.json", cp.zoom_keyframes.as_deref())?;
+    restore_file("words.json", cp.words.as_deref())?;
+    sync_project_subtitles(&dir);
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "checkpoint_id": cp.id,
+        "restored_ms": cp.created_ms,
+    })))
 }
 
 struct NdjsonEventStream(tokio::sync::mpsc::Receiver<AgentStreamEvent>);
@@ -601,6 +689,9 @@ async fn agent_prompt(
         driver: None,
         duration_ms: None,
         steps: None,
+        usage: None,
+        resumed: None,
+        checkpoint_id: None,
     });
     persisted.push(AgentHistoryItem {
         role: "assistant".into(),
@@ -608,6 +699,9 @@ async fn agent_prompt(
         driver: Some(result.driver.clone()),
         duration_ms: Some(result.duration_ms),
         steps: None,
+        usage: result.usage.clone(),
+        resumed: Some(result.resumed),
+        checkpoint_id: None,
     });
     save_chat_history(&dir, &persisted);
 
@@ -669,6 +763,7 @@ async fn agent_prompt_stream(
         }
     }
 
+    let checkpoint_id = save_turn_checkpoint(&dir);
     let state_bg = Arc::clone(&state);
     let project_name = name.clone();
     let dir_bg = dir.clone();
@@ -678,10 +773,11 @@ async fn agent_prompt_stream(
     let perm_mode = req.permission_mode.clone();
 
     tokio::spawn(async move {
-        let res = stream_cli_agent_turn(
+        let res = stream_cli_agent_turn_resumable(
             &driver,
             &abs_dir_bg,
             &state_bg.harness_root,
+            &user_prompt_raw,
             &prompt_with_history,
             &perm_mode,
             agent_tx.clone(),
@@ -706,6 +802,9 @@ async fn agent_prompt_stream(
                         driver: None,
                         duration_ms: None,
                         steps: None,
+                        usage: None,
+                        resumed: None,
+                        checkpoint_id: None,
                     });
                     persisted.push(AgentHistoryItem {
                         role: "assistant".into(),
@@ -713,6 +812,9 @@ async fn agent_prompt_stream(
                         driver: Some(turn.driver),
                         duration_ms: Some(turn.duration_ms),
                         steps: recorded_steps.filter(|s| !s.is_empty()),
+                        usage: turn.usage,
+                        resumed: Some(turn.resumed),
+                        checkpoint_id,
                     });
                     save_chat_history(&dir_bg, &persisted);
                 }
@@ -728,6 +830,8 @@ async fn agent_prompt_stream(
                         elapsed_ms: 0,
                         output: None,
                         ok: Some(false),
+                        usage: None,
+                        resumed: None,
                     })
                     .await;
             }
@@ -1516,6 +1620,415 @@ struct OpenFolderReq {
     subfolder: Option<String>,
     #[serde(default)]
     file: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OpenPathReq {
+    path: String,
+    #[serde(default)]
+    mode: Option<String>, // "reveal" (default) | "open"
+}
+
+#[derive(Deserialize)]
+struct FilePathQuery {
+    path: String,
+}
+
+fn percent_encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn percent_decode_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Normalize a path cited in chat markdown (strips `file://`, quotes, `#L10-L20`, `:12:4`).
+fn clean_chat_path_input(raw: &str) -> String {
+    let mut s = raw
+        .trim()
+        .trim_matches('`')
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim()
+        .to_string();
+
+    if let Some(rest) = s
+        .strip_prefix("file:///")
+        .or_else(|| s.strip_prefix("file://"))
+    {
+        s = percent_decode_path(rest);
+        // On Windows, `file:///C:/foo` -> `C:/foo`; on Unix, preserve leading `/`
+        #[cfg(not(windows))]
+        if !s.starts_with('/') {
+            s.insert(0, '/');
+        }
+        #[cfg(windows)]
+        if s.starts_with('/') && s.as_bytes().get(2) == Some(&b':') {
+            s.remove(0);
+        }
+    } else if s.contains("%20") || s.contains("%2F") || s.contains("%5C") {
+        s = percent_decode_path(&s);
+    }
+
+    if let Some(hash_idx) = s.find('#') {
+        s.truncate(hash_idx);
+    }
+
+    // Strip trailing `:line` or `:line:col` without touching a Windows drive letter (`C:\...`).
+    loop {
+        if let Some(colon_idx) = s.rfind(':') {
+            let after = &s[colon_idx + 1..];
+            if colon_idx > 1 && !after.is_empty() && after.bytes().all(|b| b.is_ascii_digit()) {
+                s.truncate(colon_idx);
+                continue;
+            }
+        }
+        break;
+    }
+
+    s.trim().to_string()
+}
+
+fn path_within_root(candidate: &Path, root: &Path) -> bool {
+    let cand_clean = strip_win_prefix(candidate);
+    let root_clean = strip_win_prefix(root);
+    #[cfg(windows)]
+    {
+        let c = cand_clean.replace('/', "\\").to_lowercase();
+        let r = root_clean.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+        c == r || c.starts_with(&format!("{r}\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        let c = Path::new(&cand_clean);
+        let r = Path::new(&root_clean);
+        c == r || c.starts_with(r)
+    }
+}
+
+/// Resolve a relative or absolute local path inside the active project, Cutroom workspace, or shared folders.
+fn resolve_allowed_local_path(
+    state: &AppState,
+    project_name: &str,
+    raw_path: &str,
+) -> Result<(PathBuf, Option<String>), (StatusCode, String)> {
+    if project_name.contains("..") || project_name.contains('/') || project_name.contains('\\') {
+        return Err((StatusCode::BAD_REQUEST, "Invalid project name".into()));
+    }
+    let project_dir = state.projects_dir.join(project_name);
+    if !project_dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{project_name}' not found")));
+    }
+
+    let cleaned = clean_chat_path_input(raw_path);
+    if cleaned.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "Empty path".into()));
+    }
+
+    let proj_canon = fs::canonicalize(&project_dir).unwrap_or(project_dir.clone());
+    let root_canon = fs::canonicalize(&state.harness_root).unwrap_or(state.harness_root.clone());
+    let mut allowed_roots: Vec<PathBuf> = vec![proj_canon.clone(), root_canon.clone()];
+    for extra in vh_core::workspace::read_workspace_folders(&state.harness_root) {
+        let ep = PathBuf::from(&extra);
+        if ep.exists() {
+            allowed_roots.push(fs::canonicalize(&ep).unwrap_or(ep));
+        }
+    }
+
+    let cand_path = PathBuf::from(&cleaned);
+    let resolved = if cand_path.is_absolute() {
+        cand_path
+    } else {
+        let rel = cleaned.trim_start_matches("./").trim_start_matches(".\\");
+        let in_proj = proj_canon.join(rel);
+        if in_proj.exists() {
+            in_proj
+        } else {
+            let in_root = root_canon.join(rel);
+            if in_root.exists() {
+                in_root
+            } else {
+                let mut found = None;
+                for extra_root in allowed_roots.iter().skip(2) {
+                    let try_p = extra_root.join(rel);
+                    if try_p.exists() {
+                        found = Some(try_p);
+                        break;
+                    }
+                }
+                found.unwrap_or(in_proj)
+            }
+        }
+    };
+
+    if !resolved.exists() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("Path not found: {cleaned}"),
+        ));
+    }
+
+    let canonical = fs::canonicalize(&resolved).unwrap_or(resolved);
+    if !allowed_roots.iter().any(|r| path_within_root(&canonical, r)) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Path is outside the project and shared workspace folders".into(),
+        ));
+    }
+
+    let project_rel = if path_within_root(&canonical, &proj_canon) {
+        let full = strip_win_prefix(&canonical).replace('\\', "/");
+        let base = strip_win_prefix(&proj_canon).replace('\\', "/");
+        let base_trimmed = base.trim_end_matches('/');
+        if full.len() > base_trimmed.len() {
+            Some(full[base_trimmed.len()..].trim_start_matches('/').to_string())
+        } else {
+            Some(String::new())
+        }
+    } else {
+        None
+    };
+
+    Ok((canonical, project_rel))
+}
+
+fn spawn_reveal_or_open(target: &Path, open_externally: bool) -> Result<String, (StatusCode, String)> {
+    let clean = strip_win_prefix(target);
+    let is_file = target.is_file();
+
+    #[cfg(windows)]
+    {
+        if open_externally {
+            std::process::Command::new("cmd")
+                .args(["/C", "start", "", &clean])
+                .spawn()
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to open path: {e}")))?;
+        } else {
+            let mut cmd = std::process::Command::new("explorer.exe");
+            if is_file {
+                cmd.arg(format!("/select,{clean}"));
+            } else {
+                cmd.arg(&clean);
+            }
+            cmd.spawn()
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to open Explorer: {e}")))?;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        if !open_externally && is_file {
+            cmd.args(["-R", &clean]);
+        } else {
+            cmd.arg(&clean);
+        }
+        cmd.spawn()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to open Finder: {e}")))?;
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let target_arg = if !open_externally && is_file {
+            target
+                .parent()
+                .map(strip_win_prefix)
+                .unwrap_or_else(|| clean.clone())
+        } else {
+            clean.clone()
+        };
+        std::process::Command::new("xdg-open")
+            .arg(&target_arg)
+            .spawn()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to open path: {e}")))?;
+    }
+
+    Ok(clean)
+}
+
+fn classify_preview_kind(path: &Path) -> &'static str {
+    if path.is_dir() {
+        return "dir";
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "mp4" | "mov" | "webm" | "mkv" | "m4v" => "video",
+        "mp3" | "wav" | "m4a" | "ogg" | "flac" | "aac" => "audio",
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" => "image",
+        "pdf" => "pdf",
+        "json" | "md" | "markdown" | "txt" | "html" | "htm" | "css" | "js" | "mjs" | "cjs"
+        | "ts" | "tsx" | "jsx" | "py" | "rs" | "toml" | "yaml" | "yml" | "srt" | "ass"
+        | "vtt" | "csv" | "xml" | "sh" | "ps1" | "cmd" | "bat" | "log" | "otio" | "env" => "text",
+        _ => "other",
+    }
+}
+
+async fn open_project_path_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<OpenPathReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let (canonical, project_rel) = resolve_allowed_local_path(&state, &name, &req.path)?;
+    let open_externally = req.mode.as_deref() == Some("open");
+    let opened = spawn_reveal_or_open(&canonical, open_externally)?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "path": opened,
+        "project_rel": project_rel,
+        "is_dir": canonical.is_dir(),
+        "mode": if open_externally { "open" } else { "reveal" },
+    })))
+}
+
+async fn file_preview_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Query(query): Query<FilePathQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let (canonical, project_rel) = resolve_allowed_local_path(&state, &name, &query.path)?;
+    let clean_abs = strip_win_prefix(&canonical);
+    let kind = classify_preview_kind(&canonical);
+    let file_name = canonical
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| clean_abs.clone());
+    let display_path = project_rel
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| clean_abs.clone());
+
+    if canonical.is_dir() {
+        let mut entries: Vec<serde_json::Value> = Vec::new();
+        if let Ok(rd) = fs::read_dir(&canonical) {
+            let mut items: Vec<(bool, String, PathBuf, u64)> = Vec::new();
+            for entry in rd.flatten() {
+                let p = entry.path();
+                let is_dir = p.is_dir();
+                let ename = entry.file_name().to_string_lossy().into_owned();
+                if ename.starts_with('.') {
+                    continue;
+                }
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                items.push((!is_dir, ename, p, size));
+            }
+            items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+            for (not_dir, ename, p, size) in items.into_iter().take(200) {
+                let entry_path = if let Some(ref rel) = project_rel {
+                    if rel.is_empty() {
+                        ename.clone()
+                    } else {
+                        format!("{rel}/{ename}")
+                    }
+                } else {
+                    strip_win_prefix(&p)
+                };
+                entries.push(serde_json::json!({
+                    "name": ename,
+                    "path": entry_path,
+                    "is_dir": !not_dir,
+                    "kind": classify_preview_kind(&p),
+                    "size_bytes": size,
+                }));
+            }
+        }
+        return Ok(Json(serde_json::json!({
+            "exists": true,
+            "is_dir": true,
+            "kind": "dir",
+            "name": file_name,
+            "display_path": display_path,
+            "abs_path": clean_abs,
+            "project_rel": project_rel,
+            "entries": entries,
+        })));
+    }
+
+    let size_bytes = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
+    let media_url = if matches!(kind, "video" | "audio" | "image" | "pdf") {
+        let encoded_name = percent_encode_query_component(&name);
+        let encoded_path = percent_encode_query_component(&display_path);
+        Some(format!("/api/projects/{encoded_name}/file-raw?path={encoded_path}"))
+    } else {
+        None
+    };
+
+    let (text_content, truncated, line_count) = if kind == "text" {
+        const MAX_PREVIEW_BYTES: usize = 256 * 1024;
+        match fs::read(&canonical) {
+            Ok(bytes) => {
+                let is_trunc = bytes.len() > MAX_PREVIEW_BYTES;
+                let slice = if is_trunc { &bytes[..MAX_PREVIEW_BYTES] } else { &bytes[..] };
+                let text = String::from_utf8_lossy(slice).into_owned();
+                let lines = text.lines().count();
+                (Some(text), is_trunc, Some(lines))
+            }
+            Err(_) => (None, false, None),
+        }
+    } else {
+        (None, false, None)
+    };
+
+    Ok(Json(serde_json::json!({
+        "exists": true,
+        "is_dir": false,
+        "kind": kind,
+        "name": file_name,
+        "display_path": display_path,
+        "abs_path": clean_abs,
+        "project_rel": project_rel,
+        "size_bytes": size_bytes,
+        "media_url": media_url,
+        "text_content": text_content,
+        "truncated": truncated,
+        "line_count": line_count,
+    })))
+}
+
+async fn serve_allowed_file_raw(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Query(query): Query<FilePathQuery>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    match resolve_allowed_local_path(&state, &name, &query.path) {
+        Ok((canonical, _)) if canonical.is_file() => {
+            serve_file_with_range(&canonical, &headers, &method).await
+        }
+        Ok(_) => (StatusCode::BAD_REQUEST, "Path is a directory").into_response(),
+        Err((status, msg)) => (status, msg).into_response(),
+    }
 }
 
 async fn open_project_folder_api(
@@ -1536,8 +2049,14 @@ async fn open_project_folder_api(
         serde_json::from_slice(&body).unwrap_or_default()
     };
 
+    if let Some(ref raw_path) = req.path {
+        let (canonical, _) = resolve_allowed_local_path(&state, &name, raw_path)?;
+        let opened = spawn_reveal_or_open(&canonical, false)?;
+        return Ok(Json(serde_json::json!({ "ok": true, "path": opened })));
+    }
+
     let target_dir = if let Some(sub) = req.subfolder.as_deref() {
-        if sub.contains("..") || sub.contains('/') || sub.contains('\\') {
+        if sub.contains("..") {
             return Err((StatusCode::BAD_REQUEST, "Invalid subfolder".into()));
         }
         if sub.is_empty() || sub == "root" {
@@ -1552,60 +2071,21 @@ async fn open_project_folder_api(
     };
 
     let abs_dir = fs::canonicalize(&target_dir).unwrap_or(target_dir);
-    let abs_dir_str = abs_dir.to_string_lossy().into_owned();
-    let clean_dir = abs_dir_str
-        .strip_prefix(r"\\?\")
-        .unwrap_or(&abs_dir_str)
-        .to_string();
-
-    let select_file = req.file.as_deref().and_then(|f| {
-        if f.is_empty() || f.contains("..") || f.contains('/') || f.contains('\\') {
-            return None;
-        }
-        let candidate = abs_dir.join(f);
-        if candidate.is_file() {
-            let s = candidate.to_string_lossy().into_owned();
-            Some(s.strip_prefix(r"\\?\").unwrap_or(&s).to_string())
+    let target = if let Some(f) = req.file.as_deref() {
+        if !f.is_empty() && !f.contains("..") && !f.contains('/') && !f.contains('\\') {
+            let candidate = abs_dir.join(f);
+            if candidate.is_file() { candidate } else { abs_dir }
         } else {
-            None
+            abs_dir
         }
-    });
+    } else {
+        abs_dir
+    };
 
-    #[cfg(windows)]
-    {
-        let mut cmd = std::process::Command::new("explorer.exe");
-        if let Some(ref fpath) = select_file {
-            cmd.arg(format!("/select,{fpath}"));
-        } else {
-            cmd.arg(&clean_dir);
-        }
-        cmd.spawn()
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to open Explorer: {e}")))?;
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let mut cmd = std::process::Command::new("open");
-        if let Some(ref fpath) = select_file {
-            cmd.args(["-R", fpath]);
-        } else {
-            cmd.arg(&clean_dir);
-        }
-        cmd.spawn()
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to open Finder: {e}")))?;
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(&clean_dir)
-            .spawn()
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to open folder: {e}")))?;
-    }
-
+    let opened = spawn_reveal_or_open(&target, false)?;
     Ok(Json(serde_json::json!({
         "ok": true,
-        "path": select_file.unwrap_or(clean_dir)
+        "path": opened
     })))
 }
 
@@ -2395,6 +2875,7 @@ async fn auto_produce_api(
             .map(|p| p.frame_fit.clone())
             .unwrap_or_else(|| "fill".into()),
         output_name: None,
+        draft: false,
     };
     let res = render_master_mp4(&dir, &snap.config, &snap.brand, Some(&transcript), &mreq)
         .await
@@ -2690,6 +3171,7 @@ async fn get_edit_plan_api(
         frame_y: 0.5,
         frame_fit: "fill".into(),
         output_name: None,
+        draft: false,
     };
     Ok(Json(serde_json::to_value(default_plan).unwrap_or_default()))
 }
@@ -3408,6 +3890,8 @@ mod tests {
             elapsed_ms: 1,
             output: None,
             ok,
+            usage: None,
+            resumed: None,
         };
         let steps = steps_from_events(&[
             ev("status", "Starting", None, None, None),
@@ -3424,5 +3908,59 @@ mod tests {
         assert_eq!(steps[1]["output"], "boom");
         assert_eq!(steps[2]["output"], "b.mp4");
         assert_eq!(steps[3]["status"], "done");
+    }
+
+    #[test]
+    fn resolves_allowed_chat_file_and_folder_paths() {
+        assert_eq!(
+            clean_chat_path_input("`renders/forza_9x16.mp4`"),
+            "renders/forza_9x16.mp4"
+        );
+        assert_eq!(
+            clean_chat_path_input("scenes/beat_01/index.html:42:8"),
+            "scenes/beat_01/index.html"
+        );
+        assert_eq!(
+            clean_chat_path_input("script.md#L10-L20"),
+            "script.md"
+        );
+
+        let tmp = std::env::temp_dir().join(format!("cutroom_path_test_{}", Uuid::new_v4()));
+        let projects_dir = tmp.join("projects");
+        let proj_dir = projects_dir.join("forza");
+        fs::create_dir_all(proj_dir.join("renders")).unwrap();
+        fs::create_dir_all(proj_dir.join("assets").join("brand")).unwrap();
+        fs::write(proj_dir.join("renders").join("out.mp4"), b"mp4").unwrap();
+        fs::write(proj_dir.join("assets").join("brand").join("logo.png"), b"png").unwrap();
+
+        let outside = std::env::temp_dir().join(format!("cutroom_outside_{}.txt", Uuid::new_v4()));
+        fs::write(&outside, b"secret").unwrap();
+
+        let state = AppState {
+            projects_dir,
+            harness_root: tmp.clone(),
+            active_recording: Mutex::new(None),
+            prompter_asr: Mutex::new(None),
+            active_agent_cancel: Mutex::new(HashMap::new()),
+            agent_runs: Mutex::new(HashMap::new()),
+            setup_job: Arc::new(std::sync::Mutex::new(SetupJob::default())),
+        };
+
+        let (resolved_file, rel_file) =
+            resolve_allowed_local_path(&state, "forza", "renders/out.mp4").unwrap();
+        assert!(resolved_file.is_file());
+        assert_eq!(rel_file.as_deref(), Some("renders/out.mp4"));
+
+        let (resolved_dir, rel_dir) =
+            resolve_allowed_local_path(&state, "forza", "assets/brand/").unwrap();
+        assert!(resolved_dir.is_dir());
+        assert_eq!(rel_dir.as_deref(), Some("assets/brand"));
+
+        // Must reject absolute paths outside allowed project/workspace roots
+        let err = resolve_allowed_local_path(&state, "forza", &outside.to_string_lossy());
+        assert!(err.is_err());
+
+        let _ = fs::remove_file(&outside);
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

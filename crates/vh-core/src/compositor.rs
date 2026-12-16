@@ -112,6 +112,13 @@ pub struct MasterRenderRequest {
     /// as `final_<clip>_<aspect>_<label>.mp4` instead of overwriting each other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_name: Option<String>,
+    /// Fast 720p draft preview render for rapid AI iteration before final 1080p master export.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub draft: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Lowercase file-safe slug for variant labels ("Apple Keynote" -> "apple-keynote").
@@ -480,11 +487,15 @@ pub async fn render_master_mp4(
         )));
     }
 
-    let (out_w, out_h) = match req.aspect_ratio.as_str() {
-        "16:9" => (1920u32, 1080u32),
-        "1:1" => (1080u32, 1080u32),
-        "4:5" => (1080u32, 1350u32),
-        _ => (1080u32, 1920u32),
+    let (out_w, out_h) = match (req.aspect_ratio.as_str(), req.draft) {
+        ("16:9", true) => (1280u32, 720u32),
+        ("16:9", false) => (1920u32, 1080u32),
+        ("1:1", true) => (720u32, 720u32),
+        ("1:1", false) => (1080u32, 1080u32),
+        ("4:5", true) => (720u32, 900u32),
+        ("4:5", false) => (1080u32, 1350u32),
+        (_, true) => (720u32, 1280u32),
+        (_, false) => (1080u32, 1920u32),
     };
 
     let renders_dir = project_dir.join("renders");
@@ -590,26 +601,34 @@ pub async fn render_master_mp4(
         .and_then(|m| resolve_music_file(project_dir, m));
 
     // 5. Register all FFmpeg inputs in deterministic order
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-y", "-i", input.to_string_lossy().as_ref()]); // input 0 = A-roll
+    let mut base_args: Vec<String> = vec![
+        "-y".into(),
+        "-i".into(),
+        input.to_string_lossy().into_owned(), // input 0 = A-roll
+    ];
     let mut next_input_idx = 1usize;
 
     let mut broll_input_indices = Vec::new();
     for (_b, path) in &valid_brolls {
-        cmd.args(["-i", path.to_string_lossy().as_ref()]);
+        base_args.push("-i".into());
+        base_args.push(path.to_string_lossy().into_owned());
         broll_input_indices.push(next_input_idx);
         next_input_idx += 1;
     }
 
     let mut overlay_input_indices = Vec::new();
     for (_o, path) in &valid_overlays {
-        cmd.args(["-i", path.to_string_lossy().as_ref()]);
+        base_args.push("-i".into());
+        base_args.push(path.to_string_lossy().into_owned());
         overlay_input_indices.push(next_input_idx);
         next_input_idx += 1;
     }
 
     let music_input_idx = if let Some(mp) = &music_path {
-        cmd.args(["-stream_loop", "-1", "-i", mp.to_string_lossy().as_ref()]);
+        base_args.push("-stream_loop".into());
+        base_args.push("-1".into());
+        base_args.push("-i".into());
+        base_args.push(mp.to_string_lossy().into_owned());
         let idx = next_input_idx;
         next_input_idx += 1;
         Some(idx)
@@ -621,7 +640,8 @@ pub async fn render_master_mp4(
     let mut sfx_input_indices: Vec<Option<usize>> = Vec::new();
     for sfx in req.sfx_cues.iter().take(16) {
         if let Some(sfx_path) = resolve_sfx_file(project_dir, &sfx.kind) {
-            cmd.args(["-i", sfx_path.to_string_lossy().as_ref()]);
+            base_args.push("-i".into());
+            base_args.push(sfx_path.to_string_lossy().into_owned());
             sfx_input_indices.push(Some(next_input_idx));
             next_input_idx += 1;
         } else {
@@ -1006,10 +1026,17 @@ pub async fn render_master_mp4(
     // Windows command-line limit (os error 206) when given inline.
     let filter_script = out_path.with_extension("filter.txt");
     std::fs::write(&filter_script, filter_parts.join(";\n"))?;
-    cmd.arg("-/filter_complex").arg(&filter_script);
-    cmd.args(["-map", "[vout]"]);
+    base_args.push("-/filter_complex".into());
+    base_args.push(filter_script.to_string_lossy().into_owned());
+    base_args.push("-map".into());
+    base_args.push("[vout]".into());
     if let Some(am) = final_a_map {
-        cmd.args(["-map", am, "-c:a", "aac", "-b:a", "192k"]);
+        base_args.push("-map".into());
+        base_args.push(am.to_string());
+        base_args.push("-c:a".into());
+        base_args.push("aac".into());
+        base_args.push("-b:a".into());
+        base_args.push("192k".into());
     }
 
     // Write atomically to a temp file and rename ONLY after FFmpeg exits 0 so
@@ -1017,31 +1044,38 @@ pub async fn render_master_mp4(
     let tmp_out_path = renders_dir.join(format!(".rendering_{filename}"));
     let _ = std::fs::remove_file(&tmp_out_path);
 
-    cmd.args([
-        "-r",
-        &cfg.project.fps.to_string(),
-        "-c:v",
-        "libx264",
-        "-preset",
-        "fast",
-        "-crf",
-        "18",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-        tmp_out_path.to_string_lossy().as_ref(),
-    ]);
+    let detected_enc = tokio::task::spawn_blocking(crate::ffmpeg::detect_h264_encoder)
+        .await
+        .unwrap_or(crate::ffmpeg::H264Encoder::Libx264);
+    let run_ffmpeg_with = |enc: crate::ffmpeg::H264Encoder| {
+        let mut c = Command::new("ffmpeg");
+        c.args(&base_args);
+        c.args(["-r", &cfg.project.fps.to_string()]);
+        c.args(crate::ffmpeg::h264_encode_args(enc, req.draft));
+        c.args(["-movflags", "+faststart", tmp_out_path.to_string_lossy().as_ref()]);
+        #[cfg(windows)]
+        c.creation_flags(0x0800_0000);
+        c
+    };
 
-    let out = cmd.output().await?;
+    let mut used_enc = detected_enc;
+    let mut out = run_ffmpeg_with(used_enc).output().await?;
+    // If a hardware GPU encoder fails on an unusual filtergraph, fall back seamlessly to software libx264.
+    if !out.status.success() && used_enc.is_hardware() {
+        let _ = std::fs::remove_file(&tmp_out_path);
+        used_enc = crate::ffmpeg::H264Encoder::Libx264;
+        out = run_ffmpeg_with(used_enc).output().await?;
+    }
     let stderr_text = String::from_utf8_lossy(&out.stderr).trim().to_string();
 
     // Always persist full FFmpeg debug log + filtergraph to projects/<name>/logs/render_latest.log
     let logs_dir = project_dir.join("logs");
     let _ = std::fs::create_dir_all(&logs_dir);
     let log_content = format!(
-        "=== Cutroom FFmpeg Master Render Log ===\nOutput: {}\nStatus: {:?}\nSegments: {} | B-Roll: {} | Overlays: {} | SFX: {}\n\n--- FILTERGRAPH ---\n{}\n\n--- FFMPEG STDERR ---\n{}\n",
+        "=== Cutroom FFmpeg Master Render Log ===\nOutput: {}\nEncoder: {} (draft={})\nStatus: {:?}\nSegments: {} | B-Roll: {} | Overlays: {} | SFX: {}\n\n--- FILTERGRAPH ---\n{}\n\n--- FFMPEG STDERR ---\n{}\n",
         out_path.display(),
+        used_enc.ffmpeg_name(),
+        req.draft,
         out.status.code(),
         segments.len(),
         valid_brolls.len(),

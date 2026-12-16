@@ -7,11 +7,13 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  Clock,
   FileText,
   Loader2,
   MessageSquareText,
   Palette,
   Paperclip,
+  RotateCcw,
   Scissors,
   Shield,
   ShieldCheck,
@@ -19,12 +21,15 @@ import {
   Square,
   Wand2,
   X,
+  Zap,
 } from "lucide-react";
-import type { AgentActivityStep, ChatMsg, CliAgent } from "./types";
+import { ChatMarkdown } from "./ChatMarkdown";
+import type { AgentActivityStep, AgentUsage, ChatMsg, CliAgent } from "./types";
 import { Menu } from "./ui";
 
 interface AiDirectorRailProps {
   apiBase: string;
+  projectName?: string;
   agents: CliAgent[];
   activeAgent: string;
   onChangeAgent: (id: string) => void;
@@ -37,11 +42,55 @@ interface AiDirectorRailProps {
   liveSteps?: AgentActivityStep[];
   liveStatus?: string;
   liveElapsedSec?: number;
+  queuedPrompts?: string[];
+  onQueuePrompt?: (text: string) => void;
+  onRemoveQueuedPrompt?: (idx: number) => void;
+  onRestoreCheckpoint?: (checkpointId: string) => void;
   onCancelAgent?: () => void;
   onSendPrompt: (text: string) => void;
   onUploadFiles?: (files: File[]) => Promise<string[]>;
   onOpenStyles?: () => void;
   onOpenAiSettings?: () => void;
+  onPreviewFile?: (path: string, line?: number) => void;
+  onRevealPath?: (path: string) => void;
+}
+
+function formatCompactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+function formatUsageSummary(usage?: AgentUsage): { label: string; title: string } | null {
+  if (!usage) return null;
+  const input = usage.input_tokens ?? 0;
+  const cacheRead = usage.cache_read_tokens ?? 0;
+  const cacheWrite = usage.cache_write_tokens ?? 0;
+  const output = usage.output_tokens ?? 0;
+  const totalInput = input + cacheRead + cacheWrite;
+  const totalTok = totalInput + output;
+
+  const parts: string[] = [];
+  if (totalTok > 0) parts.push(`${formatCompactTokens(totalTok)} tok`);
+  if (cacheRead > 0 && totalInput > 0) {
+    const pct = Math.round((cacheRead / totalInput) * 100);
+    if (pct > 0) parts.push(`${pct}% cached`);
+  }
+  if (typeof usage.total_cost_usd === "number" && usage.total_cost_usd > 0) {
+    parts.push(`$${usage.total_cost_usd < 0.01 ? usage.total_cost_usd.toFixed(3) : usage.total_cost_usd.toFixed(2)}`);
+  }
+  if (parts.length === 0) return null;
+
+  const title = [
+    input ? `Input: ${input.toLocaleString()}` : null,
+    cacheRead ? `Cache read: ${cacheRead.toLocaleString()}` : null,
+    cacheWrite ? `Cache write: ${cacheWrite.toLocaleString()}` : null,
+    output ? `Output: ${output.toLocaleString()}` : null,
+    typeof usage.total_cost_usd === "number" ? `Cost: $${usage.total_cost_usd.toFixed(4)}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return { label: parts.join(" · "), title };
 }
 
 function formatElapsedTimer(sec: number): string {
@@ -129,10 +178,28 @@ function firstLine(text: string): string {
   return (t.split(/\r?\n/).find((l) => l.trim()) ?? "").trim();
 }
 
-const StepRow: React.FC<{ step: AgentActivityStep; live?: boolean }> = ({ step, live }) => {
+const StepRow: React.FC<{
+  step: AgentActivityStep;
+  live?: boolean;
+  apiBase?: string;
+  projectName?: string;
+  onPreviewFile?: (path: string, line?: number) => void;
+  onRevealPath?: (path: string) => void;
+}> = ({ step, live, apiBase, projectName, onPreviewFile, onRevealPath }) => {
   const [open, setOpen] = useState(false);
   if (step.kind === "note") {
-    return <div className={`step-note ${step.status === "error" ? "is-error" : ""}`}>{step.label}</div>;
+    return (
+      <div className={`step-note ${step.status === "error" ? "is-error" : ""}`}>
+        <ChatMarkdown
+          text={step.label}
+          apiBase={apiBase}
+          projectName={projectName}
+          onPreviewFile={onPreviewFile}
+          onRevealPath={onRevealPath}
+          className="is-compact"
+        />
+      </div>
+    );
   }
   const timeTag = formatStepMs(step.elapsed_ms);
   const hasMore = Boolean(step.detail || step.output);
@@ -206,6 +273,7 @@ function stylePrefix(selected: StyleOption[]): string {
 
 export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   apiBase,
+  projectName = "",
   agents,
   activeAgent,
   onChangeAgent,
@@ -218,11 +286,17 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   liveSteps = [],
   liveStatus = "",
   liveElapsedSec = 0,
+  queuedPrompts = [],
+  onQueuePrompt,
+  onRemoveQueuedPrompt,
+  onRestoreCheckpoint,
   onCancelAgent,
   onSendPrompt,
   onUploadFiles,
   onOpenStyles,
   onOpenAiSettings,
+  onPreviewFile,
+  onRevealPath,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -290,10 +364,18 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
 
   const submit = (rawText: string) => {
     const trimmed = rawText.trim();
-    if ((!trimmed && attachedFiles.length === 0) || chatBusy) return;
+    if (!trimmed && attachedFiles.length === 0) return;
     const attachNote = attachedFiles.length > 0 ? `[Uploaded files in project raw/: ${attachedFiles.join(", ")}]\n\n` : "";
+    const composed = `${stylePrefix(chosenStyles)}${attachNote}${trimmed || UPLOAD_PROMPT}`;
     setAttachedFiles([]);
-    onSendPrompt(`${stylePrefix(chosenStyles)}${attachNote}${trimmed || UPLOAD_PROMPT}`);
+    if (chatBusy) {
+      if (onQueuePrompt) {
+        onQueuePrompt(composed);
+        onChangeChatInput("");
+      }
+      return;
+    }
+    onSendPrompt(composed);
   };
 
   return (
@@ -370,13 +452,38 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
             const isExpanded = Boolean(expandedSteps[i]);
             return (
               <div key={i} className={`msg ${m.role}`}>
-                {m.role === "assistant" && (m.driver || m.duration_ms) && (
-                  <div className="msg-meta">
-                    <Bot size={12} />
-                    <span>{m.driver || activeLabel}</span>
-                    {m.duration_ms ? <span>· {(m.duration_ms / 1000).toFixed(1)}s</span> : null}
-                  </div>
-                )}
+                {m.role === "assistant" && (m.driver || m.duration_ms || m.usage || m.checkpoint_id) && (() => {
+                  const usageInfo = formatUsageSummary(m.usage);
+                  return (
+                    <div className="msg-meta">
+                      <Bot size={12} />
+                      <span>{m.driver || activeLabel}</span>
+                      {m.duration_ms ? <span>· {(m.duration_ms / 1000).toFixed(1)}s</span> : null}
+                      {m.resumed && (
+                        <span className="msg-resumed" title="Resumed native CLI session (warm prompt cache)">
+                          <Zap size={10} />
+                        </span>
+                      )}
+                      {usageInfo && (
+                        <span className="msg-usage" title={usageInfo.title}>
+                          · {usageInfo.label}
+                        </span>
+                      )}
+                      <span className="spacer" />
+                      {m.checkpoint_id && onRestoreCheckpoint && (
+                        <button
+                          type="button"
+                          className="msg-revert-btn"
+                          disabled={chatBusy}
+                          title="Revert project plan, zooms, and word cuts to right before this turn"
+                          onClick={() => onRestoreCheckpoint(m.checkpoint_id!)}
+                        >
+                          <RotateCcw size={11} /> Revert
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
                 {steps.length > 0 && (
                   <>
                     <button
@@ -392,7 +499,16 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                     </button>
                     {isExpanded && (
                       <div className="step-list">
-                        {steps.map((step) => <StepRow key={step.id} step={step} />)}
+                        {steps.map((step) => (
+                          <StepRow
+                            key={step.id}
+                            step={step}
+                            apiBase={apiBase}
+                            projectName={projectName}
+                            onPreviewFile={onPreviewFile}
+                            onRevealPath={onRevealPath}
+                          />
+                        ))}
                       </div>
                     )}
                   </>
@@ -411,7 +527,17 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                         </>
                       );
                     })()
-                  : m.text && <div className="msg-body">{m.text}</div>}
+                  : m.text && (
+                      <div className="msg-body">
+                        <ChatMarkdown
+                          text={m.text}
+                          apiBase={apiBase}
+                          projectName={projectName}
+                          onPreviewFile={onPreviewFile}
+                          onRevealPath={onRevealPath}
+                        />
+                      </div>
+                    )}
               </div>
             );
           })
@@ -434,7 +560,17 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
               {liveSteps.length === 0 ? (
                 <StepRow live step={{ id: "connecting", label: liveStatus || "Starting up…", status: "running" }} />
               ) : (
-                liveSteps.map((step) => <StepRow key={step.id} step={step} live />)
+                liveSteps.map((step) => (
+                  <StepRow
+                    key={step.id}
+                    step={step}
+                    live
+                    apiBase={apiBase}
+                    projectName={projectName}
+                    onPreviewFile={onPreviewFile}
+                    onRevealPath={onRevealPath}
+                  />
+                ))
               )}
             </div>
           </div>
@@ -449,6 +585,27 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
         }}
       >
         <div className="composer-box">
+          {queuedPrompts.length > 0 && (
+            <div className="composer-queue">
+              {queuedPrompts.map((q, idx) => (
+                <div key={`${idx}-${q.slice(0, 16)}`} className="queue-item">
+                  <Clock size={11} className="queue-icon" />
+                  <span className="queue-tag">Queued</span>
+                  <span className="queue-text" title={q}>{q}</span>
+                  {onRemoveQueuedPrompt && (
+                    <button
+                      type="button"
+                      className="chip-x"
+                      aria-label="Remove queued message"
+                      onClick={() => onRemoveQueuedPrompt(idx)}
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
           {(attachedFiles.length > 0 || uploading) && (
             <div className="composer-attachments">
               {uploading && <span className="badge"><Loader2 size={11} className="spin" /> Uploading…</span>}
@@ -471,7 +628,11 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
           <textarea
             ref={textareaRef}
             rows={1}
-            placeholder={chatBusy ? "Working… you can type your next message" : "Ask for an edit, or drop files here"}
+            placeholder={
+              chatBusy
+                ? "Working… press Enter to queue your next message"
+                : "Ask for an edit, or drop files here"
+            }
             value={chatInput}
             onChange={(e) => onChangeChatInput(e.target.value)}
             onKeyDown={(e) => {
@@ -668,9 +829,21 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
               )}
             </Menu>
             {chatBusy && onCancelAgent ? (
-              <button type="button" className="send-btn stop" onClick={onCancelAgent} title="Stop" aria-label="Stop">
-                <Square size={12} fill="currentColor" />
-              </button>
+              <>
+                {(chatInput.trim() || attachedFiles.length > 0) && onQueuePrompt && (
+                  <button
+                    type="submit"
+                    className="send-btn queue"
+                    title="Queue next message (Enter)"
+                    aria-label="Queue next message"
+                  >
+                    <ArrowUp size={15} />
+                  </button>
+                )}
+                <button type="button" className="send-btn stop" onClick={onCancelAgent} title="Stop" aria-label="Stop">
+                  <Square size={12} fill="currentColor" />
+                </button>
+              </>
             ) : (
               <button
                 type="submit"

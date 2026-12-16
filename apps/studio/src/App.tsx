@@ -18,6 +18,7 @@ import { AiDirectorRail } from "./AiDirectorRail";
 import { BrandMemoryModal } from "./BrandMemoryModal";
 import { EditInspector, type InspectorSection } from "./EditInspector";
 import { ExportView } from "./ExportView";
+import { FilePreviewModal } from "./FilePreviewModal";
 import { HomeView } from "./HomeView";
 import { LoomRecorder, type RecMode } from "./LoomRecorder";
 import { Onboarding } from "./Onboarding";
@@ -226,6 +227,7 @@ export const App: React.FC = () => {
   const [qaSheetIndex, setQaSheetIndex] = useState<number>(0);
   const [qaSheetVersion, setQaSheetVersion] = useState<number>(() => Date.now());
   const [expandedQaSheet, setExpandedQaSheet] = useState<string | null>(null);
+  const [previewFile, setPreviewFile] = useState<{ path: string; line?: number } | null>(null);
   const [slideAssets, setSlideAssets] = useState<SlideAsset[]>([]);
 
   const [showImportDrawer, setShowImportDrawer] = useState(false);
@@ -274,6 +276,7 @@ export const App: React.FC = () => {
   const [liveStatus, setLiveStatus] = useState("");
   const [liveElapsedSec, setLiveElapsedSec] = useState(0);
   const [messages, setMessages] = useState<ChatMsg[]>([]);
+  const [queuedPrompts, setQueuedPrompts] = useState<string[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const editPlanRef = useRef<EditPlan>(DEFAULT_EDIT_PLAN);
@@ -836,6 +839,7 @@ export const App: React.FC = () => {
         agentAbortRef.current = null;
       }
       setChatBusy(false);
+      setQueuedPrompts([]);
       setLiveSteps([]);
       liveStepsRef.current = [];
       setLiveStatus("");
@@ -1559,6 +1563,7 @@ export const App: React.FC = () => {
       agentAbortRef.current = null;
     }
     setChatBusy(false);
+    setQueuedPrompts([]);
     setLiveSteps([]);
     liveStepsRef.current = [];
     setLiveStatus("");
@@ -1694,10 +1699,24 @@ export const App: React.FC = () => {
               text: (ev.output || ev.label || "Done.").trim(),
               duration_ms: ev.elapsed_ms,
               steps: finalSteps.length > 0 ? finalSteps : undefined,
+              usage: ev.usage,
+              resumed: ev.resumed,
             },
           ]);
           await loadProject(targetProject, { forceRefreshMaster: true, resetDirty: true });
           await loadAudioLibrary();
+          // Sync persisted history to pick up the turn's revert checkpoint_id immediately
+          try {
+            const hRes = await fetch(`${API}/api/projects/${encodeURIComponent(targetProject)}/agent/history`);
+            if (hRes.ok) {
+              const hJson = await hRes.json();
+              if (Array.isArray(hJson?.messages) && activeNameRef.current === targetProject) {
+                setMessages(hJson.messages);
+              }
+            }
+          } catch {
+            // Optional sync
+          }
           break;
         }
         case "error": {
@@ -2043,6 +2062,36 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleRestoreCheckpoint = async (checkpointId: string) => {
+    if (!activeName || chatBusy) return;
+    const ok = await confirmDialog({
+      title: "Revert to before this turn?",
+      body: "Restores edit_plan.json, zoom keyframes, and word cuts to the exact state right before this AI turn ran.",
+      confirmLabel: "Revert",
+    });
+    if (!ok) return;
+    try {
+      const res = await fetch(
+        `${API}/api/projects/${encodeURIComponent(activeName)}/checkpoints/${encodeURIComponent(checkpointId)}/restore`,
+        { method: "POST" }
+      );
+      if (!res.ok) throw new Error((await res.text().catch(() => "")) || `HTTP ${res.status}`);
+      await loadProject(activeName, { resetDirty: true });
+      notify("Reverted project to checkpoint");
+    } catch (e) {
+      notify(`Revert failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  // Auto-dispatch queued follow-up prompts as soon as the active director turn finishes.
+  useEffect(() => {
+    if (chatBusy || !activeName || queuedPrompts.length === 0) return;
+    const [nextPrompt, ...rest] = queuedPrompts;
+    setQueuedPrompts(rest);
+    void handleSendAgent(nextPrompt);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatBusy, activeName, queuedPrompts.length]);
+
   const handleOpenProjectFolder = async (name: string) => {
     try {
       const res = await fetch(`${API}/api/projects/${encodeURIComponent(name)}/open-folder`, { method: "POST" });
@@ -2050,6 +2099,46 @@ export const App: React.FC = () => {
     } catch (e) {
       notify(`Couldn't open the folder: ${e instanceof Error ? e.message : String(e)}`);
     }
+  };
+
+  const handleOpenLocalPath = async (targetPath: string, mode: "reveal" | "open" = "reveal") => {
+    if (!activeName) return;
+    try {
+      if (targetPath === "root") {
+        await handleOpenProjectFolder(activeName);
+        return;
+      }
+      const res = await fetch(`${API}/api/projects/${encodeURIComponent(activeName)}/open-path`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: targetPath, mode }),
+      });
+      if (!res.ok) {
+        const txt = await res.text().catch(() => "");
+        throw new Error(txt || `HTTP ${res.status}`);
+      }
+      const data = await res.json().catch(() => ({}));
+      notify(mode === "open" ? `Opened ${targetPath}` : `Revealed ${data.is_dir ? "folder" : "file"} in file manager`);
+    } catch (e) {
+      notify(`Couldn't open path: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const handleLoadRenderFromPreview = (projectRelPath: string, filename: string) => {
+    if (!activeName) return;
+    const encodedRel = projectRelPath
+      .replace(/\\/g, "/")
+      .split("/")
+      .filter(Boolean)
+      .map(encodeURIComponent)
+      .join("/");
+    const relUrl = `/media/${encodeURIComponent(activeName)}/${encodedRel}`;
+    masterBaseUrlRef.current = relUrl;
+    setMasterUrl(`${API}${relUrl}?t=${Date.now()}`);
+    setMasterMeta(filename);
+    setStageMode("rendered");
+    setWorkspace("edit");
+    notify(`Loaded ${filename} in Stage`);
   };
 
   const handleExportOtio = async () => {
@@ -2461,6 +2550,7 @@ export const App: React.FC = () => {
               <div className="right-panel-body" style={{ display: rightTab === "director" ? "flex" : "none" }}>
                 <AiDirectorRail
                   apiBase={API}
+                  projectName={activeName}
                   agents={agents}
                   activeAgent={activeAgent}
                   onChangeAgent={setActiveAgent}
@@ -2475,11 +2565,19 @@ export const App: React.FC = () => {
                   liveSteps={liveSteps}
                   liveStatus={liveStatus}
                   liveElapsedSec={liveElapsedSec}
+                  queuedPrompts={queuedPrompts}
+                  onQueuePrompt={(text) => setQueuedPrompts((prev) => [...prev, text])}
+                  onRemoveQueuedPrompt={(idx) =>
+                    setQueuedPrompts((prev) => prev.filter((_, i) => i !== idx))
+                  }
+                  onRestoreCheckpoint={(cpId) => void handleRestoreCheckpoint(cpId)}
                   onCancelAgent={handleCancelAgent}
                   onSendPrompt={handleSendAgent}
                   onUploadFiles={handleUploadFilesForChat}
                   onOpenStyles={() => setShowStyleGallery(true)}
                   onOpenAiSettings={() => openSettings("ai")}
+                  onPreviewFile={(path, line) => setPreviewFile({ path, line })}
+                  onRevealPath={(path) => void handleOpenLocalPath(path, "reveal")}
                 />
               </div>
               <div className="right-panel-body" style={{ display: rightTab === "properties" ? "flex" : "none" }}>
@@ -2593,6 +2691,20 @@ export const App: React.FC = () => {
             onClick={(e) => e.stopPropagation()}
           />
         </div>
+      )}
+
+      {previewFile && activeName && (
+        <FilePreviewModal
+          apiBase={API}
+          projectName={activeName}
+          path={previewFile.path}
+          line={previewFile.line}
+          onClose={() => setPreviewFile(null)}
+          onNavigatePath={(nextPath) => setPreviewFile({ path: nextPath })}
+          onRevealPath={(targetPath) => void handleOpenLocalPath(targetPath, "reveal")}
+          onOpenExternal={(targetPath) => void handleOpenLocalPath(targetPath, "open")}
+          onLoadVideoOnStage={handleLoadRenderFromPreview}
+        />
       )}
 
       {showOnboarding && (

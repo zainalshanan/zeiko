@@ -7,6 +7,30 @@ use tokio::process::Command;
 
 use crate::{VhError, VhResult};
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AgentUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_cost_usd: Option<f64>,
+}
+
+impl AgentUsage {
+    pub fn is_empty(&self) -> bool {
+        self.input_tokens.is_none()
+            && self.cache_read_tokens.is_none()
+            && self.cache_write_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.total_cost_usd.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentStreamEvent {
     /// "status" | "tool_start" | "tool_done" | "text" | "refresh" | "done" | "error"
@@ -24,6 +48,10 @@ pub struct AgentStreamEvent {
     pub output: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AgentUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +71,59 @@ pub struct AgentTurnResult {
     pub output: String,
     pub stderr: String,
     pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AgentUsage>,
+    #[serde(default)]
+    pub resumed: bool,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct AgentSessionStore {
+    #[serde(default)]
+    last_driver: Option<String>,
+    #[serde(default)]
+    sessions: std::collections::HashMap<String, String>,
+}
+
+fn session_store_path(project_dir: &Path) -> std::path::PathBuf {
+    project_dir.join(".vh-cache").join("agent_sessions.json")
+}
+
+/// Return a saved CLI session ID if the previous turn in this project used the same driver.
+/// Switching models (e.g. Claude -> Gemini) intentionally returns None so cross-model history is handed off.
+pub fn load_resumable_session(project_dir: &Path, driver: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(session_store_path(project_dir)).ok()?;
+    let store: AgentSessionStore = serde_json::from_str(&raw).ok()?;
+    if store.last_driver.as_deref() != Some(driver) {
+        return None;
+    }
+    store
+        .sessions
+        .get(driver)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn save_driver_session(project_dir: &Path, driver: &str, session_id: Option<&str>) {
+    let path = session_store_path(project_dir);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut store: AgentSessionStore = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    store.last_driver = Some(driver.to_string());
+    if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        store.sessions.insert(driver.to_string(), sid.to_string());
+    }
+    let _ = std::fs::write(&path, serde_json::to_string_pretty(&store).unwrap_or_default());
+}
+
+pub fn clear_driver_sessions(project_dir: &Path) {
+    let _ = std::fs::remove_file(session_store_path(project_dir));
 }
 
 /// Detect installed local AI coding CLIs (Bring Your Own Subscription, T3-Code style).
@@ -125,7 +206,7 @@ fn build_harness_prompt(project_dir: &Path, harness_root: &Path, user_prompt: &s
          HOW CUTROOM WORKS (folder-based, like a code repo):\n\
          - The project folder is the source of truth. Put finished videos in `renders/`, carousels/decks in `slides/`, thumbnails in `covers/`, frame check sheets in `qa/`, scenes in `scenes/`. The app shows whatever is in those folders.\n\
          - `edit_plan.json`, `zoom_keyframes.json` and `words.json` drive the built-in compositor and the app's timeline. The `cutroom` MCP tools are fast shortcuts, not a cage: use raw FFmpeg, Remotion, Manim, Python or other MCP servers (image/video generators etc.) whenever that gives a better result.\n\
-         - The user watches your work live. Before each group of tool calls, write one short plain sentence saying what you're about to do and why. Finish with a short summary: what you made, the output file names, and anything the user should check.\n\n\
+         - The user watches your work live. Before each group of tool calls, write one short plain sentence saying what you're about to do and why. Finish with a short summary: what you made, the output file names (formatted in inline code like `renders/output.mp4` or `assets/brand/` so the app turns them into clickable preview & folder links), and anything the user should check.\n\n\
          {brand_block}\
          - Project folder: {proj}\n\
          - Cutroom folder (skills, assets, brand kit): {root}\n\
@@ -138,43 +219,24 @@ fn build_harness_prompt(project_dir: &Path, harness_root: &Path, user_prompt: &s
          2. The user asked for several styles, \"variants\", \"versions\" or \"options\" -> make one separate version per style. Render each with `render_composite` and pass the style's settings (caption_style, color_grade, effects, overlays, music...) as overrides plus `output_name: \"<style-id>\"`, so files land side by side as `renders/final_<clip>_<aspect>_<style-id>.mp4` and nothing overwrites. Save each variant's settings to `variants/<style-id>.json` so it can be re-rendered. Finish with a short comparison of the versions.\n\
          3. No style specified -> you choose. Pick the best fit for the footage and audience (and the brand kit, if one is provided above), mix elements from several packs, or invent your own look. Say which you chose and why in one line.\n\
          4. Style packs are guidance, not templates: keep the user's content, brand and request first.\n\n\
-         MCP CODE MODE TOOLS (`cutroom` server):\n\
-         - `cutroom_search`: inspect ops, presets, and providers.\n\
-         - `cutroom_execute`: run multi-step batches in ONE round-trip. Available ops:\n\
-           * `list_project_state` — raw/, renders/, scenes/, slides/, covers/, qa/, assets/sfx/, assets/music/, edit_plan.json, zoom_keyframes.json, and post-trim remapped word timings.\n\
-           * `list_skills` / `read_skill` — every flat `skills/<name>.md` and drop-in `skills/<name>/SKILL.md` pack.\n\
-           * `read_brand_memory` / `save_brand_memory` — the user's brand kit and rules, only if they turned sharing on (otherwise these return `disabled`; don't ask for it).\n\
-           * `cut_fillers` / `fix_subtitles` — mark fillers cut, fix misheard words, merge split tokens in words.json and regenerate .srt/.ass.\n\
-           * `tts_kokoro` — local Kokoro voiceover WAV (`raw/vo_<ts>.wav`) plus optional word timings (`write_words: true`) for faceless videos.\n\
-           * `beat_detect` — music BPM, beat grid, section energy and drops (`beats.json`) for beat-synced edits.\n\
-           * `shot_sheets` — keyframe contact sheets from raw footage for choosing takes and b-roll.\n\
-           * `subject_matte` — foreground subject alpha matte (image or video) for text-behind-subject and layered depth.\n\
-           * `fetch_wikimedia` — Wikimedia Commons photography and archival visuals into project assets.\n\
-           * `fetch_sfx` — download royalty-free SFX or music on demand (`{{ query, name, kind: 'sfx'|'music' }}`).\n\
-           * `capture_url` — record a live website as b-roll (`{{ url, preset: 'mobile-9x16'|'desktop-16x9', duration_sec }}`).\n\
-           * `render_slides` — HTML carousels, decks or 4-up thumbnails to PNG/JPEG slides, `sheet.png` and optional `deck.pdf` (`slides/<deck_id>/` or `covers/<deck_id>/`).\n\
-           * `write_overlay_scene` — write a HyperFrames HTML/CSS/SVG/GSAP overlay to `scenes/<scene_id>/index.html` and render it to alpha `.mov` in one step (1080x1920 for 9:16 or 1920x1080 for 16:9; transparent background; expose `window.__VH_SEEK__(frame)`).\n\
-           * `render_scene_video` — render a HyperFrames scene to a full-screen `.mp4` (`transparent: false`, e.g. 3D device product demos used as b-roll) or an alpha `.mov` (`transparent: true`).\n\
-           * `set_zooms` / `add_zoom` — write `zoom_keyframes.json` for smooth zooms and multi-point pans.\n\
-           * `save_edit_plan` — save the full `edit_plan.json` (the version shown in the app).\n\
-           * `render_composite` — composite all tracks into the final MP4 plus a 6-frame `qa/contact_*.png`. Accepts any edit-plan field as a one-off override and `output_name` for variants.\n\
-           * `qa_guardrails` — loudness (-14 LUFS), black frames, clipping and pacing checks (`qa/qa_report.md`).\n\
-           * `qa` / `export_otio` / `switch_provider` / `doctor`\n\n\
-         COMPOSITOR CONTROLS (`edit_plan.json` / `render_composite` overrides):\n\
-         - Captions (`caption_style`): `hormozi-pop` | `karaoke-read` | `box-pill` | `viral-bounce` | `minimal-clean`\n\
-         - Color (`color_grade`): `cinematic` | `moody` | `vibrant` | `warm`\n\
-         - Timed effects (`effects: [{{ kind, at_ms, duration_ms }}]`): `flash` | `bw-punch` | `shake` | `whip-zoom` | `vignette` | `film-grain` | `rgb-split` | `blur-focus` | `letterbox` | `punch-cut`\n\
-         - B-roll (`broll_clips: [{{ file, start_ms, end_ms, layout, j_cut_ms, l_cut_ms }}]`), layouts: `fullscreen` | `split-top` | `pip-corner` | `card-top` | `before-after` (main clip = before, b-roll = after, stacked or side by side) | `wipe-reveal` (b-roll wipes in over the main clip); `j_cut_ms` leads the visual before the audio beat, `l_cut_ms` trails it.\n\
-         - Framing: `focus_x` / `frame_y` (0..1), `frame_scale` (0.4..2.5), `frame_fit` (`fill` | `fit-blur` | `fit-dark`), `flip_horizontal`. `zoom_keyframes.json`: `{{ source_file, keyframes: [{{ start_ms, end_ms, cx, cy, scale, easing, label }}] }}`; adjacent keyframes crossfade into smooth pans.\n\
-         - Sound effects (`sfx_cues: [{{ kind, at_ms, volume }}]` from `assets/sfx/`), e.g. `message_pop`, `imessage_ding_real`, `whoosh_real`, `swoosh_transition`, `camera_shutter_real`, `boom_impact_real`, `pop_real`, `cash_register`, `bell_ding`, `typing_click`, `glitch_cut`, `tension_riser`; anything else via `fetch_sfx`.\n\
-         - Music (`music_file` + `music_volume`, default 0.16, auto-ducked under speech) from `assets/music/` or `fetch_sfx` with `kind: 'music'`.\n\n\
+         MCP CODE MODE TOOLS (`cutroom` server — call `cutroom_search` to discover all presets/providers on demand):\n\
+         - `cutroom_search`: inspect ops, caption/color/FX/layout presets, and swappable providers.\n\
+         - `cutroom_execute`: run multi-step batches in ONE round-trip. Core ops:\n\
+           * `list_project_state` — project files, edit_plan, zooms, and compact post-trim phrase timings (pass `words_mode: 'words'` when you need per-word IDs, or `include: [...]` to project specific fields).\n\
+           * `list_skills` / `read_skill` — flat `skills/<name>.md` and drop-in `skills/<name>/SKILL.md` packs.\n\
+           * `read_brand_memory` / `save_brand_memory` — opt-in brand kit (returns `disabled` if not shared; don't ask).\n\
+           * `cut_fillers` / `fix_subtitles` — edit `words.json` and regenerate `.srt`/`.ass`.\n\
+           * `tts_kokoro`, `beat_detect`, `shot_sheets`, `subject_matte`, `fetch_wikimedia`, `fetch_sfx`, `capture_url`, `render_slides`.\n\
+           * `preview_scene` — fast ~1.5s 6-frame contact sheet (`qa/scene_<id>_preview.png`) from a scene HTML before committing to a full 30fps render.\n\
+           * `write_overlay_scene` / `render_scene_video` — parallelized, content-cached Playwright scene render (alpha `.mov` or opaque `.mp4`, exposes `window.__VH_SEEK__(frame)`).\n\
+           * `set_zooms` / `add_zoom`, `save_edit_plan`, `render_composite` (accepts `draft: true` for fast 720p previews, `output_name` for variants, plus any `edit_plan.json` override), `qa_guardrails`, `qa`, `export_otio`.\n\n\
          WORKFLOW:\n\
          1. Start with `list_project_state` (clips, audio, slides, assets, `script.md`, post-trim timings). Align b-roll, overlays, zooms, effects and sound to the remapped timeline.\n\
          2. Decide whether to ask first. If the user just uploaded footage with an open-ended request, asked you to plan, or the goal/CTA is unclear, reply with a one-line audit of the footage, 2–3 style directions (mark one [Recommended]) and at most 3 short questions, then wait. If they gave a clear request, picked a style, or said `Auto`/`Go`, do the whole job now. The `director-storyboard` skill has the details.\n\
          3. Check `words.json` against the script and context: fix misheard words, brand names and domains, merge split tokens, and mark fillers, stutters and repeated takes `cut: true` (keep the best take).\n\
-         4. Build the visuals for the chosen style. When showcasing a website, app or product, pull real colors, logos and screenshots from any repo or URL the user gave into `assets/brand/` (the `apple-product-demo` and `remotion-hyperframes` skills cover 3D device demos). Keep effects intentional (about 3–5 per minute) and give every sound effect a visible cause.\n\
+         4. Build the visuals cleanly without wasting tokens on unnecessary fragmentation. Use ONE cohesive HTML scene when beats share a unified motion-graphics design, or separate overlay scenes when layering independent callouts over talking-head footage—don't artificially split one animation into dozens of repetitive boilerplate files. For heavy or long motion scenes, call `preview_scene` (~1.5s 6-frame sheet) first to verify typography, contrast, and safe zones before rendering full 30fps video. Cutroom's Playwright renderer automatically parallelizes frame capture across multiple browser workers, resumes partial renders if interrupted, caches unchanged scenes by content hash, and runs consecutive independent scene ops in a `cutroom_execute` batch concurrently (up to 3 at once). Check `list_project_state` first to reuse already-rendered scenes. When showcasing a website, app or product, pull real colors, logos and screenshots from any repo or URL the user gave into `assets/brand/`. Keep effects intentional (about 3–5 per minute) and give every sound effect a visible cause.\n\
          5. Save with `save_edit_plan` and render with `render_composite` (or `render_slides` for carousels and thumbnails).\n\
-         6. Check every render: open the `qa/contact_*.png` (or `sheet.png`) and run `qa_guardrails` on videos. Fix framing, caption safe zones, overlay contrast or b-roll layout problems and re-render before you finish.\n\n\
+         6. Check every render: open `qa/contact_*.png` (or `sheet.png`) and run `qa_guardrails` on videos. Fix framing, caption safe zones, overlay contrast or b-roll layout problems and re-render before you finish.\n\n\
          USER REQUEST:\n{req}",
         brand_block = brand_block,
         style_block = style_block,
@@ -372,9 +434,17 @@ fn describe_cutroom_op(action: &serde_json::Value) -> (String, Option<String>) {
             let short_q = truncate_str(&query, 50);
             (format!("Downloading royalty-free SFX ({short_q})"), Some(query))
         }
-        "write_overlay_scene" | "render_scene_video" => {
+        "write_overlay_scene" => {
             let scene_id = arg_str(&["scene_id", "id"]).unwrap_or_else(|| "overlay".to_string());
             (format!("Rendering transparent overlay ({scene_id})"), None)
+        }
+        "render_scene_video" => {
+            let scene_id = arg_str(&["scene_id", "id"]).unwrap_or_else(|| "scene".to_string());
+            (format!("Rendering motion scene ({scene_id})"), None)
+        }
+        "preview_scene" => {
+            let scene_id = arg_str(&["scene_id", "id"]).unwrap_or_else(|| "scene".to_string());
+            (format!("Pre-flight 6-frame scene preview ({scene_id})"), None)
         }
         "render_slides" => {
             let deck = arg_str(&["deck_id", "out_dir"]).unwrap_or_else(|| "deck".to_string());
@@ -652,6 +722,9 @@ pub async fn run_cli_agent_turn(
         },
         stderr,
         duration_ms,
+        session_id: None,
+        usage: None,
+        resumed: false,
     })
 }
 
@@ -664,6 +737,33 @@ struct StreamParseState {
     result_is_error: bool,
     last_tool_name: Option<String>,
     raw_lines: Vec<String>,
+    session_id: Option<String>,
+    usage: AgentUsage,
+}
+
+fn merge_usage_from_value(dst: &mut AgentUsage, val: &serde_json::Value) {
+    if let Some(u) = val.get("usage").or_else(|| val.get("stats")) {
+        if let Some(n) = u.get("input_tokens").and_then(|v| v.as_u64()) {
+            dst.input_tokens = Some(n);
+        }
+        if let Some(n) = u
+            .get("cache_read_input_tokens")
+            .or_else(|| u.get("cached"))
+            .or_else(|| u.get("cached_tokens"))
+            .and_then(|v| v.as_u64())
+        {
+            dst.cache_read_tokens = Some(n);
+        }
+        if let Some(n) = u.get("cache_creation_input_tokens").and_then(|v| v.as_u64()) {
+            dst.cache_write_tokens = Some(n);
+        }
+        if let Some(n) = u.get("output_tokens").and_then(|v| v.as_u64()) {
+            dst.output_tokens = Some(n);
+        }
+    }
+    if let Some(cost) = val.get("total_cost_usd").and_then(|v| v.as_f64()) {
+        dst.total_cost_usd = Some(cost);
+    }
 }
 
 fn flush_text_buffer(state: &mut StreamParseState, elapsed_ms: u64, events: &mut Vec<AgentStreamEvent>) {
@@ -682,6 +782,8 @@ fn flush_text_buffer(state: &mut StreamParseState, elapsed_ms: u64, events: &mut
         elapsed_ms,
         output: None,
         ok: None,
+        usage: None,
+        resumed: None,
     });
 }
 
@@ -710,6 +812,8 @@ fn parse_agent_stdout_line(
             elapsed_ms,
             output: None,
             ok: None,
+            usage: None,
+            resumed: None,
         });
         return events;
     }
@@ -726,14 +830,25 @@ fn parse_agent_stdout_line(
             elapsed_ms,
             output: None,
             ok: None,
+            usage: None,
+            resumed: None,
         });
         return events;
     };
 
+    if let Some(sid) = val
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        state.session_id = Some(sid.to_string());
+    }
+
     let ev_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match ev_type {
-        "system" => {
-            if val.get("subtype").and_then(|v| v.as_str()) == Some("init") {
+        "system" | "init" => {
+            if ev_type == "init" || val.get("subtype").and_then(|v| v.as_str()) == Some("init") {
                 events.push(AgentStreamEvent {
                     kind: "status".into(),
                     label: "Connected · Cutroom MCP tools ready".into(),
@@ -743,10 +858,15 @@ fn parse_agent_stdout_line(
                     elapsed_ms,
                     output: None,
                     ok: None,
+                    usage: None,
+                    resumed: None,
                 });
             }
         }
         "assistant" => {
+            if let Some(msg) = val.get("message") {
+                merge_usage_from_value(&mut state.usage, msg);
+            }
             if let Some(content) = val
                 .get("message")
                 .and_then(|m| m.get("content"))
@@ -773,6 +893,8 @@ fn parse_agent_stdout_line(
                                     elapsed_ms,
                                     output: None,
                                     ok: None,
+                                    usage: None,
+                                    resumed: None,
                                 });
                             }
                         }
@@ -790,6 +912,8 @@ fn parse_agent_stdout_line(
                                         elapsed_ms,
                                         output: None,
                                         ok: None,
+                                        usage: None,
+                                        resumed: None,
                                     });
                                 }
                             }
@@ -821,6 +945,8 @@ fn parse_agent_stdout_line(
                         elapsed_ms,
                         output: None,
                         ok: Some(!is_err),
+                        usage: None,
+                        resumed: None,
                     });
                 }
                 if saw_tool_result {
@@ -833,12 +959,15 @@ fn parse_agent_stdout_line(
                         elapsed_ms,
                         output: None,
                         ok: None,
+                        usage: None,
+                        resumed: None,
                     });
                 }
             }
         }
         "result" => {
             flush_text_buffer(state, elapsed_ms, &mut events);
+            merge_usage_from_value(&mut state.usage, &val);
             if val
                 .get("is_error")
                 .and_then(|v| v.as_bool())
@@ -884,6 +1013,8 @@ fn parse_agent_stdout_line(
                 elapsed_ms,
                 output: None,
                 ok: Some(false),
+                usage: None,
+                resumed: None,
             });
         }
         // Fallback support for top-level tool_use / tool_result / text events (e.g. Agy variants)
@@ -911,6 +1042,8 @@ fn parse_agent_stdout_line(
                     elapsed_ms,
                     output: None,
                     ok: None,
+                    usage: None,
+                    resumed: None,
                 });
             }
         }
@@ -940,6 +1073,8 @@ fn parse_agent_stdout_line(
                 elapsed_ms,
                 output: None,
                 ok: Some(!is_err),
+                usage: None,
+                resumed: None,
             });
             events.push(AgentStreamEvent {
                 kind: "refresh".into(),
@@ -950,6 +1085,8 @@ fn parse_agent_stdout_line(
                 elapsed_ms,
                 output: None,
                 ok: None,
+                usage: None,
+                resumed: None,
             });
         }
         "text" => {
@@ -970,6 +1107,8 @@ fn parse_agent_stdout_line(
                         elapsed_ms,
                         output: None,
                         ok: None,
+                        usage: None,
+                        resumed: None,
                     });
                 }
             }
@@ -988,19 +1127,166 @@ pub async fn stream_cli_agent_turn(
     user_prompt: &str,
     permission_mode: &str,
     tx: tokio::sync::mpsc::Sender<AgentStreamEvent>,
+    cancel_rx: tokio::sync::oneshot::Receiver<()>,
+) -> VhResult<AgentTurnResult> {
+    stream_cli_agent_turn_resumable(
+        driver,
+        project_dir,
+        harness_root,
+        user_prompt,
+        user_prompt,
+        permission_mode,
+        tx,
+        cancel_rx,
+    )
+    .await
+}
+
+/// Stream a local CLI turn with T3-Code-style native session resumption (`--resume` on Claude):
+/// when continuing with the same driver, sends ONLY `raw_user_prompt` so Anthropic's prompt cache
+/// hits across turns (cutting input token costs ~80-90%). Automatically falls back to a fresh session
+/// with `history_prompt` if a saved session has expired.
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_cli_agent_turn_resumable(
+    driver: &str,
+    project_dir: &Path,
+    harness_root: &Path,
+    raw_user_prompt: &str,
+    history_prompt: &str,
+    permission_mode: &str,
+    tx: tokio::sync::mpsc::Sender<AgentStreamEvent>,
     mut cancel_rx: tokio::sync::oneshot::Receiver<()>,
 ) -> VhResult<AgentTurnResult> {
+    let resume_id = if driver == "claude" {
+        load_resumable_session(project_dir, driver)
+    } else {
+        None
+    };
+
+    if let Some(sid) = resume_id {
+        let attempt = run_stream_once(
+            driver,
+            project_dir,
+            harness_root,
+            raw_user_prompt,
+            Some(&sid),
+            permission_mode,
+            &tx,
+            &mut cancel_rx,
+            false,
+        )
+        .await?;
+
+        let was_cancelled = !attempt.ok && attempt.stderr == "Cancelled by user";
+        if attempt.ok || was_cancelled || !attempt.output.trim().is_empty() {
+            if attempt.ok {
+                save_driver_session(
+                    project_dir,
+                    driver,
+                    attempt.session_id.as_deref().or(Some(&sid)),
+                );
+            }
+            if !was_cancelled {
+                emit_done_event(&tx, &attempt).await;
+            }
+            return Ok(attempt);
+        }
+
+        // Stale or invalid session ID: clear and cleanly retry once as a fresh session with full history.
+        clear_driver_sessions(project_dir);
+        let _ = tx
+            .send(AgentStreamEvent {
+                kind: "status".into(),
+                label: "Starting a fresh session…".into(),
+                detail: None,
+                tool_name: None,
+                tool_id: None,
+                elapsed_ms: attempt.duration_ms,
+                output: None,
+                ok: None,
+                usage: None,
+                resumed: Some(false),
+            })
+            .await;
+    }
+
+    let fresh = run_stream_once(
+        driver,
+        project_dir,
+        harness_root,
+        history_prompt,
+        None,
+        permission_mode,
+        &tx,
+        &mut cancel_rx,
+        true,
+    )
+    .await?;
+
+    let was_cancelled = !fresh.ok && fresh.stderr == "Cancelled by user";
+    if fresh.ok {
+        save_driver_session(project_dir, driver, fresh.session_id.as_deref());
+    }
+    if !was_cancelled {
+        emit_done_event(&tx, &fresh).await;
+    }
+    Ok(fresh)
+}
+
+async fn emit_done_event(tx: &tokio::sync::mpsc::Sender<AgentStreamEvent>, turn: &AgentTurnResult) {
+    let _ = tx
+        .send(AgentStreamEvent {
+            kind: "done".into(),
+            label: if turn.ok {
+                "Done".into()
+            } else {
+                "Finished with error".into()
+            },
+            detail: if !turn.ok && !turn.stderr.is_empty() {
+                Some(truncate_str(&turn.stderr, 240))
+            } else {
+                None
+            },
+            tool_name: None,
+            tool_id: None,
+            elapsed_ms: turn.duration_ms,
+            output: Some(turn.output.clone()),
+            ok: Some(turn.ok),
+            usage: turn.usage.clone(),
+            resumed: Some(turn.resumed),
+        })
+        .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_stream_once(
+    driver: &str,
+    project_dir: &Path,
+    harness_root: &Path,
+    prompt_body: &str,
+    resume_session_id: Option<&str>,
+    permission_mode: &str,
+    tx: &tokio::sync::mpsc::Sender<AgentStreamEvent>,
+    cancel_rx: &mut tokio::sync::oneshot::Receiver<()>,
+    wrap_with_harness_prompt: bool,
+) -> VhResult<AgentTurnResult> {
     let started = Instant::now();
-    let full_prompt = build_harness_prompt(project_dir, harness_root, user_prompt);
+    let resumed = resume_session_id.is_some();
+    let effective_prompt = if wrap_with_harness_prompt {
+        build_harness_prompt(project_dir, harness_root, prompt_body)
+    } else {
+        prompt_body.to_string()
+    };
     let is_full_access = permission_mode != "supervised";
     let (clean_dir, clean_root, mcp_cfg_arg) = prepare_mcp_and_paths(project_dir, harness_root);
 
-    let startup_label = match driver {
-        "claude" => "Starting Claude Code (Cutroom MCP)...".to_string(),
-        "agy" => "Starting Antigravity CLI...".to_string(),
-        "gemini" => "Starting Gemini CLI...".to_string(),
-        "codex" => "Starting Codex CLI...".to_string(),
-        other => format!("Starting {other}..."),
+    let startup_label = match (driver, resumed) {
+        ("claude", true) => "Resuming Claude Code session (prompt cache warm)…".to_string(),
+        ("claude", false) => "Starting Claude Code (Cutroom MCP)...".to_string(),
+        ("agy", _) => "Starting Antigravity CLI...".to_string(),
+        ("gemini", _) => "Starting Gemini CLI...".to_string(),
+        ("codex", _) => "Starting Codex CLI...".to_string(),
+        (other, _) => format!("Starting {other}..."),
     };
     let _ = tx
         .send(AgentStreamEvent {
@@ -1012,6 +1298,8 @@ pub async fn stream_cli_agent_turn(
             elapsed_ms: started.elapsed().as_millis() as u64,
             output: None,
             ok: None,
+            usage: None,
+            resumed: Some(resumed),
         })
         .await;
 
@@ -1019,6 +1307,9 @@ pub async fn stream_cli_agent_turn(
     let mut cmd = match driver {
         "claude" => {
             let mut c = Command::new("claude");
+            if let Some(sid) = resume_session_id {
+                c.args(["--resume", sid]);
+            }
             c.args(["--mcp-config", &mcp_cfg_arg]);
             for d in workspace_dirs(&clean_root, harness_root) {
                 c.args(["--add-dir", &d]);
@@ -1033,7 +1324,7 @@ pub async fn stream_cli_agent_turn(
                 "stream-json",
                 "--verbose",
                 "-p",
-                &full_prompt,
+                &effective_prompt,
             ]);
             c
         }
@@ -1047,7 +1338,7 @@ pub async fn stream_cli_agent_turn(
             } else {
                 c.args(["--mode", "accept-edits"]);
             }
-            c.args(["--output-format", "stream-json", "-p", &full_prompt]);
+            c.args(["--output-format", "stream-json", "-p", &effective_prompt]);
             c
         }
         "gemini" => {
@@ -1059,7 +1350,7 @@ pub async fn stream_cli_agent_turn(
             } else {
                 Command::new("gemini")
             };
-            c.args(["-p", &full_prompt, "--approval-mode", mode_arg, "-o", "stream-json"]);
+            c.args(["-p", &effective_prompt, "--approval-mode", mode_arg, "-o", "stream-json"]);
             for d in workspace_dirs(&clean_root, harness_root) {
                 c.args(["--include-directories", &d]);
             }
@@ -1070,9 +1361,9 @@ pub async fn stream_cli_agent_turn(
         "codex" => {
             let mut c = Command::new("codex");
             if is_full_access {
-                c.args(["exec", "--full-auto", &full_prompt]);
+                c.args(["exec", "--full-auto", &effective_prompt]);
             } else {
-                c.args(["exec", &full_prompt]);
+                c.args(["exec", &effective_prompt]);
             }
             c
         }
@@ -1131,7 +1422,7 @@ pub async fn stream_cli_agent_turn(
     loop {
         tokio::select! {
             biased;
-            _ = &mut cancel_rx => {
+            _ = &mut *cancel_rx => {
                 cancelled = true;
                 let _ = child.kill().await;
                 let _ = child.wait().await;
@@ -1145,6 +1436,8 @@ pub async fn stream_cli_agent_turn(
                         elapsed_ms: started.elapsed().as_millis() as u64,
                         output: None,
                         ok: Some(false),
+                        usage: None,
+                        resumed: Some(resumed),
                     })
                     .await;
                 break;
@@ -1173,6 +1466,13 @@ pub async fn stream_cli_agent_turn(
             output: String::new(),
             stderr: "Cancelled by user".to_string(),
             duration_ms: started.elapsed().as_millis() as u64,
+            session_id: parse_state.session_id,
+            usage: if parse_state.usage.is_empty() {
+                None
+            } else {
+                Some(parse_state.usage)
+            },
+            resumed,
         });
     }
 
@@ -1194,33 +1494,19 @@ pub async fn stream_cli_agent_turn(
         String::new()
     };
 
-    let _ = tx
-        .send(AgentStreamEvent {
-            kind: "done".into(),
-            label: if ok {
-                "Done".into()
-            } else {
-                "Finished with error".into()
-            },
-            detail: if !ok && !stderr_str.is_empty() {
-                Some(truncate_str(&stderr_str, 240))
-            } else {
-                None
-            },
-            tool_name: None,
-            tool_id: None,
-            elapsed_ms: duration_ms,
-            output: Some(output_text.clone()),
-            ok: Some(ok),
-        })
-        .await;
-
     Ok(AgentTurnResult {
         ok,
         driver: driver.to_string(),
         output: output_text,
         stderr: stderr_str,
         duration_ms,
+        session_id: parse_state.session_id,
+        usage: if parse_state.usage.is_empty() {
+            None
+        } else {
+            Some(parse_state.usage)
+        },
+        resumed,
     })
 }
 
@@ -1232,11 +1518,38 @@ mod tests {
     fn parses_claude_stream_json_events() {
         let mut st = StreamParseState::default();
 
-        let init = r#"{"type":"system","subtype":"init","tools":[]}"#;
+        let init = r#"{"type":"system","subtype":"init","session_id":"sess_abc123","tools":[]}"#;
         let evs = parse_agent_stdout_line(init, true, 120, &mut st);
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].kind, "status");
         assert_eq!(evs[0].label, "Connected · Cutroom MCP tools ready");
+        assert_eq!(st.session_id.as_deref(), Some("sess_abc123"));
+
+        let res_line = r#"{"type":"result","session_id":"sess_abc123","result":"All set","total_cost_usd":0.042,"usage":{"input_tokens":1200,"cache_read_input_tokens":9800,"output_tokens":450}}"#;
+        let _ = parse_agent_stdout_line(res_line, true, 800, &mut st);
+        assert_eq!(st.usage.input_tokens, Some(1200));
+        assert_eq!(st.usage.cache_read_tokens, Some(9800));
+        assert_eq!(st.usage.output_tokens, Some(450));
+        assert_eq!(st.usage.total_cost_usd, Some(0.042));
+
+        // Verify session store resumes same driver and resets on model switch
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = std::env::temp_dir().join(format!("cutroom_sess_{}_{}", std::process::id(), nonce));
+        std::fs::create_dir_all(&tmp).unwrap();
+        save_driver_session(&tmp, "claude", Some("sess_abc123"));
+        assert_eq!(
+            load_resumable_session(&tmp, "claude").as_deref(),
+            Some("sess_abc123")
+        );
+        assert_eq!(load_resumable_session(&tmp, "gemini"), None);
+        save_driver_session(&tmp, "gemini", Some("gem_1"));
+        assert_eq!(load_resumable_session(&tmp, "claude"), None);
+        clear_driver_sessions(&tmp);
+        assert_eq!(load_resumable_session(&tmp, "gemini"), None);
+        let _ = std::fs::remove_dir_all(&tmp);
 
         let tool_call = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Checking project state and rendering."},{"type":"tool_use","name":"mcp__cutroom__cutroom_execute","input":{"project_dir":".","actions":[{"op":"read_skill","args":{"name":"hormozi-viral"}},{"op":"capture_url","args":{"url":"https://example.com"}},{"op":"write_overlay_scene","args":{"scene_id":"hero_card"}},{"op":"render_composite","args":{}}]}}]}}"#;
         let evs = parse_agent_stdout_line(tool_call, true, 450, &mut st);
