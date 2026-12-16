@@ -2981,6 +2981,10 @@ async fn auto_produce_api(
         apply_zooms: true,
         flip_horizontal: existing_plan.as_ref().map(|p| p.flip_horizontal).unwrap_or(false),
         caption_style: existing_plan.as_ref().and_then(|p| p.caption_style.clone()),
+        caption_suppress_ranges: existing_plan
+            .as_ref()
+            .map(|p| p.caption_suppress_ranges.clone())
+            .unwrap_or_default(),
         broll_clips: existing_plan.as_ref().map(|p| p.broll_clips.clone()).unwrap_or_default(),
         motion_overlays: existing_plan.as_ref().map(|p| p.motion_overlays.clone()).unwrap_or_default(),
         sfx_cues: existing_plan.as_ref().map(|p| p.sfx_cues.clone()).unwrap_or_default(),
@@ -3281,6 +3285,7 @@ async fn get_edit_plan_api(
         apply_zooms: true,
         flip_horizontal: false,
         caption_style: None,
+        caption_suppress_ranges: vec![],
         broll_clips: vec![],
         motion_overlays: vec![],
         sfx_cues: vec![],

@@ -525,8 +525,8 @@ export const StageViewport: React.FC<StageViewportProps> = ({
   const [localFrameY, setLocalFrameY] = useState<number>(0.5);
   const [localFrameFit, setLocalFrameFit] = useState<FrameFitMode>("fill");
 
-  // Optional toggle to inspect the baked MP4 when clean & synced; defaults to 60fps Live Canvas
-  const [preferBakedMp4, setPreferBakedMp4] = useState(false);
+  // Default to playing the finished rendered video whenever a fresh render exists (no confusing empty audio orb!)
+  const [preferBakedMp4, setPreferBakedMp4] = useState(true);
 
   // High-frequency 60fps local clock for buttery live compositor transforms/FX/captions
   const [liveClockMs, setLiveClockMs] = useState<number>(playheadMs);

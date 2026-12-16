@@ -8,7 +8,8 @@ export type CaptionPreset =
   | "karaoke-read"
   | "box-pill"
   | "viral-bounce"
-  | "minimal-clean";
+  | "minimal-clean"
+  | "editorial-sub";
 
 export type ColorGrade = "none" | "cinematic" | "moody" | "vibrant" | "warm";
 

@@ -78,8 +78,12 @@ Adapt your grammar to the format—never force every video into one mold:
 
 ---
 
-## 6. Safe Zones (9:16 vs 16:9)
+## 6. Safe Zones & Smart Caption Policy (Zero Double-Text Collisions)
 
+- **Smart Caption Policy (Never Burn Blindly):**
+  - **16:9 YouTube Explainers / Documentaries / Product Launches / Kinetic-Type Films:** Default **`burn_subtitles: false`**. Cutroom automatically exports a clean sidecar `.srt` (`renders/subtitles_*.srt`) for YouTube's CC toggle so animated motion graphics own the screen cleanly without doubling up text!
+  - **9:16 Talking-Head Reels / TikToks / UGC Ads:** Default **`burn_subtitles: true`** (mute-scrolling viewers rely on captions) — choose the right preset (`hormozi-pop`, `karaoke-read`, `box-pill`, `viral-bounce`, `minimal-clean`, `editorial-sub`), **AND** pass `caption_suppress_ranges: [{ start_ms, end_ms }]` over any full-screen title card, kinetic-type beat, or heavy text overlay so words NEVER double up!
+  - **Bespoke Typography:** You are NOT limited to ASS presets—when a piece calls for custom kinetic captions, set `burn_subtitles: false` and animate bespoke HTML/SVG typography synced to `words.json`. Always honor explicit user requests (*"no captions"* → `burn_subtitles: false`).
 - **Vertical `9:16` (1080×1920 — TikTok / Reels / Shorts):**
   - Keep primary visuals, hero labels, and captions inside **`y: 250px .. 1400px`** and **`x: 80px .. 920px`**.
   - Top `~250px` is covered by search/tabs; bottom `~510px` is covered by caption/username/audio; right `~140px` is covered by like/comment/share icons.

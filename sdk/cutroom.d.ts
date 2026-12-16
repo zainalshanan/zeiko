@@ -8,7 +8,8 @@ export type CaptionStyle =
   | "karaoke-read"
   | "box-pill"
   | "viral-bounce"
-  | "minimal-clean";
+  | "minimal-clean"
+  | "editorial-sub";
 
 export type VisualEffectKind =
   | "flash"
@@ -86,6 +87,8 @@ export interface EditPlan {
   flip_horizontal?: boolean;
   focus_x?: number;
   caption_style?: CaptionStyle;
+  /** Optional `[start_ms, end_ms]` windows where burned captions are suppressed to prevent double-text over kinetic type or title cards. */
+  caption_suppress_ranges?: Array<{ start_ms: number; end_ms: number }>;
   color_grade?: ColorGrade;
   /** Optional custom `.cube` 3D LUT path (relative to project dir or `assets/luts/`). */
   lut_file?: string;

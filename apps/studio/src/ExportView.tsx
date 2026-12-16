@@ -97,6 +97,7 @@ const CAPTION_OPTIONS: Array<{ id: CaptionPreset; label: string }> = [
   { id: "box-pill", label: "Pill" },
   { id: "viral-bounce", label: "Bounce" },
   { id: "minimal-clean", label: "Minimal" },
+  { id: "editorial-sub", label: "Editorial" },
 ];
 
 export const ExportView: React.FC<ExportViewProps> = ({

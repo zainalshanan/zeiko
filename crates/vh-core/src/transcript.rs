@@ -172,6 +172,7 @@ impl Transcript {
     /// - "box-pill"      : CapCut dark pill backdrop behind crisp captions
     /// - "viral-bounce"  : High-energy 1–2 word punchy bounce-in captions
     /// - "minimal-clean" : Refined Apple/documentary subtitle look
+    /// - "editorial-sub" : Subtle cinema/editorial lower-third subtitle bar (6 words, clean readability)
     /// Always auto-fits long words/URLs inside safe margins and bridges micro-gaps so captions never disappear!
     pub fn to_ass_styled(
         &self,
@@ -181,6 +182,37 @@ impl Transcript {
         max_words_per_cue: usize,
         preset_raw: &str,
     ) -> String {
+        self.to_ass_styled_filtered(brand, width, height, max_words_per_cue, preset_raw, &[])
+    }
+
+    /// Same as `to_ass_styled`, additionally omitting words inside any `(start_ms, end_ms)`
+    /// `suppress_ranges` window so burned captions never double up over kinetic typography or title cards.
+    pub fn to_ass_styled_filtered(
+        &self,
+        brand: &BrandConfig,
+        width: u32,
+        height: u32,
+        max_words_per_cue: usize,
+        preset_raw: &str,
+        suppress_ranges: &[(u64, u64)],
+    ) -> String {
+        if !suppress_ranges.is_empty() {
+            let mut filtered = self.clone();
+            for w in &mut filtered.words {
+                let mid = (w.start_ms + w.end_ms) / 2;
+                if suppress_ranges.iter().any(|(s, e)| mid >= *s && mid <= *e) {
+                    w.cut = true;
+                }
+            }
+            return filtered.to_ass_styled_filtered(
+                brand,
+                width,
+                height,
+                max_words_per_cue,
+                preset_raw,
+                &[],
+            );
+        }
         let preset = preset_raw.trim().to_lowercase();
         let (eff_max_words, base_fs_1080, uppercase, border_style, outline_w, shadow_d, pos_y_ratio, accent_hex) =
             match preset.as_str() {
@@ -223,6 +255,16 @@ impl Transcript {
                     2u32,
                     0.84_f64,
                     "#E2E8F0",
+                ),
+                "editorial-sub" | "editorial" | "cinema" => (
+                    6usize,
+                    46.0_f64,
+                    false,
+                    3u32,
+                    10u32,
+                    0u32,
+                    0.88_f64,
+                    "#F8FAFC",
                 ),
                 _ => (
                     // "karaoke-read" / default reading highlight
@@ -548,5 +590,17 @@ mod tests {
         assert!(ass.contains("[V4+ Styles]"));
         assert!(ass.contains("VIDEOHARNESS."));
         assert!(ass.contains("\\c&H"));
+
+        // Suppressing 3000..5500ms omits "This is VideoHarness." so kinetic typography never doubles up
+        let filtered = t.to_ass_styled_filtered(
+            &BrandConfig::default(),
+            1920,
+            1080,
+            6,
+            "editorial-sub",
+            &[(3000, 5500)],
+        );
+        assert!(!filtered.contains("VideoHarness."));
+        assert!(filtered.contains("hello"));
     }
 }

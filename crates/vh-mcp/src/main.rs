@@ -246,7 +246,7 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
                     "export_otio"
                 ],
                 "presets": {
-                    "caption_styles": ["hormozi-pop", "karaoke-read", "box-pill", "viral-bounce", "minimal-clean"],
+                    "caption_styles": ["hormozi-pop", "karaoke-read", "box-pill", "viral-bounce", "minimal-clean", "editorial-sub"],
                     "visual_effects": ["flash", "bw-punch", "shake", "whip-zoom", "vignette", "film-grain", "rgb-split", "blur-focus", "letterbox", "punch-cut"],
                     "color_grades": ["cinematic", "moody", "vibrant", "warm"],
                     "broll_layouts": ["fullscreen", "split-top", "pip-corner", "card-top"],

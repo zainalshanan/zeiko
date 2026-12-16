@@ -45,6 +45,7 @@ interface TimelineStripProps {
   musicFile?: string | null;
   musicVolume?: number;
   hasRenderedVideo?: boolean;
+  burnSubtitles?: boolean;
   remixingAudio?: boolean;
   onQuickRemixAudio?: (musicVolume: number) => void;
   onDirectItem?: (pin: DirectorContextPin) => void;
@@ -150,6 +151,7 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
   musicFile,
   musicVolume,
   hasRenderedVideo,
+  burnSubtitles,
   remixingAudio,
   onQuickRemixAudio,
   onDirectItem,
@@ -496,6 +498,7 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
     : null;
 
   const clipDisplayName = sourceFilename ? shortClipName(sourceFilename) : "Main Video";
+  const sourceIsAudio = Boolean(sourceFilename && /\.(wav|mp3|m4a|ogg|aac|flac)$/i.test(sourceFilename));
   const effectiveWaveBars = waveformBars && waveformBars.length > 0 ? waveformBars : WAVEFORM_BARS;
   const hasRealWave = Boolean(waveformBars && waveformBars.length > 0);
   const draftStoryboardScenes = useMemo(() => {
@@ -504,6 +507,8 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
     if (brollClips.length >= storyboardScenes.length) return [];
     return storyboardScenes;
   }, [storyboardScenes, brollClips.length]);
+  const hasVisualScenes = brollClips.length > 0 || motionOverlays.length > 0 || draftStoryboardScenes.length > 0;
+  const showSecondaryAudioLane = Boolean(musicFile) || sfxCues.length > 0 || effects.length > 0;
 
   const handleDirectSelected = () => {
     if (!activeSelection || !onDirectItem) return;
@@ -719,6 +724,20 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
             </div>
           ) : (
             <div className="tl-stats">
+              {onUpdateEditPlan && typeof burnSubtitles === "boolean" && (
+                <button
+                  type="button"
+                  className={`tl-cap-toggle ${burnSubtitles ? "is-on" : ""}`}
+                  onClick={() => onUpdateEditPlan({ burn_subtitles: !burnSubtitles }, true)}
+                  title={
+                    burnSubtitles
+                      ? "Burned-in captions ON (click to turn off — sidecar .srt is always exported)"
+                      : "Burned-in captions OFF (sidecar .srt still exported; click to burn captions into video)"
+                  }
+                >
+                  CC {burnSubtitles ? "On" : "Off"}
+                </button>
+              )}
               {musicFile && onUpdateEditPlan && (
                 <div className="tl-music-quick" title={`Music bed: ${shortClipName(musicFile)} — adjust volume & remix audio in ~2s without re-rendering video`}>
                   <span className="tl-music-lbl">Music {Math.round((musicVolume ?? 0.16) * 100)}%</span>
@@ -798,9 +817,9 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
           </div>
         </div>
 
-        {/* Lane 1: Video & Cuts (Click empty clip track deselects overlays/zooms) */}
+        {/* Row 1 (TOP): Scenes / Video — NEVER puts a .wav audio file under Video! */}
         <div className="tl-row">
-          <div className="tl-label">Video</div>
+          <div className="tl-label">{sourceIsAudio ? "Scenes" : "Video"}</div>
           <div
             className="tl-lane"
             onPointerDown={(e) => handleTrackPointerDown(e, true)}
@@ -808,128 +827,21 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
             onPointerUp={finishTrackScrub}
             onPointerCancel={finishTrackScrub}
           >
-            {aRollSpanMs > 0 && (
+            {!sourceIsAudio && aRollSpanMs > 0 && !hasVisualScenes && (
               <div
                 className={`tl-aroll-bar ${activeSelection === null ? "is-base-active" : ""}`}
                 style={{ left: "0%", width: pct(aRollSpanMs) }}
               >
-                <div className={`tl-waveform ${hasRealWave ? "is-real" : ""}`} aria-hidden="true">
-                  {effectiveWaveBars.map((h, idx) => (
-                    <span key={idx} className="tl-wave-bar" style={{ height: `${h}%` }} />
-                  ))}
-                </div>
                 <span className="tl-aroll-name">{clipDisplayName}</span>
               </div>
             )}
-            {cutWords.map((w) => (
-              <div
-                key={w.id}
-                className="tl-cut-mark"
-                style={{
-                  left: pct(w.start_ms),
-                  width: widthPct(Math.max(160, w.end_ms - w.start_ms), 0.45),
-                }}
-                title={`Cut: "${w.text}" (${formatTimecode(w.start_ms)})`}
-              />
-            ))}
-          </div>
-        </div>
-
-        {/* Lane 2: Zoom (Header '+' Button + Draggable/Resizable Violet Camtasia Pills) */}
-        <div className="tl-row">
-          <div className="tl-label tl-label-with-btn">
-            <span>Zoom</span>
-            {onAddZoomAtPlayhead && (
-              <button
-                type="button"
-                className="tl-lane-add-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onAddZoomAtPlayhead();
-                }}
-                title="Add smooth camera zoom at playhead"
-                aria-label="Add zoom at playhead"
-              >
-                +
-              </button>
+            {sourceIsAudio && !hasVisualScenes && (
+              <div className="tl-empty-hint">
+                {hasRenderedVideo
+                  ? "Rendered video ready · Press C on the frame to direct any edit"
+                  : "Scenes appear here live as the Director builds your video"}
+              </div>
             )}
-          </div>
-          <div
-            ref={cameraLaneRef}
-            className="tl-lane"
-            onPointerDown={(e) => handleTrackPointerDown(e, true)}
-            onPointerMove={handleTrackPointerMove}
-            onPointerUp={finishTrackScrub}
-            onPointerCancel={finishTrackScrub}
-          >
-            {orderedZooms.map(({ kf, idx }, orderIdx) => {
-              const isDraggingThis = activeZoomDrag?.idx === idx;
-              const startMs = isDraggingThis ? activeZoomDrag.startMs : kf.start_ms;
-              const endMs = isDraggingThis ? activeZoomDrag.endMs : kf.end_ms;
-              const selected = isSelected("zoom", idx);
-              return (
-                <div
-                  key={idx}
-                  role="button"
-                  tabIndex={0}
-                  className={`tl-block zoom ${selected ? "selected is-selected" : ""} ${
-                    isDraggingThis ? "dragging" : ""
-                  }`}
-                  style={{
-                    left: pct(startMs),
-                    width: widthPct(Math.max(MIN_ZOOM_MS, endMs - startMs), 3.2),
-                  }}
-                  title={`Zoom #${orderIdx + 1}: ${kf.scale.toFixed(2)}× (${formatSecShort(
-                    startMs
-                  )}–${formatSecShort(endMs)}) · Click to edit, drag to slide, drag edges to resize`}
-                  onPointerDown={(e) => startZoomDrag(idx, kf, "move", e)}
-                  onPointerMove={moveZoomDrag}
-                  onPointerUp={finishZoomDrag}
-                  onPointerCancel={finishZoomDrag}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      const holdMs = Math.round(
-                        startMs + Math.min(480, Math.max(120, (endMs - startMs) * 0.4))
-                      );
-                      selectItem({ kind: "zoom", index: idx });
-                      onSeekMs(holdMs);
-                    }
-                  }}
-                >
-                  <span
-                    className="tl-zoom-handle left"
-                    title="Drag to adjust zoom start"
-                    onPointerDown={(e) => startZoomDrag(idx, kf, "resize-left", e)}
-                    onPointerMove={moveZoomDrag}
-                    onPointerUp={finishZoomDrag}
-                    onPointerCancel={finishZoomDrag}
-                  />
-                  <span className="tl-zoom-label">{kf.scale.toFixed(2)}×</span>
-                  <span
-                    className="tl-zoom-handle right"
-                    title="Drag to adjust zoom end"
-                    onPointerDown={(e) => startZoomDrag(idx, kf, "resize-right", e)}
-                    onPointerMove={moveZoomDrag}
-                    onPointerUp={finishZoomDrag}
-                    onPointerCancel={finishZoomDrag}
-                  />
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Lane 3: B-Roll & Motion */}
-        <div className="tl-row">
-          <div className="tl-label">B-Roll</div>
-          <div
-            className="tl-lane"
-            onPointerDown={(e) => handleTrackPointerDown(e, true)}
-            onPointerMove={handleTrackPointerMove}
-            onPointerUp={finishTrackScrub}
-            onPointerCancel={finishTrackScrub}
-          >
             {draftStoryboardScenes.map((sc, i) => (
               <button
                 key={`sb-${sc.id || i}`}
@@ -971,7 +883,7 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
                     left: pct(b.start_ms),
                     width: widthPct(Math.max(500, b.end_ms - b.start_ms), 3.4),
                   }}
-                  title={`B-Roll (${layoutShortLabel(b.layout)}): ${shortClipName(
+                  title={`Scene / B-Roll (${layoutShortLabel(b.layout)}): ${shortClipName(
                     b.file
                   )} · ${formatSecShort(b.start_ms)}–${formatSecShort(b.end_ms)}`}
                   onPointerDown={(e) => e.stopPropagation()}
@@ -1015,9 +927,96 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
           </div>
         </div>
 
-        {/* Lane 4: Audio & FX */}
+        {/* Conditional Zoom Lane — only rendered when the project actually uses zooms (no dead empty rows!) */}
+        {zooms.length > 0 && (
+          <div className="tl-row">
+            <div className="tl-label tl-label-with-btn">
+              <span>Zoom</span>
+              {onAddZoomAtPlayhead && (
+                <button
+                  type="button"
+                  className="tl-lane-add-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onAddZoomAtPlayhead();
+                  }}
+                  title="Add smooth camera zoom at playhead"
+                  aria-label="Add zoom at playhead"
+                >
+                  +
+                </button>
+              )}
+            </div>
+            <div
+              ref={cameraLaneRef}
+              className="tl-lane"
+              onPointerDown={(e) => handleTrackPointerDown(e, true)}
+              onPointerMove={handleTrackPointerMove}
+              onPointerUp={finishTrackScrub}
+              onPointerCancel={finishTrackScrub}
+            >
+              {orderedZooms.map(({ kf, idx }, orderIdx) => {
+                const isDraggingThis = activeZoomDrag?.idx === idx;
+                const startMs = isDraggingThis ? activeZoomDrag.startMs : kf.start_ms;
+                const endMs = isDraggingThis ? activeZoomDrag.endMs : kf.end_ms;
+                const selected = isSelected("zoom", idx);
+                return (
+                  <div
+                    key={idx}
+                    role="button"
+                    tabIndex={0}
+                    className={`tl-block zoom ${selected ? "selected is-selected" : ""} ${
+                      isDraggingThis ? "dragging" : ""
+                    }`}
+                    style={{
+                      left: pct(startMs),
+                      width: widthPct(Math.max(MIN_ZOOM_MS, endMs - startMs), 3.2),
+                    }}
+                    title={`Zoom #${orderIdx + 1}: ${kf.scale.toFixed(2)}× (${formatSecShort(
+                      startMs
+                    )}–${formatSecShort(endMs)}) · Click to edit, drag to slide, drag edges to resize`}
+                    onPointerDown={(e) => startZoomDrag(idx, kf, "move", e)}
+                    onPointerMove={moveZoomDrag}
+                    onPointerUp={finishZoomDrag}
+                    onPointerCancel={finishZoomDrag}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        const holdMs = Math.round(
+                          startMs + Math.min(480, Math.max(120, (endMs - startMs) * 0.4))
+                        );
+                        selectItem({ kind: "zoom", index: idx });
+                        onSeekMs(holdMs);
+                      }
+                    }}
+                  >
+                    <span
+                      className="tl-zoom-handle left"
+                      title="Drag to adjust zoom start"
+                      onPointerDown={(e) => startZoomDrag(idx, kf, "resize-left", e)}
+                      onPointerMove={moveZoomDrag}
+                      onPointerUp={finishZoomDrag}
+                      onPointerCancel={finishZoomDrag}
+                    />
+                    <span className="tl-zoom-label">{kf.scale.toFixed(2)}×</span>
+                    <span
+                      className="tl-zoom-handle right"
+                      title="Drag to adjust zoom end"
+                      onPointerDown={(e) => startZoomDrag(idx, kf, "resize-right", e)}
+                      onPointerMove={moveZoomDrag}
+                      onPointerUp={finishZoomDrag}
+                      onPointerCancel={finishZoomDrag}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Row 2 (BOTTOM): Voice / Audio Waveform + Word Cuts (standard NLE audio position!) */}
         <div className="tl-row">
-          <div className="tl-label">Audio &amp; FX</div>
+          <div className="tl-label">{sourceIsAudio ? "Voice" : "Audio"}</div>
           <div
             className="tl-lane"
             onPointerDown={(e) => handleTrackPointerDown(e, true)}
@@ -1025,71 +1024,110 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
             onPointerUp={finishTrackScrub}
             onPointerCancel={finishTrackScrub}
           >
-            {musicFile && (
+            {aRollSpanMs > 0 && (
               <div
-                className="tl-music-bed"
-                style={{ left: "0%", width: "100%" }}
-                title={`Background music: ${shortClipName(musicFile)} (${Math.round((musicVolume ?? 0.16) * 100)}%) — Click to ask Director to adjust or swap`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDirectItem?.({
-                    id: `music-${Date.now()}`,
-                    kind: "music",
-                    timeMs: displayPlayheadMs,
-                    label: `Music: ${shortClipName(musicFile)}`,
-                    file: musicFile,
-                    detail: `volume=${(musicVolume ?? 0.16).toFixed(2)}`,
-                  });
-                }}
+                className={`tl-aroll-bar is-audio-wave ${activeSelection === null ? "is-base-active" : ""}`}
+                style={{ left: "0%", width: pct(aRollSpanMs) }}
               >
-                <span className="tl-music-bed-label">♪ {shortClipName(musicFile)} ({Math.round((musicVolume ?? 0.16) * 100)}%)</span>
+                <div className={`tl-waveform ${hasRealWave ? "is-real" : ""}`} aria-hidden="true">
+                  {effectiveWaveBars.map((h, idx) => (
+                    <span key={idx} className="tl-wave-bar" style={{ height: `${h}%` }} />
+                  ))}
+                </div>
+                <span className="tl-aroll-name">{clipDisplayName}</span>
               </div>
             )}
-            {sfxCues.map((s, i) => {
-              const selected = isSelected("sfx", i);
-              const label = s.kind.replace(/_real$/i, "");
-              return (
-                <button
-                  key={`sfx-${i}`}
-                  type="button"
-                  className={`tl-chip sfx ${selected ? "is-selected" : ""}`}
-                  style={{ left: pct(s.at_ms) }}
-                  title={`SFX: ${label} @ ${formatSecShort(s.at_ms)}`}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    selectItem({ kind: "sfx", index: i });
-                    onSeekMs(s.at_ms);
-                  }}
-                >
-                  <span className="tl-chip-text">{label.replace(/_/g, " ")}</span>
-                </button>
-              );
-            })}
-            {effects.map((fx, i) => {
-              const selected = isSelected("fx", i);
-              return (
-                <button
-                  key={`fx-${i}`}
-                  type="button"
-                  className={`tl-chip fx ${selected ? "is-selected" : ""}`}
-                  style={{ left: pct(fx.at_ms) }}
-                  title={`FX: ${fx.kind} @ ${formatSecShort(fx.at_ms)}${
-                    fx.duration_ms ? ` (${fx.duration_ms}ms)` : ""
-                  }`}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    selectItem({ kind: "fx", index: i });
-                    onSeekMs(fx.at_ms);
-                  }}
-                >
-                  <span className="tl-chip-text">{fx.kind}</span>
-                </button>
-              );
-            })}
+            {cutWords.map((w) => (
+              <div
+                key={w.id}
+                className="tl-cut-mark"
+                style={{
+                  left: pct(w.start_ms),
+                  width: widthPct(Math.max(160, w.end_ms - w.start_ms), 0.45),
+                }}
+                title={`Cut: "${w.text}" (${formatTimecode(w.start_ms)})`}
+              />
+            ))}
           </div>
         </div>
+
+        {/* Conditional Music & SFX Row — only shown when music, SFX, or FX exist */}
+        {showSecondaryAudioLane && (
+          <div className="tl-row">
+            <div className="tl-label">Music &amp; FX</div>
+            <div
+              className="tl-lane"
+              onPointerDown={(e) => handleTrackPointerDown(e, true)}
+              onPointerMove={handleTrackPointerMove}
+              onPointerUp={finishTrackScrub}
+              onPointerCancel={finishTrackScrub}
+            >
+              {musicFile && (
+                <div
+                  className="tl-music-bed"
+                  style={{ left: "0%", width: "100%" }}
+                  title={`Background music: ${shortClipName(musicFile)} (${Math.round((musicVolume ?? 0.16) * 100)}%) — Click to ask Director to adjust or swap`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDirectItem?.({
+                      id: `music-${Date.now()}`,
+                      kind: "music",
+                      timeMs: displayPlayheadMs,
+                      label: `Music: ${shortClipName(musicFile)}`,
+                      file: musicFile,
+                      detail: `volume=${(musicVolume ?? 0.16).toFixed(2)}`,
+                    });
+                  }}
+                >
+                  <span className="tl-music-bed-label">♪ {shortClipName(musicFile)} ({Math.round((musicVolume ?? 0.16) * 100)}%)</span>
+                </div>
+              )}
+              {sfxCues.map((s, i) => {
+                const selected = isSelected("sfx", i);
+                const label = s.kind.replace(/_real$/i, "");
+                return (
+                  <button
+                    key={`sfx-${i}`}
+                    type="button"
+                    className={`tl-chip sfx ${selected ? "is-selected" : ""}`}
+                    style={{ left: pct(s.at_ms) }}
+                    title={`SFX: ${label} @ ${formatSecShort(s.at_ms)}`}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      selectItem({ kind: "sfx", index: i });
+                      onSeekMs(s.at_ms);
+                    }}
+                  >
+                    <span className="tl-chip-text">{label.replace(/_/g, " ")}</span>
+                  </button>
+                );
+              })}
+              {effects.map((fx, i) => {
+                const selected = isSelected("fx", i);
+                return (
+                  <button
+                    key={`fx-${i}`}
+                    type="button"
+                    className={`tl-chip fx ${selected ? "is-selected" : ""}`}
+                    style={{ left: pct(fx.at_ms) }}
+                    title={`FX: ${fx.kind} @ ${formatSecShort(fx.at_ms)}${
+                      fx.duration_ms ? ` (${fx.duration_ms}ms)` : ""
+                    }`}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      selectItem({ kind: "fx", index: i });
+                      onSeekMs(fx.at_ms);
+                    }}
+                  >
+                    <span className="tl-chip-text">{fx.kind}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Hover hairline + Unified Single Crisp White Vertical Playhead spanning ruler + all 4 lanes */}
         <div className="tl-playhead-overlay" aria-hidden="true">

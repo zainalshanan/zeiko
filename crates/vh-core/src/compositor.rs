@@ -81,6 +81,12 @@ fn default_fx_dur() -> u64 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaptionSuppressRange {
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MasterRenderRequest {
     pub source_file: String,
     #[serde(default = "default_aspect")]
@@ -97,9 +103,12 @@ pub struct MasterRenderRequest {
     /// Mirror / flip the camera horizontally (hflip) — fixes webcam selfie-mirror feel!
     #[serde(default)]
     pub flip_horizontal: bool,
-    /// CapCut-style caption preset: "hormozi-pop" | "karaoke-read" | "box-pill" | "viral-bounce" | "minimal-clean"
+    /// CapCut-style caption preset: "hormozi-pop" | "karaoke-read" | "box-pill" | "viral-bounce" | "minimal-clean" | "editorial-sub"
     #[serde(default)]
     pub caption_style: Option<String>,
+    /// Optional `[start_ms, end_ms]` windows where burned captions are muted (prevents doubling up over kinetic typography or title cards!)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub caption_suppress_ranges: Vec<CaptionSuppressRange>,
     #[serde(default)]
     pub broll_clips: Vec<BrollPlacement>,
     #[serde(default)]
@@ -583,7 +592,11 @@ pub async fn render_master_mp4(
         _ => (vec![], None),
     };
 
-    // 2. Write CapCut-styled auto-fit .ass file for exact output resolution
+    // 2. Always export a clean sidecar .srt (toggleable CC on YouTube/editorial) and optionally burn styled .ass captions
+    if let Some(t) = &effective_transcript {
+        let srt_p = renders_dir.join(format!("subtitles_{aspect_slug}.srt"));
+        let _ = fs::write(&srt_p, t.to_srt(cfg.providers.asr.options.max_words_per_caption));
+    }
     let ass_path: Option<PathBuf> = if req.burn_subtitles {
         if let Some(t) = &effective_transcript {
             let p = renders_dir.join(format!("subtitles_{aspect_slug}.ass"));
@@ -593,7 +606,16 @@ pub async fn render_master_mp4(
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(&brand.captions.style);
-            fs::write(&p, t.to_ass_styled(brand, out_w, out_h, max_w, style_name))?;
+            let suppress: Vec<(u64, u64)> = req
+                .caption_suppress_ranges
+                .iter()
+                .filter(|r| r.end_ms > r.start_ms)
+                .map(|r| (r.start_ms, r.end_ms))
+                .collect();
+            fs::write(
+                &p,
+                t.to_ass_styled_filtered(brand, out_w, out_h, max_w, style_name, &suppress),
+            )?;
             Some(p)
         } else {
             None

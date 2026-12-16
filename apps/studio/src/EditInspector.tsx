@@ -103,6 +103,7 @@ const CAPTION_CARDS: Array<{ id: CaptionPreset; label: string; desc: string }> =
   { id: "box-pill", label: "Pill", desc: "Words on a frosted pill" },
   { id: "viral-bounce", label: "Bounce", desc: "Two words at a time" },
   { id: "minimal-clean", label: "Minimal", desc: "Understated lower line" },
+  { id: "editorial-sub", label: "Editorial", desc: "Subtle cinema lower bar" },
 ];
 
 const BROLL_LAYOUTS: Array<{ id: BrollLayout; label: string; glyph: React.CSSProperties[] }> = [

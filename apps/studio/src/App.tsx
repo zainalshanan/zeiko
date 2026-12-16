@@ -2699,6 +2699,7 @@ export const App: React.FC = () => {
                 musicFile={editPlan.music_file}
                 musicVolume={editPlan.music_volume}
                 hasRenderedVideo={Boolean(masterUrl)}
+                burnSubtitles={editPlan.burn_subtitles}
                 remixingAudio={remixingAudio}
                 onQuickRemixAudio={(v) => void handleQuickRemixAudio(v)}
                 onDirectItem={handlePinToDirector}
