@@ -1,5 +1,5 @@
 //! Cutroom-managed MCP integrations (`integrations.json` at the harness root) plus read-only
-//! detection of MCP servers the user already configured in Claude Code / Gemini CLI.
+//! detection of MCP servers the user already configured in Claude Code / Antigravity CLI.
 //!
 //! Managed servers are merged into the per-project `mcp-config.json` handed to every agent run,
 //! so connecting an image/video generator once makes it available to the AI Director everywhere.
@@ -212,7 +212,7 @@ fn read_json(path: &Path) -> Option<Value> {
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
 }
 
-/// MCP servers configured in the user's Claude Code and Gemini CLI settings (names only).
+/// MCP servers configured in the user's Claude Code and Antigravity CLI settings (names only).
 pub fn detect_external_mcp_servers(harness_root: &Path) -> Vec<DetectedMcpServer> {
     let mut out = Vec::new();
     let home = std::env::var_os("USERPROFILE")
@@ -232,8 +232,13 @@ pub fn detect_external_mcp_servers(harness_root: &Path) -> Vec<DetectedMcpServer
                 }
             }
         }
-        if let Some(cfg) = read_json(&home.join(".gemini").join("settings.json")) {
-            push_servers(&mut out, cfg.get("mcpServers"), "Gemini CLI");
+        for rel in [
+            home.join(".gemini").join("antigravity-cli").join("settings.json"),
+            home.join(".gemini").join("antigravity").join("mcp_config.json"),
+        ] {
+            if let Some(cfg) = read_json(&rel) {
+                push_servers(&mut out, cfg.get("mcpServers"), "Antigravity CLI");
+            }
         }
     }
     if let Some(cfg) = read_json(&harness_root.join(".mcp.json")) {

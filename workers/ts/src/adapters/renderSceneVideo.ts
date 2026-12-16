@@ -94,6 +94,15 @@ export async function runRenderSceneVideo(req: WorkerRequest): Promise<WorkerRes
         .replaceAll("#", "%23")
         .replaceAll("?", "%3F");
 
+    const layoutWarnings: string[] = [];
+    const seenWarnings = new Set<string>();
+    const pushWarn = (msg: string) => {
+      if (!seenWarnings.has(msg) && layoutWarnings.length < 16) {
+        seenWarnings.add(msg);
+        layoutWarnings.push(msg);
+      }
+    };
+
     const browser = await chromium.launch({ headless: true });
     try {
       const context = await browser.newContext({
@@ -113,6 +122,60 @@ export async function runRenderSceneVideo(req: WorkerRequest): Promise<WorkerRes
           const w = window as unknown as { __VH_SEEK__?: (frame: number) => void };
           if (typeof w.__VH_SEEK__ === "function") w.__VH_SEEK__(n);
         }, frameIdx);
+
+        // Automated DOM layout QA: catches text overflowing boxes, viewport clipping, broken images & 9:16 safe-zone collisions!
+        const frameIssues = await page.evaluate(
+          ({ vw, vh, fIdx }: { vw: number; vh: number; fIdx: number }) => {
+            const issues: string[] = [];
+            const isVertical = vh > vw;
+            const safeBottom = isVertical ? Math.round(vh * 0.74) : vh;
+            const safeRight = isVertical ? Math.round(vw * 0.87) : vw;
+
+            for (const img of Array.from(document.images)) {
+              if (img.complete && img.naturalWidth === 0) {
+                issues.push(`Frame ${fIdx}: broken image (${img.getAttribute("src") || "unknown"})`);
+              }
+            }
+
+            let visibleVisuals = document.querySelectorAll("canvas, svg, img, video").length;
+            for (const el of Array.from(document.querySelectorAll("*"))) {
+              const style = window.getComputedStyle(el);
+              if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") < 0.05) {
+                continue;
+              }
+              const rect = el.getBoundingClientRect();
+              if (rect.width < 2 || rect.height < 2) continue;
+
+              const directText = Array.from(el.childNodes)
+                .filter((n) => n.nodeType === Node.TEXT_NODE)
+                .map((n) => (n.textContent || "").trim())
+                .join(" ")
+                .trim();
+              if (!directText) continue;
+              visibleVisuals++;
+
+              const snippet = directText.length > 36 ? directText.slice(0, 33) + "…" : directText;
+              if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 4) {
+                issues.push(`Frame ${fIdx}: text overflows container ("${snippet}") — widen box or reduce font-size`);
+              }
+              if (rect.left < -4 || rect.right > vw + 4 || rect.top < -4 || rect.bottom > vh + 4) {
+                issues.push(`Frame ${fIdx}: text clipped outside viewport ("${snippet}")`);
+              } else if (isVertical && (rect.bottom > safeBottom || rect.right > safeRight)) {
+                if (rect.bottom > vh - 360) {
+                  issues.push(`Frame ${fIdx}: text enters 9:16 bottom UI safe-zone ("${snippet}")`);
+                }
+              }
+            }
+
+            if (visibleVisuals === 0) {
+              issues.push(`Frame ${fIdx}: appears blank (no visible text, SVG, canvas, or image)`);
+            }
+            return issues.slice(0, 6);
+          },
+          { vw: width, vh: height, fIdx: frameIdx },
+        );
+        for (const w of frameIssues) pushWarn(w);
+
         await page.screenshot({
           path: path.join(tmpPreviewDir, `p_${i}.png`),
           type: "png",
@@ -156,8 +219,9 @@ export async function runRenderSceneVideo(req: WorkerRequest): Promise<WorkerRes
         width,
         height,
         fps,
+        layout_warnings: layoutWarnings,
       },
-      warnings: [],
+      warnings: layoutWarnings,
     };
   }
   const scenesDir = path.join(cleanProjectDir, "scenes");

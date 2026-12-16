@@ -42,7 +42,9 @@ import {
   type CaptionPreset,
   type ChatMsg,
   type CliAgent,
+  type DirectorContextPin,
   type EditPlan,
+  type EditPlanVersion,
   type EnvTool,
   type ProjectFiles,
   type ProjectSnap,
@@ -188,11 +190,26 @@ export const App: React.FC = () => {
   const [doctor, setDoctor] = useState<Record<string, EnvTool>>({});
   const [agents, setAgents] = useState<CliAgent[]>([]);
   const [activeAgent, setActiveAgent] = useState<string>("claude");
+  const [agentModels, setAgentModels] = useState<Record<string, string>>(() => ({
+    claude: readPref("cutroom.agentModel.claude", ""),
+    agy: readPref("cutroom.agentModel.agy", ""),
+    codex: readPref("cutroom.agentModel.codex", ""),
+  }));
+  const [agentEfforts, setAgentEfforts] = useState<Record<string, string>>(() => ({
+    claude: readPref("cutroom.agentEffort.claude", ""),
+    agy: readPref("cutroom.agentEffort.agy", ""),
+    codex: readPref("cutroom.agentEffort.codex", ""),
+  }));
   const [agentPermissionMode, setAgentPermissionMode] = useState<PermissionMode>(() =>
     readPref<PermissionMode>("cutroom.permissionMode", "full-access")
   );
   const [defaultAgent, setDefaultAgent] = useState<string>(() => readPref("cutroom.defaultAgent", ""));
   const [view, setView] = useState<AppView>("project");
+  const [waveformBars, setWaveformBars] = useState<number[]>([]);
+  const [editVersions, setEditVersions] = useState<EditPlanVersion[]>([]);
+  const [directorPin, setDirectorPin] = useState<DirectorContextPin | null>(null);
+  const [focusComposerSeq, setFocusComposerSeq] = useState<number>(0);
+  const [remixingAudio, setRemixingAudio] = useState<boolean>(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("ai");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readPref("cutroom.sidebar", "open") === "collapsed");
   const [rightTab, setRightTab] = useState<"director" | "properties">("director");
@@ -274,6 +291,7 @@ export const App: React.FC = () => {
   const [chatBusy, setChatBusy] = useState(false);
   const [liveSteps, setLiveSteps] = useState<AgentActivityStep[]>([]);
   const [liveStatus, setLiveStatus] = useState("");
+  const [liveDriver, setLiveDriver] = useState<string | undefined>(undefined);
   const [liveElapsedSec, setLiveElapsedSec] = useState(0);
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [queuedPrompts, setQueuedPrompts] = useState<string[]>([]);
@@ -284,6 +302,7 @@ export const App: React.FC = () => {
   const scaleSaveTimerRef = useRef<number | null>(null);
   const agentAbortRef = useRef<AbortController | null>(null);
   const liveStepsRef = useRef<AgentActivityStep[]>([]);
+  const liveStartedAtRef = useRef<number>(0);
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -347,7 +366,12 @@ export const App: React.FC = () => {
         ags.find((a) => a.available);
       if (pick) {
         setActiveAgent(pick.id);
-        setDefaultAgent((cur) => cur || pick.id);
+        setDefaultAgent((cur) => {
+          const valid = cur && ags.some((a) => a.id === cur);
+          if (valid) return cur;
+          writePref("cutroom.defaultAgent", pick.id);
+          return pick.id;
+        });
       }
       if (!activeNameRef.current) {
         const last = readPref("cutroom.lastProject", "");
@@ -480,6 +504,14 @@ export const App: React.FC = () => {
         if (activeNameRef.current === name) setAssetReview(Array.isArray(d?.assets) ? d.assets : []);
       })
       .catch(() => {});
+    fetch(`${API}/api/projects/${encodeURIComponent(name)}/versions`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (activeNameRef.current === name) {
+          setEditVersions(Array.isArray(d?.versions) ? (d.versions as EditPlanVersion[]) : []);
+        }
+      })
+      .catch(() => {});
     const nextZooms = (zoomRes.keyframes ?? []) as ZoomKeyframe[];
     zoomKeyframesRef.current = nextZooms;
     setZoomKeyframes(nextZooms);
@@ -525,6 +557,85 @@ export const App: React.FC = () => {
     }
   };
 
+  // Load real audio waveform for the active source file (0 AI tokens, computed locally via FFmpeg)
+  useEffect(() => {
+    if (!activeName || !selectedSourceFile) {
+      setWaveformBars([]);
+      return;
+    }
+    let cancelled = false;
+    fetch(
+      `${API}/api/projects/${encodeURIComponent(activeName)}/waveform?file=${encodeURIComponent(selectedSourceFile)}&bars=112`
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && Array.isArray(d?.bars)) {
+          setWaveformBars(d.bars as number[]);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeName, selectedSourceFile]);
+
+  // Passive Live Timeline Sync while AI Director is working (0 AI tokens — watches files on disk every 2.5s)
+  useEffect(() => {
+    if (!chatBusy || !activeName) return;
+    const proj = activeName;
+    const id = window.setInterval(() => {
+      if (activeNameRef.current !== proj) return;
+      void loadProject(proj, { forceRefreshMaster: false, resetDirty: false }).catch(() => {});
+    }, 2500);
+    return () => window.clearInterval(id);
+  }, [chatBusy, activeName]);
+
+  const handlePinToDirector = (pin: DirectorContextPin) => {
+    setDirectorPin(pin);
+    setRightTab("director");
+    setFocusComposerSeq((s) => s + 1);
+  };
+
+  const handleRestoreEditVersion = async (version: string) => {
+    if (!activeName) return;
+    try {
+      const r = await fetch(
+        `${API}/api/projects/${encodeURIComponent(activeName)}/versions/${encodeURIComponent(version)}/restore`,
+        { method: "POST" }
+      );
+      const d = await r.json();
+      if (!r.ok || !d?.ok) {
+        throw new Error(typeof d === "string" ? d : d?.error || `Failed to restore ${version}`);
+      }
+      await loadProject(activeName, { resetDirty: true });
+      notify(`Restored edit plan ${version}`);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleQuickRemixAudio = async (musicVol: number) => {
+    if (!activeName || remixingAudio) return;
+    setRemixingAudio(true);
+    try {
+      const r = await fetch(`${API}/api/projects/${encodeURIComponent(activeName)}/remix-audio`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ music_volume: musicVol }),
+      });
+      const d = await r.json();
+      if (!r.ok || !d?.ok) {
+        throw new Error(typeof d === "string" ? d : d?.error || "Quick audio remix failed");
+      }
+      await loadProject(activeName, { forceRefreshMaster: true, resetDirty: true });
+      notify(`Remixed audio in ~2s (music ${Math.round(musicVol * 100)}%)`);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRemixingAudio(false);
+    }
+  };
+
   useEffect(() => {
     // The desktop app starts the engine alongside the window; wait for it before loading.
     let cancelled = false;
@@ -557,11 +668,10 @@ export const App: React.FC = () => {
       setLiveElapsedSec(0);
       return;
     }
-    const startedAt = Date.now();
-    setLiveElapsedSec(0);
-    const id = window.setInterval(() => {
-      setLiveElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
-    }, 1000);
+    const startedAt = liveStartedAtRef.current > 0 ? liveStartedAtRef.current : Date.now();
+    const tick = () => setLiveElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    tick();
+    const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
   }, [chatBusy]);
 
@@ -1567,6 +1677,9 @@ export const App: React.FC = () => {
       agentAbortRef.current = null;
     }
     setChatBusy(false);
+    const cancelledDriver = liveDriver || activeAgent;
+    setLiveDriver(undefined);
+    liveStartedAtRef.current = 0;
     setQueuedPrompts([]);
     setLiveSteps([]);
     liveStepsRef.current = [];
@@ -1576,7 +1689,7 @@ export const App: React.FC = () => {
         ...prev,
         {
           role: "assistant",
-          driver: activeAgent,
+          driver: cancelledDriver,
           text: "Stopped by user.",
           steps: partialSteps,
         },
@@ -1607,6 +1720,18 @@ export const App: React.FC = () => {
     };
     const st = { finished: false, stepCounter: 0, lastRefreshMs: 0, lastSnippet: "", lastFullText: "" };
 
+    const closeOpenThought = (prev: AgentActivityStep[], endMs?: number): AgentActivityStep[] => {
+      const last = prev[prev.length - 1];
+      if (!last || last.kind !== "thought" || last.status !== "running") return prev;
+      const startMs = last.started_ms ?? endMs ?? 0;
+      const durMs = Math.max(0, (endMs ?? startMs) - startMs);
+      const doneLabel = durMs >= 200 ? `Thought for ${(durMs / 1000).toFixed(1)}s` : "Thought";
+      return [
+        ...prev.slice(0, -1),
+        { ...last, status: "done" as const, label: doneLabel, elapsed_ms: endMs ?? last.elapsed_ms },
+      ];
+    };
+
     const handleEvent = async (ev: AgentStreamEvent) => {
       // The user may have switched projects; never paint this run into another project's chat.
       if (activeNameRef.current !== targetProject) return;
@@ -1616,27 +1741,61 @@ export const App: React.FC = () => {
           if (nextStatus) setLiveStatus(nextStatus);
           break;
         }
+        case "thinking": {
+          const isReplace = ev.tool_id === "replace";
+          const chunk = ev.detail || "";
+          updateSteps((prev) => {
+            const last = prev[prev.length - 1];
+            let next: AgentActivityStep[];
+            if (last && last.kind === "thought" && last.status === "running") {
+              const merged = isReplace ? chunk : `${last.detail || ""}${chunk}`;
+              next = [
+                ...prev.slice(0, -1),
+                { ...last, detail: merged || last.detail, elapsed_ms: ev.elapsed_ms },
+              ];
+            } else {
+              next = [
+                ...prev,
+                {
+                  id: `thought-${++st.stepCounter}-${Date.now()}`,
+                  kind: "thought" as const,
+                  label: "Thinking…",
+                  detail: chunk || undefined,
+                  status: "running" as const,
+                  started_ms: ev.elapsed_ms,
+                  elapsed_ms: ev.elapsed_ms,
+                },
+              ];
+            }
+            return ev.ok === true ? closeOpenThought(next, ev.elapsed_ms) : next;
+          });
+          setLiveStatus("Thinking…");
+          break;
+        }
         case "tool_start": {
           const stepId = `step-${++st.stepCounter}-${Date.now()}`;
           const label = (ev.label || ev.tool_name || "Running tool…").trim();
-          updateSteps((prev) => [
-            // Agents that report tool ids can run tools in parallel; only legacy streams imply the previous step ended.
-            ...(ev.tool_id ? prev : prev.map((s) => (s.status === "running" ? { ...s, status: "done" as const } : s))),
-            {
-              id: stepId,
-              kind: "tool" as const,
-              label,
-              detail: ev.detail,
-              tool_id: ev.tool_id,
-              status: "running" as const,
-              elapsed_ms: ev.elapsed_ms,
-            },
-          ]);
+          updateSteps((prev) => {
+            const closed = closeOpenThought(prev, ev.elapsed_ms);
+            return [
+              // Agents that report tool ids can run tools in parallel; only legacy streams imply the previous step ended.
+              ...(ev.tool_id ? closed : closed.map((s) => (s.status === "running" ? { ...s, status: "done" as const } : s))),
+              {
+                id: stepId,
+                kind: "tool" as const,
+                label,
+                detail: ev.detail,
+                tool_id: ev.tool_id,
+                status: "running" as const,
+                elapsed_ms: ev.elapsed_ms,
+              },
+            ];
+          });
           setLiveStatus(label);
           break;
         }
         case "tool_done": {
-          updateSteps((prev) => {
+          const nextSteps = updateSteps((prev) => {
             let target = -1;
             for (let idx = prev.length - 1; idx >= 0; idx--) {
               const s = prev[idx];
@@ -1660,13 +1819,16 @@ export const App: React.FC = () => {
                 : s
             );
           });
+          if (!nextSteps.some((s) => s.status === "running")) {
+            setLiveStatus("Thinking…");
+          }
           break;
         }
         case "text": {
           const fullText = (ev.output || ev.label || ev.detail || "").trim();
           if (fullText) {
-            updateSteps((prev) => [
-              ...prev,
+            const nextSteps = updateSteps((prev) => [
+              ...closeOpenThought(prev, ev.elapsed_ms),
               {
                 id: `note-${++st.stepCounter}-${Date.now()}`,
                 kind: "note" as const,
@@ -1678,7 +1840,9 @@ export const App: React.FC = () => {
             const oneLine = fullText.replace(/\s+/g, " ");
             st.lastFullText = fullText;
             st.lastSnippet = oneLine.length > 140 ? `${oneLine.slice(0, 137)}…` : oneLine;
-            setLiveStatus(st.lastSnippet);
+            if (!nextSteps.some((s) => s.status === "running")) {
+              setLiveStatus("Thinking…");
+            }
           }
           break;
         }
@@ -1693,7 +1857,9 @@ export const App: React.FC = () => {
         case "done": {
           st.finished = true;
           const finalSteps = updateSteps((prev) =>
-            prev.map((s) => (s.status === "running" ? { ...s, status: "done" as const } : s))
+            closeOpenThought(prev, ev.elapsed_ms).map((s) =>
+              s.status === "running" ? { ...s, status: "done" as const } : s
+            )
           );
           setMessages((prev) => [
             ...prev,
@@ -1709,13 +1875,13 @@ export const App: React.FC = () => {
           ]);
           await loadProject(targetProject, { forceRefreshMaster: true, resetDirty: true });
           await loadAudioLibrary();
-          // Sync persisted history to pick up the turn's revert checkpoint_id immediately
+          // Sync persisted history to pick up the turn's revert checkpoint_id without ever wiping newer local messages
           try {
             const hRes = await fetch(`${API}/api/projects/${encodeURIComponent(targetProject)}/agent/history`);
             if (hRes.ok) {
               const hJson = await hRes.json();
-              if (Array.isArray(hJson?.messages) && activeNameRef.current === targetProject) {
-                setMessages(hJson.messages);
+              if (Array.isArray(hJson?.messages) && hJson.messages.length > 0 && activeNameRef.current === targetProject) {
+                setMessages((cur) => (hJson.messages.length >= cur.length ? hJson.messages : cur));
               }
             }
           } catch {
@@ -1762,7 +1928,7 @@ export const App: React.FC = () => {
 
   /** Reconnect to a director run that is still working in the background for this project. */
   const attachToRun = async (project: string) => {
-    let info: { running?: boolean; prompt?: string; driver?: string } | null = null;
+    let info: { running?: boolean; prompt?: string; driver?: string; started_ms?: number } | null = null;
     try {
       const r = await fetch(`${API}/api/projects/${encodeURIComponent(project)}/agent/run`);
       info = r.ok ? await r.json() : null;
@@ -1773,6 +1939,8 @@ export const App: React.FC = () => {
 
     const controller = new AbortController();
     agentAbortRef.current = controller;
+    liveStartedAtRef.current = typeof info.started_ms === "number" && info.started_ms > 0 ? info.started_ms : Date.now();
+    setLiveDriver(info.driver || activeAgent);
     setChatBusy(true);
     setLiveSteps([]);
     liveStepsRef.current = [];
@@ -1807,6 +1975,8 @@ export const App: React.FC = () => {
       if (agentAbortRef.current === controller) {
         agentAbortRef.current = null;
         setChatBusy(false);
+        setLiveDriver(undefined);
+        liveStartedAtRef.current = 0;
         setLiveSteps([]);
         liveStepsRef.current = [];
         setLiveStatus("");
@@ -1822,6 +1992,8 @@ export const App: React.FC = () => {
     pushHistory("AI Director edit");
     const recentHistory = messages.slice(-8).map((m) => ({ role: m.role, text: m.text }));
     setChatInput("");
+    liveStartedAtRef.current = Date.now();
+    setLiveDriver(targetDriver);
     setChatBusy(true);
     setLiveSteps([]);
     liveStepsRef.current = [];
@@ -1837,6 +2009,8 @@ export const App: React.FC = () => {
       prompt: clean,
       history: recentHistory,
       permission_mode: agentPermissionMode,
+      model: agentModels[targetDriver] || undefined,
+      effort: agentEfforts[targetDriver] || undefined,
     });
 
     const run = createRunHandler(targetProject, targetDriver);
@@ -1959,6 +2133,8 @@ export const App: React.FC = () => {
       if (agentAbortRef.current === controller) {
         agentAbortRef.current = null;
         setChatBusy(false);
+        setLiveDriver(undefined);
+        liveStartedAtRef.current = 0;
         setLiveSteps([]);
         liveStepsRef.current = [];
         setLiveStatus("");
@@ -2486,6 +2662,10 @@ export const App: React.FC = () => {
                   slides={slideAssets}
                   apiBase={API}
                   onOpenStyles={() => setShowStyleGallery(true)}
+                  versions={editVersions}
+                  onRestoreVersion={(v) => void handleRestoreEditVersion(v)}
+                  onPinFrame={handlePinToDirector}
+                  activePin={directorPin}
                 />
               </div>
 
@@ -2513,6 +2693,15 @@ export const App: React.FC = () => {
                 onUpdateZoomScale={handleUpdateZoomScale}
                 onDropFiles={(files, dropMs) => void handleDropOnTimeline(files, dropMs)}
                 sourceFilename={selectedSourceFile || editPlan.source_file}
+                waveformBars={waveformBars}
+                liveSyncing={chatBusy}
+                storyboardScenes={project?.storyboard?.scenes}
+                musicFile={editPlan.music_file}
+                musicVolume={editPlan.music_volume}
+                hasRenderedVideo={Boolean(masterUrl)}
+                remixingAudio={remixingAudio}
+                onQuickRemixAudio={(v) => void handleQuickRemixAudio(v)}
+                onDirectItem={handlePinToDirector}
               />
             </div>
 
@@ -2558,6 +2747,16 @@ export const App: React.FC = () => {
                   agents={agents}
                   activeAgent={activeAgent}
                   onChangeAgent={setActiveAgent}
+                  selectedModel={agentModels[activeAgent] || ""}
+                  onChangeModel={(m) => {
+                    setAgentModels((prev) => ({ ...prev, [activeAgent]: m }));
+                    writePref(`cutroom.agentModel.${activeAgent}`, m);
+                  }}
+                  selectedEffort={agentEfforts[activeAgent] || ""}
+                  onChangeEffort={(ef) => {
+                    setAgentEfforts((prev) => ({ ...prev, [activeAgent]: ef }));
+                    writePref(`cutroom.agentEffort.${activeAgent}`, ef);
+                  }}
                   permissionMode={agentPermissionMode}
                   onTogglePermissionMode={() =>
                     changePermissionMode(agentPermissionMode === "full-access" ? "supervised" : "full-access")
@@ -2566,6 +2765,7 @@ export const App: React.FC = () => {
                   chatInput={chatInput}
                   onChangeChatInput={setChatInput}
                   chatBusy={chatBusy}
+                  liveDriver={liveDriver}
                   liveSteps={liveSteps}
                   liveStatus={liveStatus}
                   liveElapsedSec={liveElapsedSec}
@@ -2582,6 +2782,9 @@ export const App: React.FC = () => {
                   onOpenAiSettings={() => openSettings("ai")}
                   onPreviewFile={(path, line) => setPreviewFile({ path, line })}
                   onRevealPath={(path) => void handleOpenLocalPath(path, "reveal")}
+                  directorPin={directorPin}
+                  onClearDirectorPin={() => setDirectorPin(null)}
+                  focusComposerSeq={focusComposerSeq}
                 />
               </div>
               <div className="right-panel-body" style={{ display: rightTab === "properties" ? "flex" : "none" }}>
@@ -2619,6 +2822,9 @@ export const App: React.FC = () => {
                   onFetchSfx={handleFetchSfx}
                   assetReview={assetReview}
                   onOverrideVerdict={(file, verdict) => void handleOverrideVerdict(file, verdict)}
+                  hasRenderedVideo={Boolean(masterUrl)}
+                  remixingAudio={remixingAudio}
+                  onQuickRemixAudio={(v) => void handleQuickRemixAudio(v)}
                 />
               </div>
             </aside>

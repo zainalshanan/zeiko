@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Instant;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 use crate::{VhError, VhResult};
@@ -33,7 +34,7 @@ impl AgentUsage {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentStreamEvent {
-    /// "status" | "tool_start" | "tool_done" | "text" | "refresh" | "done" | "error"
+    /// "status" | "thinking" | "tool_start" | "tool_done" | "text" | "refresh" | "done" | "error"
     pub kind: String,
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -55,6 +56,18 @@ pub struct AgentStreamEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentModelOption {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AgentRunOptions {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CliAgentInfo {
     pub id: String,
     pub label: String,
@@ -68,6 +81,15 @@ pub struct CliAgentInfo {
     /// Short account/plan label when signed in (e.g. "user@example.com (Pro)").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_label: Option<String>,
+    /// Whether the Cutroom MCP server is already wired/registered for this agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_registered: Option<bool>,
+    /// Selectable model presets shown in the Studio composer.
+    #[serde(default)]
+    pub models: Vec<AgentModelOption>,
+    /// Selectable reasoning effort levels shown in the Studio composer.
+    #[serde(default)]
+    pub effort_levels: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,7 +120,7 @@ fn session_store_path(project_dir: &Path) -> std::path::PathBuf {
 }
 
 /// Return a saved CLI session ID if the previous turn in this project used the same driver.
-/// Switching models (e.g. Claude -> Gemini) intentionally returns None so cross-model history is handed off.
+/// Switching models (e.g. Claude -> Antigravity) intentionally returns None so cross-model history is handed off.
 pub fn load_resumable_session(project_dir: &Path, driver: &str) -> Option<String> {
     let raw = std::fs::read_to_string(session_store_path(project_dir)).ok()?;
     let store: AgentSessionStore = serde_json::from_str(&raw).ok()?;
@@ -278,33 +300,181 @@ pub fn probe_cli_auth(id: &str, bin_path: &Path) -> (Option<bool>, Option<String
             }
             (Some(false), None)
         }
-        "gemini" => {
-            if non_empty_env("GEMINI_API_KEY") || non_empty_env("GOOGLE_API_KEY") {
-                return (Some(true), Some("API key".into()));
-            }
-            if let Some(home) = user_home_dir() {
-                let gdir = home.join(".gemini");
-                let has_oauth = gdir
-                    .join("oauth_creds.json")
-                    .metadata()
-                    .map(|m| m.len() > 10)
-                    .unwrap_or(false);
-                if has_oauth {
-                    let email = std::fs::read_to_string(gdir.join("google_accounts.json"))
-                        .ok()
-                        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                        .and_then(|v| {
-                            v.get("active")
-                                .and_then(|a| a.as_str())
-                                .map(|s| s.trim().to_string())
-                                .filter(|s| !s.is_empty())
-                        });
-                    return (Some(true), email.or_else(|| Some("Google account".into())));
+        _ => (None, None),
+    }
+}
+
+fn models_for_agent(id: &str) -> Vec<AgentModelOption> {
+    let pairs: &[(&str, &str)] = match id {
+        "claude" => &[
+            ("sonnet", "Claude Sonnet"),
+            ("opus", "Claude Opus"),
+            ("haiku", "Claude Haiku"),
+        ],
+        "agy" => &[
+            ("gemini-4-neon-high", "Gemini 4 Neon"),
+            ("gemini-4-carbon-high", "Gemini 4 Carbon"),
+            ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen"),
+            ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+        ],
+        "codex" => &[
+            ("gpt-5.4", "GPT-5.4"),
+            ("gpt-5.3-codex", "GPT-5.3 Codex"),
+            ("gpt-5.2-codex", "GPT-5.2 Codex"),
+            ("o4-mini", "o4-mini"),
+        ],
+        _ => &[],
+    };
+    pairs
+        .iter()
+        .map(|(mid, label)| AgentModelOption {
+            id: (*mid).into(),
+            label: (*label).into(),
+        })
+        .collect()
+}
+
+fn effort_levels_for_agent(id: &str) -> Vec<String> {
+    match id {
+        "claude" => vec!["low", "medium", "high", "xhigh", "max"],
+        "agy" => vec!["low", "medium", "high", "xhigh", "max"],
+        "codex" => vec!["low", "medium", "high", "xhigh"],
+        _ => vec![],
+    }
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+fn sanitize_cli_option(opt: Option<&str>) -> Option<String> {
+    let s = opt?.trim();
+    if s.is_empty() || s.starts_with('-') || s.len() > 80 {
+        return None;
+    }
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/'))
+    {
+        Some(s.to_string())
+    } else {
+        None
+    }
+}
+
+/// Check whether the Cutroom MCP server is registered for a given CLI driver.
+pub fn probe_cutroom_mcp_registered(id: &str) -> Option<bool> {
+    match id {
+        // Claude Code receives Cutroom's `--mcp-config` automatically on every spawn.
+        "claude" => Some(true),
+        "agy" => {
+            let home = user_home_dir()?;
+            for path in [
+                home.join(".gemini").join("antigravity-cli").join("settings.json"),
+                home.join(".gemini").join("antigravity-cli").join("mcp.json"),
+                home.join(".gemini").join("antigravity").join("mcp_config.json"),
+            ] {
+                if let Ok(raw) = std::fs::read_to_string(&path) {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        if val
+                            .get("mcpServers")
+                            .and_then(|v| v.as_object())
+                            .map(|m| m.keys().any(|k| k.eq_ignore_ascii_case("cutroom")))
+                            .unwrap_or(false)
+                        {
+                            return Some(true);
+                        }
+                    }
                 }
             }
-            (Some(false), None)
+            Some(false)
         }
-        _ => (None, None),
+        "codex" => {
+            let home = user_home_dir()?;
+            let cfg = home.join(".codex").join("config.toml");
+            if let Ok(raw) = std::fs::read_to_string(&cfg) {
+                let lower = raw.to_ascii_lowercase();
+                if lower.contains("[mcp_servers.cutroom]") || lower.contains("[mcp_servers.\"cutroom\"]") {
+                    return Some(true);
+                }
+            }
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
+/// One-click registration of Cutroom's local `cutroom-mcp` server for Antigravity CLI or Codex CLI.
+pub fn register_cutroom_mcp(driver: &str, harness_root: &Path) -> VhResult<String> {
+    let mcp_bin = resolve_target_bin(harness_root, "cutroom-mcp");
+    let clean_bin = mcp_bin
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .to_string();
+
+    match driver {
+        "claude" => Ok("Claude Code already receives Cutroom MCP automatically on every run.".into()),
+        "agy" => {
+            let bin = which::which("agy").map_err(|_| {
+                VhError::Config("Antigravity CLI (`agy`) is not installed.".into())
+            })?;
+            let out = run_sync_probe(&bin, &["mcp", "add", "cutroom", &clean_bin]).ok_or_else(|| {
+                VhError::Worker {
+                    provider: "agy".into(),
+                    message: "Failed to run `agy mcp add`.".into(),
+                }
+            })?;
+            if out.status.success() {
+                Ok(format!("Registered Cutroom MCP in Antigravity CLI ({clean_bin})."))
+            } else {
+                let err = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&out.stderr).trim(),
+                    String::from_utf8_lossy(&out.stdout).trim()
+                )
+                .trim()
+                .to_string();
+                Err(VhError::Worker {
+                    provider: "agy".into(),
+                    message: if err.is_empty() {
+                        "agy mcp add failed.".into()
+                    } else {
+                        err
+                    },
+                })
+            }
+        }
+        "codex" => {
+            if let Ok(bin) = which::which("codex") {
+                if let Some(out) = run_sync_probe(&bin, &["mcp", "add", "cutroom", "--", &clean_bin]) {
+                    if out.status.success() {
+                        return Ok(format!("Registered Cutroom MCP in Codex CLI ({clean_bin})."));
+                    }
+                }
+            }
+            // Fallback: write `[mcp_servers.cutroom]` cleanly into `~/.codex/config.toml`.
+            let home = user_home_dir().ok_or_else(|| {
+                VhError::Config("Could not locate home directory for ~/.codex/config.toml".into())
+            })?;
+            let cfg_dir = home.join(".codex");
+            std::fs::create_dir_all(&cfg_dir)?;
+            let cfg_path = cfg_dir.join("config.toml");
+            let mut body = std::fs::read_to_string(&cfg_path).unwrap_or_default();
+            let lower = body.to_ascii_lowercase();
+            if lower.contains("[mcp_servers.cutroom]") || lower.contains("[mcp_servers.\"cutroom\"]") {
+                return Ok("Cutroom MCP is already registered in ~/.codex/config.toml.".into());
+            }
+            let escaped = clean_bin.replace('\\', "\\\\").replace('"', "\\\"");
+            if !body.is_empty() && !body.ends_with('\n') {
+                body.push('\n');
+            }
+            body.push_str(&format!(
+                "\n[mcp_servers.cutroom]\ncommand = \"{escaped}\"\nargs = []\n"
+            ));
+            std::fs::write(&cfg_path, body)?;
+            Ok(format!("Registered Cutroom MCP in {}", cfg_path.display()))
+        }
+        other => Err(VhError::Config(format!(
+            "Unknown CLI driver '{other}'. Expected one of: claude, agy, codex"
+        ))),
     }
 }
 
@@ -312,8 +482,7 @@ pub fn probe_cli_auth(id: &str, bin_path: &Path) -> (Option<bool>, Option<String
 pub fn detect_cli_agents() -> Vec<CliAgentInfo> {
     let specs = [
         ("claude", "Claude Code", "claude", "Anthropic Claude subscription"),
-        ("gemini", "Gemini CLI", "gemini", "Google / Gemini subscription"),
-        ("agy", "Antigravity CLI", "agy", "Antigravity / Gemini subscription"),
+        ("agy", "Antigravity CLI", "agy", "Antigravity / Google subscription"),
         ("codex", "Codex CLI", "codex", "OpenAI ChatGPT / Codex subscription"),
     ];
 
@@ -327,6 +496,11 @@ pub fn detect_cli_agents() -> Vec<CliAgentInfo> {
                         Some(p) => probe_cli_auth(id, p),
                         None => (None, None),
                     };
+                    let mcp_registered = if found.is_some() {
+                        probe_cutroom_mcp_registered(id)
+                    } else {
+                        None
+                    };
                     CliAgentInfo {
                         id: id.into(),
                         label: label.into(),
@@ -336,6 +510,9 @@ pub fn detect_cli_agents() -> Vec<CliAgentInfo> {
                         auth_model: auth_model.into(),
                         signed_in,
                         account_label,
+                        mcp_registered,
+                        models: models_for_agent(id),
+                        effort_levels: effort_levels_for_agent(id),
                     }
                 })
             })
@@ -373,7 +550,7 @@ fn resolve_target_bin(harness_root: &Path, name: &str) -> std::path::PathBuf {
     debug
 }
 
-/// Build the director brief every CLI (Claude Code, Gemini CLI, Antigravity, Codex) receives: how Cutroom works,
+/// Build the director brief every CLI (Claude Code, Antigravity, Codex) receives: how Cutroom works,
 /// every style pack on disk, the style-selection rules, the user's extra folders, brand memory and the request.
 fn build_harness_prompt(project_dir: &Path, harness_root: &Path, user_prompt: &str) -> String {
     let cli_bin = resolve_target_bin(harness_root, "cutroom");
@@ -398,41 +575,24 @@ fn build_harness_prompt(project_dir: &Path, harness_root: &Path, user_prompt: &s
     };
 
     format!(
-        "You are the AI director inside Cutroom, a desktop video and content studio. The user talks to you; the Cutroom app is only a live view of the project folder you work in. Anything you can do as a coding agent (files, shell, Python, FFmpeg, Playwright, any MCP server, any skill) you can use here.\n\n\
-         HOW CUTROOM WORKS (folder-based, like a code repo):\n\
-         - The project folder is the source of truth. Put finished videos in `renders/`, carousels/decks in `slides/`, thumbnails in `covers/`, frame check sheets in `qa/`, scenes in `scenes/`. The app shows whatever is in those folders.\n\
-         - `edit_plan.json`, `zoom_keyframes.json` and `words.json` drive the built-in compositor and the app's timeline. The `cutroom` MCP tools are fast shortcuts, not a cage: use raw FFmpeg, Remotion, Manim, Python or other MCP servers (image/video generators etc.) whenever that gives a better result.\n\
-         - The user watches your work live. Before each group of tool calls, write one short plain sentence saying what you're about to do and why. Finish with a short summary: what you made, the output file names (formatted in inline code like `renders/output.mp4` or `assets/brand/` so the app turns them into clickable preview & folder links), and anything the user should check.\n\n\
+        "You are the AI director inside Cutroom, a folder-based desktop video & content studio. The app is a live view of the project folder (`renders/`, `slides/`, `covers/`, `qa/`, `scenes/`, `assets/`). Use whatever tools give the best result—`cutroom` MCP tools, FFmpeg, Playwright, Remotion, Manim, Python, or any connected image/video MCP.\n\
+         Narrate briefly before each group of tool calls, and end with a concise summary linking output paths in inline code (e.g. `renders/output.mp4`).\n\n\
          {brand_block}\
-         - Project folder: {proj}\n\
-         - Cutroom folder (skills, assets, brand kit): {root}\n\
+         - Project: {proj}\n\
+         - Cutroom root: {root}\n\
          {folders_block}\
-         - CLI binary: {cli}\n\
-         - Compact SDK spec: {sdk}\n\n\
+         - CLI: {cli} | SDK: {sdk} | Motion SDK: `{root}\\sdk\\cutroom-motion.js`\n\n\
          {style_block}\n\n\
          CHOOSING A STYLE:\n\
-         1. The user picked or named exactly ONE style pack -> use only that pack. Load it with `read_skill` and follow it; don't blend in others unless asked.\n\
-         2. The user asked for several styles, \"variants\", \"versions\" or \"options\" -> make one separate version per style. Render each with `render_composite` and pass the style's settings (caption_style, color_grade, effects, overlays, music...) as overrides plus `output_name: \"<style-id>\"`, so files land side by side as `renders/final_<clip>_<aspect>_<style-id>.mp4` and nothing overwrites. Save each variant's settings to `variants/<style-id>.json` so it can be re-rendered. Finish with a short comparison of the versions.\n\
-         3. No style specified -> you choose. Pick the best fit for the footage and audience (and the brand kit, if one is provided above), mix elements from several packs, or invent your own look. Say which you chose and why in one line.\n\
-         4. Style packs are guidance, not templates: keep the user's content, brand and request first.\n\n\
-         MCP CODE MODE TOOLS (`cutroom` server — call `cutroom_search` to discover all presets/providers on demand):\n\
-         - `cutroom_search`: inspect ops, caption/color/FX/layout presets, and swappable providers.\n\
-         - `cutroom_execute`: run multi-step batches in ONE round-trip. Core ops:\n\
-           * `list_project_state` — project files, edit_plan, zooms, and compact post-trim phrase timings (pass `words_mode: 'words'` when you need per-word IDs, or `include: [...]` to project specific fields).\n\
-           * `list_skills` / `read_skill` — flat `skills/<name>.md` and drop-in `skills/<name>/SKILL.md` packs.\n\
-           * `read_brand_memory` / `save_brand_memory` — opt-in brand kit (returns `disabled` if not shared; don't ask).\n\
-           * `cut_fillers` / `fix_subtitles` — edit `words.json` and regenerate `.srt`/`.ass`.\n\
-           * `tts_kokoro`, `beat_detect`, `shot_sheets`, `subject_matte`, `fetch_wikimedia`, `fetch_sfx`, `capture_url`, `render_slides`.\n\
-           * `preview_scene` — fast ~1.5s 6-frame contact sheet (`qa/scene_<id>_preview.png`) from a scene HTML before committing to a full 30fps render.\n\
-           * `write_overlay_scene` / `render_scene_video` — parallelized, content-cached Playwright scene render (alpha `.mov` or opaque `.mp4`, exposes `window.__VH_SEEK__(frame)`).\n\
-           * `set_zooms` / `add_zoom`, `save_edit_plan`, `render_composite` (accepts `draft: true` for fast 720p previews, `output_name` for variants, plus any `edit_plan.json` override), `qa_guardrails`, `qa`, `export_otio`.\n\n\
-         WORKFLOW:\n\
-         1. Start with `list_project_state` (clips, audio, slides, assets, `script.md`, post-trim timings). Align b-roll, overlays, zooms, effects and sound to the remapped timeline.\n\
-         2. Decide whether to ask first. If the user just uploaded footage with an open-ended request, asked you to plan, or the goal/CTA is unclear, reply with a one-line audit of the footage, 2–3 style directions (mark one [Recommended]) and at most 3 short questions, then wait. If they gave a clear request, picked a style, or said `Auto`/`Go`, do the whole job now. The `director-storyboard` skill has the details.\n\
-         3. Check `words.json` against the script and context: fix misheard words, brand names and domains, merge split tokens, and mark fillers, stutters and repeated takes `cut: true` (keep the best take).\n\
-         4. Build the visuals cleanly without wasting tokens on unnecessary fragmentation. Use ONE cohesive HTML scene when beats share a unified motion-graphics design, or separate overlay scenes when layering independent callouts over talking-head footage—don't artificially split one animation into dozens of repetitive boilerplate files. For heavy or long motion scenes, call `preview_scene` (~1.5s 6-frame sheet) first to verify typography, contrast, and safe zones before rendering full 30fps video. Cutroom's Playwright renderer automatically parallelizes frame capture across multiple browser workers, resumes partial renders if interrupted, caches unchanged scenes by content hash, and runs consecutive independent scene ops in a `cutroom_execute` batch concurrently (up to 3 at once). Check `list_project_state` first to reuse already-rendered scenes. When showcasing a website, app or product, pull real colors, logos and screenshots from any repo or URL the user gave into `assets/brand/`. Keep effects intentional (about 3–5 per minute) and give every sound effect a visible cause.\n\
-         5. Save with `save_edit_plan` and render with `render_composite` (or `render_slides` for carousels and thumbnails).\n\
-         6. Check every render: open `qa/contact_*.png` (or `sheet.png`) and run `qa_guardrails` on videos. Fix framing, caption safe zones, overlay contrast or b-roll layout problems and re-render before you finish.\n\n\
+         - One style named -> load its skill via `read_skill` and follow it. Multiple styles / \"variants\" -> render one version per style (`output_name: \"<style-id>\"`, settings in `variants/<style-id>.json`). None specified -> choose or blend the best fit and state why in one line. Styles guide, never cage.\n\n\
+         DISCOVERING TOOLS & SKILLS (progressive disclosure — load only what this task needs):\n\
+         - `cutroom_search`: inspect ops, presets & providers on demand.\n\
+         - `cutroom_execute`: batch ops (`list_project_state`, `list_skills`, `read_skill`, `read_brand_memory`, `save_brand_memory`, `cut_fillers`, `fix_subtitles`, `tts_kokoro`, `beat_detect`, `shot_sheets`, `subject_matte`, `fetch_wikimedia`, `fetch_sfx`, `capture_url`, `preview_scene`, `write_overlay_scene`, `render_scene_video`, `render_slides`, `set_zooms`, `save_edit_plan`, `render_composite`, `qa_guardrails`, `export_otio`).\n\
+         - Load `read_skill` `'motion-craft'` for animated explainers/motion graphics, `'director-storyboard'` for planning/storyboarding, or any style skill on demand.\n\n\
+         CORE HARNESS PRINCIPLES:\n\
+         1. Inspect first (`list_project_state`). Ask up to 3 quick questions ONLY when the request is open-ended or missing a critical decision; if the request is clear, execute end-to-end.\n\
+         2. Show, don't just label: animate or depict what is being talked about (custom illustrated SVGs, physical/visual metaphors, real footage/archival/AI visuals, camera movement, smooth End→Start transitions)—don't default to static boxes of words unless typography itself is the deliberate hero.\n\
+         3. Check before shipping: inspect stem audio levels (`volumedetect`) before mixing so balance fits the genre, visually inspect `qa/contact_*.png` (catch text overflow, framing, contrast), and run `qa_guardrails` (`motion_activity`, `pacing_rhythm`, audio) before finishing.\n\n\
          USER REQUEST:\n{req}",
         brand_block = brand_block,
         style_block = style_block,
@@ -493,6 +653,26 @@ fn prepare_mcp_and_paths(project_dir: &Path, harness_root: &Path) -> (String, St
         .to_string();
 
     (clean_dir, clean_root, mcp_cfg_arg)
+}
+
+fn build_cli_command(bin: &str) -> Command {
+    if let Ok(resolved) = which::which(bin) {
+        #[cfg(windows)]
+        {
+            let ext = resolved
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase());
+            if matches!(ext.as_deref(), Some("cmd") | Some("bat")) {
+                let mut c = Command::new("cmd");
+                c.arg("/C").arg(&resolved);
+                return c;
+            }
+        }
+        Command::new(resolved)
+    } else {
+        Command::new(bin)
+    }
 }
 
 fn configure_cli_env_and_flags(cmd: &mut Command) {
@@ -687,6 +867,57 @@ fn describe_cutroom_op(action: &serde_json::Value) -> (String, Option<String>) {
                 None => ("Fetching Wikimedia stock visuals".to_string(), None),
             }
         }
+        "fetch_icon" => {
+            let first_q = args
+                .get("queries")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_str())
+                .map(|s| truncate_str(s, 45))
+                .or_else(|| arg_str(&["queries", "query"]).map(|s| truncate_str(&s, 45)));
+            match first_q {
+                Some(q) => (format!("Fetching SVG vector icons ({q})"), Some(q)),
+                None => ("Fetching SVG vector icons".to_string(), None),
+            }
+        }
+        "analyze_reference" => {
+            let inp = arg_str(&["input"]).map(|s| basename_of(&s));
+            match inp {
+                Some(f) => (format!("Analyzing reference video grammar ({f})"), Some(f)),
+                None => ("Analyzing reference video grammar".to_string(), None),
+            }
+        }
+        "audio_envelope" => {
+            let inp = arg_str(&["input"]).map(|s| basename_of(&s));
+            match inp {
+                Some(f) => (format!("Extracting audio-reactive envelope ({f})"), Some(f)),
+                None => ("Extracting audio-reactive envelope".to_string(), None),
+            }
+        }
+        "fetch_stock" => {
+            let first_q = args
+                .get("queries")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_str())
+                .map(|s| truncate_str(s, 45))
+                .or_else(|| arg_str(&["queries", "query"]).map(|s| truncate_str(&s, 45)));
+            match first_q {
+                Some(q) => (format!("Fetching HD stock B-roll ({q})"), Some(q)),
+                None => ("Fetching HD stock B-roll".to_string(), None),
+            }
+        }
+        "check_timeline" => ("Validating timeline, audio balance & pacing".to_string(), None),
+        "synth_sfx" => {
+            let p = arg_str(&["prompt", "preset", "name"]).unwrap_or_else(|| "foley".to_string());
+            (format!("Synthesizing local SFX ({})", truncate_str(&p, 42)), Some(p))
+        }
+        "save_storyboard" => ("Saving structured storyboard beat sheet".to_string(), None),
+        "list_edit_versions" => ("Listing saved edit plan versions".to_string(), None),
+        "restore_edit_version" => {
+            let v = arg_str(&["version"]).unwrap_or_else(|| "version".to_string());
+            (format!("Restoring edit plan snapshot ({v})"), None)
+        }
         "qa_guardrails" => ("Running audio & visual QA guardrails".to_string(), None),
         "read_brand_memory" => ("Loading creator brand kit & rules".to_string(), None),
         "save_brand_memory" => ("Saving creator brand kit & rules".to_string(), None),
@@ -730,9 +961,35 @@ fn describe_tool_use(tool_name: &str, input: Option<&serde_json::Value>) -> Vec<
                 .filter(|s| !s.is_empty());
             vec![("Searching Cutroom SDK & presets".to_string(), query)]
         }
-        "Read" => {
+        "call_mcp_tool" => {
+            let inner_tool = input
+                .and_then(|v| v.get("ToolName").or_else(|| v.get("tool_name")))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let server = input
+                .and_then(|v| v.get("ServerName").or_else(|| v.get("server_name")))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let inner_args = input.and_then(|v| v.get("Arguments").or_else(|| v.get("arguments")));
+            if !inner_tool.is_empty() {
+                let canonical = if server.is_empty() || inner_tool.starts_with("mcp__") {
+                    inner_tool.to_string()
+                } else {
+                    format!("mcp__{server}__{inner_tool}")
+                };
+                describe_tool_use(&canonical, inner_args)
+            } else {
+                vec![("Calling MCP tool".to_string(), input_detail(input))]
+            }
+        }
+        "Read" | "read_file" | "view_file" => {
             let path = input
-                .and_then(|v| v.get("file_path").or_else(|| v.get("path")))
+                .and_then(|v| {
+                    v.get("file_path")
+                        .or_else(|| v.get("Path"))
+                        .or_else(|| v.get("AbsolutePath"))
+                        .or_else(|| v.get("path"))
+                })
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             let lower = path.to_ascii_lowercase();
@@ -746,26 +1003,37 @@ fn describe_tool_use(tool_name: &str, input: Option<&serde_json::Value>) -> Vec<
                 vec![(format!("Reading {base}"), full)]
             }
         }
-        "Write" | "Edit" => {
+        "Write" | "Edit" | "write_file" | "write_to_file" | "edit_file"
+        | "replace_file_content" | "multi_replace_file_content" => {
             let path = input
-                .and_then(|v| v.get("file_path").or_else(|| v.get("path")))
+                .and_then(|v| {
+                    v.get("file_path")
+                        .or_else(|| v.get("Path"))
+                        .or_else(|| v.get("TargetFile"))
+                        .or_else(|| v.get("path"))
+                })
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             let base = basename_of(path);
-            if base.is_empty() {
-                vec![("Updating file".to_string(), None)]
+            let verb = if matches!(tool_name, "write_file" | "write_to_file") {
+                "Writing"
             } else {
-                vec![(format!("Updating {base}"), Some(path.to_string()))]
+                "Updating"
+            };
+            if base.is_empty() {
+                vec![(format!("{verb} file"), None)]
+            } else {
+                vec![(format!("{verb} {base}"), Some(path.to_string()))]
             }
         }
-        "Bash" => {
+        "Bash" | "run_command" => {
             let cmd_text = input
-                .and_then(|v| v.get("command"))
+                .and_then(|v| v.get("command").or_else(|| v.get("CommandLine")))
                 .and_then(|v| v.as_str())
                 .map(|s| clip_str(s, DETAIL_MAX))
                 .filter(|s| !s.is_empty());
             let label = input
-                .and_then(|v| v.get("description"))
+                .and_then(|v| v.get("description").or_else(|| v.get("toolSummary")))
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -773,28 +1041,96 @@ fn describe_tool_use(tool_name: &str, input: Option<&serde_json::Value>) -> Vec<
                 .unwrap_or_else(|| "Running command".to_string());
             vec![(label, cmd_text)]
         }
-        "Glob" => {
+        "manage_task" => {
+            let action = input
+                .and_then(|v| v.get("Action").or_else(|| v.get("action")))
+                .and_then(|v| v.as_str())
+                .unwrap_or("status");
+            let label = match action {
+                "kill" => "Stopping background task",
+                "send_input" => "Sending input to background task",
+                "list" => "Listing background tasks",
+                _ => "Checking background task",
+            };
+            vec![(label.to_string(), input_detail(input))]
+        }
+        "Glob" | "find_by_name" => {
             let pat = input
-                .and_then(|v| v.get("pattern"))
+                .and_then(|v| v.get("pattern").or_else(|| v.get("Pattern")))
                 .and_then(|v| v.as_str())
                 .map(|s| clip_str(s, DETAIL_MAX));
             vec![("Searching project files".to_string(), pat)]
         }
-        "Grep" => {
+        "list_dir" | "list_directory" => {
+            let dir = input
+                .and_then(|v| v.get("DirectoryPath").or_else(|| v.get("path")))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let base = basename_of(dir);
+            let label = if base.is_empty() || base == "." {
+                "Listing directory".to_string()
+            } else {
+                format!("Listing {base}")
+            };
+            let detail = if dir.is_empty() { None } else { Some(dir.to_string()) };
+            vec![(label, detail)]
+        }
+        "Grep" | "grep_search" => {
             let pat = input
-                .and_then(|v| v.get("pattern"))
+                .and_then(|v| v.get("pattern").or_else(|| v.get("Query")))
                 .and_then(|v| v.as_str())
                 .map(|s| clip_str(s, DETAIL_MAX));
             vec![("Searching file contents".to_string(), pat)]
         }
         "ToolSearch" => vec![("Loading tools".to_string(), input_detail(input))],
-        "TodoWrite" => vec![("Updating its to-do list".to_string(), input_detail(input))],
-        "WebFetch" | "WebSearch" => {
-            let target = input
-                .and_then(|v| v.get("url").or_else(|| v.get("query")))
+        "TodoWrite" | "update_steps" => {
+            let active_step = input
+                .and_then(|v| v.get("steps"))
+                .and_then(|v| v.as_array())
+                .and_then(|arr| {
+                    arr.iter().find(|s| {
+                        s.get("status").and_then(|v| v.as_str()) == Some("in_progress")
+                    })
+                })
+                .and_then(|s| s.get("title"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match active_step {
+                Some(title) => vec![(format!("Plan: {}", truncate_str(title, 100)), None)],
+                None => vec![("Updating its to-do list".to_string(), input_detail(input))],
+            }
+        }
+        "invoke_subagent" => {
+            let role = input
+                .and_then(|v| v.get("Role").or_else(|| v.get("TypeName")))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let label = match role {
+                Some(r) => format!("Delegating to {}", truncate_str(r, 80)),
+                None => "Running subagent".to_string(),
+            };
+            let detail = input
+                .and_then(|v| v.get("Prompt"))
                 .and_then(|v| v.as_str())
                 .map(|s| clip_str(s, DETAIL_MAX));
-            let label = if tool_name == "WebFetch" { "Reading a web page" } else { "Searching the web" };
+            vec![(label, detail)]
+        }
+        "WebFetch" | "WebSearch" | "search_web" | "read_url_content" => {
+            let target = input
+                .and_then(|v| {
+                    v.get("url")
+                        .or_else(|| v.get("Url"))
+                        .or_else(|| v.get("query"))
+                })
+                .and_then(|v| v.as_str())
+                .map(|s| clip_str(s, DETAIL_MAX));
+            let label = if matches!(tool_name, "WebFetch" | "read_url_content") {
+                "Reading a web page"
+            } else {
+                "Searching the web"
+            };
             vec![(label.to_string(), target)]
         }
         other => vec![(humanize_tool_name(other), input_detail(input))],
@@ -816,9 +1152,10 @@ pub async fn run_cli_agent_turn(
     let is_full_access = permission_mode != "supervised";
     let (clean_dir, clean_root, mcp_cfg_arg) = prepare_mcp_and_paths(project_dir, harness_root);
 
+    let mut stdin_prompt: Option<&str> = None;
     let mut cmd = match driver {
         "claude" => {
-            let mut c = Command::new("claude");
+            let mut c = build_cli_command("claude");
             c.args(["--mcp-config", &mcp_cfg_arg]);
             for d in workspace_dirs(&clean_root, harness_root) {
                 c.args(["--add-dir", &d]);
@@ -831,38 +1168,8 @@ pub async fn run_cli_agent_turn(
             c.args(["--output-format", "text", "-p", &full_prompt]);
             c
         }
-        "gemini" => {
-            let mode_arg = if is_full_access { "yolo" } else { "auto_edit" };
-            if cfg!(windows) {
-                let mut c = Command::new("cmd");
-                c.args([
-                    "/C",
-                    "gemini",
-                    "-p",
-                    &full_prompt,
-                    "--approval-mode",
-                    mode_arg,
-                    "-o",
-                    "text",
-                ]);
-                c.env("GEMINI_CLI_TRUST_WORKSPACE", "true");
-                c
-            } else {
-                let mut c = Command::new("gemini");
-                c.env("GEMINI_CLI_TRUST_WORKSPACE", "true");
-                c.args([
-                    "-p",
-                    &full_prompt,
-                    "--approval-mode",
-                    mode_arg,
-                    "-o",
-                    "text",
-                ]);
-                c
-            }
-        }
         "agy" => {
-            let mut c = Command::new("agy");
+            let mut c = build_cli_command("agy");
             for d in workspace_dirs(&clean_root, harness_root) {
                 c.args(["--add-dir", &d]);
             }
@@ -875,34 +1182,44 @@ pub async fn run_cli_agent_turn(
             c
         }
         "codex" => {
-            let mut c = Command::new("codex");
+            let mut c = build_cli_command("codex");
+            c.args(["exec", "--skip-git-repo-check"]);
             if is_full_access {
-                c.args(["exec", "--full-auto", &full_prompt]);
-            } else {
-                c.args(["exec", &full_prompt]);
+                c.arg("--full-auto");
             }
+            c.arg("-");
+            stdin_prompt = Some(&full_prompt);
             c
         }
         other => {
             return Err(VhError::Config(format!(
-                "Unknown CLI driver '{other}'. Expected one of: claude, gemini, agy, codex"
+                "Unknown CLI driver '{other}'. Expected one of: claude, agy, codex"
             )));
         }
     };
 
     configure_cli_env_and_flags(&mut cmd);
 
-    let output = cmd
+    let mut child = cmd
         .current_dir(&clean_dir)
-        .stdin(Stdio::null())
+        .stdin(if stdin_prompt.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()
-        .await
+        .spawn()
         .map_err(|e| VhError::Worker {
             provider: driver.to_string(),
             message: format!("Failed to spawn local CLI '{driver}': {e}"),
         })?;
+
+    if let (Some(prompt_txt), Some(mut stdin_pipe)) = (stdin_prompt, child.stdin.take()) {
+        let _ = stdin_pipe.write_all(prompt_txt.as_bytes()).await;
+        let _ = stdin_pipe.shutdown().await;
+    }
+
+    let output = child.wait_with_output().await.map_err(|e| VhError::Worker {
+        provider: driver.to_string(),
+        message: format!("Failed waiting on local CLI '{driver}': {e}"),
+    })?;
 
     let duration_ms = started.elapsed().as_millis() as u64;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -927,14 +1244,24 @@ pub async fn run_cli_agent_turn(
 #[derive(Default)]
 struct StreamParseState {
     last_text: String,
-    /// Streaming assistant text not yet emitted (Gemini sends token deltas).
+    /// Streaming assistant text not yet emitted (Antigravity & delta-streaming CLIs).
     text_buffer: String,
+    /// Partial text preview buffer for Claude `--include-partial-messages` status updates.
+    claude_partial_text: String,
+    /// True once Claude emitted live `thinking_delta` chunks in the current turn so `assistant.thinking` won't duplicate.
+    claude_streamed_thinking: bool,
     final_result: Option<String>,
     result_is_error: bool,
     last_tool_name: Option<String>,
     raw_lines: Vec<String>,
     session_id: Option<String>,
     usage: AgentUsage,
+    /// Antigravity CLI `step_index` values for which `tool_start` was already emitted.
+    active_agy_steps: HashSet<u64>,
+    /// Codex CLI `item.id` values for which `tool_start` was already emitted.
+    active_codex_items: HashSet<String>,
+    /// Last live status string emitted (dedupes rapid streaming delta ticks).
+    last_agy_status: Option<String>,
 }
 
 fn merge_usage_from_value(dst: &mut AgentUsage, val: &serde_json::Value) {
@@ -944,6 +1271,8 @@ fn merge_usage_from_value(dst: &mut AgentUsage, val: &serde_json::Value) {
         }
         if let Some(n) = u
             .get("cache_read_input_tokens")
+            .or_else(|| u.get("cache_read_tokens"))
+            .or_else(|| u.get("cached_input_tokens"))
             .or_else(|| u.get("cached"))
             .or_else(|| u.get("cached_tokens"))
             .and_then(|v| v.as_u64())
@@ -983,7 +1312,912 @@ fn flush_text_buffer(state: &mut StreamParseState, elapsed_ms: u64, events: &mut
     });
 }
 
-/// Parse one stdout line from Claude/Agy stream-json (or plain-text CLIs) into zero or more `AgentStreamEvent`s.
+fn emit_agy_status(
+    state: &mut StreamParseState,
+    elapsed_ms: u64,
+    label: String,
+    events: &mut Vec<AgentStreamEvent>,
+) {
+    let trimmed = label.trim();
+    if trimmed.is_empty() || state.last_agy_status.as_deref() == Some(trimmed) {
+        return;
+    }
+    state.last_agy_status = Some(trimmed.to_string());
+    events.push(AgentStreamEvent {
+        kind: "status".into(),
+        label: trimmed.to_string(),
+        detail: None,
+        tool_name: None,
+        tool_id: None,
+        elapsed_ms,
+        output: None,
+        ok: None,
+        usage: None,
+        resumed: None,
+    });
+}
+
+fn describe_agy_subagents(subagent_info: Option<&serde_json::Value>) -> (String, Option<String>) {
+    let subs = subagent_info
+        .and_then(|v| v.get("subagents"))
+        .and_then(|v| v.as_array());
+    let Some(arr) = subs.filter(|a| !a.is_empty()) else {
+        return ("Running subagent".to_string(), None);
+    };
+    let names: Vec<String> = arr
+        .iter()
+        .map(|s| {
+            let role = s
+                .get("role")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            let kind = s
+                .get("type_name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            match (role, kind) {
+                (Some(r), Some(k)) if !r.eq_ignore_ascii_case(k) => format!("{r} ({k})"),
+                (Some(r), _) => r.to_string(),
+                (None, Some(k)) => k.to_string(),
+                (None, None) => "subagent".to_string(),
+            }
+        })
+        .collect();
+    if names.len() == 1 {
+        (format!("Running subagent: {}", truncate_str(&names[0], 80)), None)
+    } else {
+        (
+            format!("Running {} subagents", names.len()),
+            Some(names.join(", ")),
+        )
+    }
+}
+
+/// Parse one NDJSON event emitted by Antigravity CLI (`agy --output-format stream-json`).
+/// Official envelope uses `"event": "init" | "step_update" | "result"`.
+fn parse_agy_stream_event(
+    ev_name: &str,
+    val: &serde_json::Value,
+    elapsed_ms: u64,
+    state: &mut StreamParseState,
+    events: &mut Vec<AgentStreamEvent>,
+) {
+    match ev_name {
+        "init" => {
+            let init_obj = val.get("init").unwrap_or(val);
+            if let Some(sid) = init_obj
+                .get("conversation_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                state.session_id = Some(sid.to_string());
+            }
+            let model = init_obj
+                .get("model")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let has_cutroom_mcp = init_obj
+                .get("tools")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter().any(|t| {
+                        t.as_str()
+                            .map(|s| s.to_ascii_lowercase().contains("cutroom"))
+                            .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false);
+            let label = match (model, has_cutroom_mcp) {
+                (Some(m), true) => format!("Connected · Antigravity ({m}) · Cutroom MCP ready"),
+                (Some(m), false) => format!("Connected · Antigravity ({m}) ready"),
+                (None, true) => "Connected · Cutroom MCP tools ready".to_string(),
+                (None, false) => "Connected · Antigravity ready".to_string(),
+            };
+            emit_agy_status(state, elapsed_ms, label, events);
+        }
+        "step_update" => {
+            let su = val.get("step_update").unwrap_or(val);
+            if let Some(sid) = su
+                .get("conversation_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                state.session_id = Some(sid.to_string());
+            }
+            merge_usage_from_value(&mut state.usage, su);
+
+            let step_index = su.get("step_index").and_then(|v| v.as_u64()).unwrap_or(0);
+            let step_state = su.get("state").and_then(|v| v.as_str()).unwrap_or("");
+            let step_type = su.get("step_type").and_then(|v| v.as_str()).unwrap_or("");
+            let is_active = matches!(step_state, "ACTIVE" | "RUNNING" | "PENDING" | "IN_PROGRESS");
+            let is_failed = matches!(step_state, "ERROR" | "FAILED" | "CANCELED");
+            let is_done = matches!(
+                step_state,
+                "DONE" | "COMPLETED" | "SUCCESS" | "ERROR" | "FAILED" | "CANCELED"
+            );
+
+            if step_type == "tool" || su.get("tool_info").is_some() {
+                flush_text_buffer(state, elapsed_ms, events);
+                state.last_agy_status = None;
+                let tool_info = su.get("tool_info");
+                let name = tool_info
+                    .and_then(|t| t.get("name"))
+                    .or_else(|| su.get("tool_name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("tool");
+                let params = tool_info.and_then(|t| t.get("parameters").or_else(|| t.get("input")));
+                let tool_id = format!("agy-step-{step_index}");
+
+                if is_active {
+                    if state.active_agy_steps.insert(step_index) {
+                        state.last_tool_name = Some(name.to_string());
+                        for (label, detail) in describe_tool_use(name, params) {
+                            events.push(AgentStreamEvent {
+                                kind: "tool_start".into(),
+                                label,
+                                detail,
+                                tool_name: Some(name.to_string()),
+                                tool_id: Some(tool_id.clone()),
+                                elapsed_ms,
+                                output: None,
+                                ok: None,
+                                usage: None,
+                                resumed: None,
+                            });
+                        }
+                    }
+                } else if is_done {
+                    let was_active = state.active_agy_steps.remove(&step_index);
+                    if !was_active {
+                        state.last_tool_name = Some(name.to_string());
+                        for (label, detail) in describe_tool_use(name, params) {
+                            events.push(AgentStreamEvent {
+                                kind: "tool_start".into(),
+                                label,
+                                detail,
+                                tool_name: Some(name.to_string()),
+                                tool_id: Some(tool_id.clone()),
+                                elapsed_ms,
+                                output: None,
+                                ok: None,
+                                usage: None,
+                                resumed: None,
+                            });
+                        }
+                    }
+                    let err_obj = tool_info.and_then(|t| t.get("error"));
+                    let is_err = is_failed || err_obj.is_some();
+                    let detail = err_obj
+                        .and_then(|e| {
+                            e.get("message")
+                                .or(Some(e))
+                                .and_then(|m| m.as_str())
+                                .map(|m| clip_str(m, RESULT_MAX))
+                        })
+                        .or_else(|| {
+                            tool_result_text(
+                                tool_info.and_then(|t| t.get("output").or_else(|| t.get("content"))),
+                            )
+                        });
+                    events.push(AgentStreamEvent {
+                        kind: "tool_done".into(),
+                        label: if is_err {
+                            "Tool finished with error".into()
+                        } else {
+                            "Step completed".into()
+                        },
+                        detail,
+                        tool_name: Some(name.to_string()),
+                        tool_id: Some(tool_id),
+                        elapsed_ms,
+                        output: None,
+                        ok: Some(!is_err),
+                        usage: None,
+                        resumed: None,
+                    });
+                    events.push(AgentStreamEvent {
+                        kind: "refresh".into(),
+                        label: "Refreshing studio timeline & preview".into(),
+                        detail: None,
+                        tool_name: None,
+                        tool_id: None,
+                        elapsed_ms,
+                        output: None,
+                        ok: None,
+                        usage: None,
+                        resumed: None,
+                    });
+                }
+                return;
+            }
+
+            if step_type == "subagent" || su.get("subagent_info").is_some() {
+                flush_text_buffer(state, elapsed_ms, events);
+                state.last_agy_status = None;
+                let (label, detail) = describe_agy_subagents(su.get("subagent_info"));
+                let tool_id = format!("agy-step-{step_index}");
+                if is_active {
+                    if state.active_agy_steps.insert(step_index) {
+                        events.push(AgentStreamEvent {
+                            kind: "tool_start".into(),
+                            label,
+                            detail,
+                            tool_name: Some("subagent".into()),
+                            tool_id: Some(tool_id),
+                            elapsed_ms,
+                            output: None,
+                            ok: None,
+                            usage: None,
+                            resumed: None,
+                        });
+                    }
+                } else if is_done {
+                    if !state.active_agy_steps.remove(&step_index) {
+                        events.push(AgentStreamEvent {
+                            kind: "tool_start".into(),
+                            label: label.clone(),
+                            detail: detail.clone(),
+                            tool_name: Some("subagent".into()),
+                            tool_id: Some(tool_id.clone()),
+                            elapsed_ms,
+                            output: None,
+                            ok: None,
+                            usage: None,
+                            resumed: None,
+                        });
+                    }
+                    events.push(AgentStreamEvent {
+                        kind: "tool_done".into(),
+                        label: if is_failed {
+                            "Subagent finished with error".into()
+                        } else {
+                            "Subagent completed".into()
+                        },
+                        detail: None,
+                        tool_name: Some("subagent".into()),
+                        tool_id: Some(tool_id),
+                        elapsed_ms,
+                        output: None,
+                        ok: Some(!is_failed),
+                        usage: None,
+                        resumed: None,
+                    });
+                    events.push(AgentStreamEvent {
+                        kind: "refresh".into(),
+                        label: "Refreshing studio timeline & preview".into(),
+                        detail: None,
+                        tool_name: None,
+                        tool_id: None,
+                        elapsed_ms,
+                        output: None,
+                        ok: None,
+                        usage: None,
+                        resumed: None,
+                    });
+                }
+                return;
+            }
+
+            match step_type {
+                "user_input" => {
+                    emit_agy_status(state, elapsed_ms, "Reading prompt & planning…".into(), events);
+                }
+                "agent_response" => {
+                    if let Some(delta) = su.get("text_delta").and_then(|v| v.as_str()) {
+                        state.text_buffer.push_str(delta);
+                    }
+                    if is_done {
+                        flush_text_buffer(state, elapsed_ms, events);
+                        state.last_agy_status = None;
+                    } else if is_active {
+                        let preview = state
+                            .text_buffer
+                            .lines()
+                            .rev()
+                            .map(str::trim)
+                            .find(|l| !l.is_empty())
+                            .map(|l| truncate_str(l, 110))
+                            .unwrap_or_else(|| "Thinking…".to_string());
+                        emit_agy_status(state, elapsed_ms, preview, events);
+                    }
+                }
+                "thinking" | "thought" | "reasoning" | "planner" => {
+                    let delta = su
+                        .get("text_delta")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| clip_str(s, TEXT_MAX));
+                    if is_active || delta.is_some() {
+                        events.push(AgentStreamEvent {
+                            kind: "thinking".into(),
+                            label: "Thinking…".into(),
+                            detail: delta,
+                            tool_name: None,
+                            tool_id: Some("delta".into()),
+                            elapsed_ms,
+                            output: None,
+                            ok: if is_done { Some(true) } else { None },
+                            usage: None,
+                            resumed: None,
+                        });
+                    }
+                }
+                "checkpoint" => {
+                    if is_active {
+                        emit_agy_status(state, elapsed_ms, "Saving checkpoint…".into(), events);
+                    }
+                }
+                other => {
+                    if is_active && !other.is_empty() {
+                        emit_agy_status(
+                            state,
+                            elapsed_ms,
+                            format!("Working ({})…", other.replace('_', " ")),
+                            events,
+                        );
+                    }
+                }
+            }
+        }
+        "result" => {
+            flush_text_buffer(state, elapsed_ms, events);
+            state.last_agy_status = None;
+            let res = val.get("result").unwrap_or(val);
+            if let Some(sid) = res
+                .get("conversation_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                state.session_id = Some(sid.to_string());
+            }
+            merge_usage_from_value(&mut state.usage, res);
+
+            let status_str = res.get("status").and_then(|v| v.as_str()).unwrap_or("SUCCESS");
+            if !status_str.eq_ignore_ascii_case("SUCCESS") {
+                state.result_is_error = true;
+            }
+            if let Some(resp) = res
+                .get("response")
+                .or_else(|| res.get("result"))
+                .and_then(|v| v.as_str())
+            {
+                let t = resp.trim();
+                if !t.is_empty() {
+                    state.final_result = Some(t.to_string());
+                }
+            }
+            if let Some(err_msg) = res.get("error").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                state.result_is_error = true;
+                if state.final_result.is_none() {
+                    state.final_result = Some(err_msg.to_string());
+                }
+                events.push(AgentStreamEvent {
+                    kind: "text".into(),
+                    label: clip_str(err_msg, TEXT_MAX),
+                    detail: None,
+                    tool_name: None,
+                    tool_id: None,
+                    elapsed_ms,
+                    output: None,
+                    ok: Some(false),
+                    usage: None,
+                    resumed: None,
+                });
+            }
+        }
+        "error" => {
+            flush_text_buffer(state, elapsed_ms, events);
+            let msg = val
+                .get("message")
+                .or_else(|| val.get("error"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Antigravity CLI error");
+            state.result_is_error = true;
+            events.push(AgentStreamEvent {
+                kind: "text".into(),
+                label: clip_str(msg, TEXT_MAX),
+                detail: None,
+                tool_name: None,
+                tool_id: None,
+                elapsed_ms,
+                output: None,
+                ok: Some(false),
+                usage: None,
+                resumed: None,
+            });
+        }
+        _ => {}
+    }
+}
+
+/// Parse one NDJSON event emitted by Codex CLI (`codex exec --json`).
+fn parse_codex_stream_event(
+    ev_type: &str,
+    val: &serde_json::Value,
+    elapsed_ms: u64,
+    state: &mut StreamParseState,
+    events: &mut Vec<AgentStreamEvent>,
+) -> bool {
+    match ev_type {
+        "thread.started" => {
+            if let Some(tid) = val
+                .get("thread_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                state.session_id = Some(tid.to_string());
+            }
+            emit_agy_status(state, elapsed_ms, "Connected · Codex ready".into(), events);
+            true
+        }
+        "turn.started" => {
+            emit_agy_status(state, elapsed_ms, "Thinking…".into(), events);
+            true
+        }
+        "turn.completed" => {
+            merge_usage_from_value(&mut state.usage, val);
+            if state.final_result.is_none() && !state.last_text.is_empty() {
+                state.final_result = Some(state.last_text.clone());
+            }
+            state.last_agy_status = None;
+            true
+        }
+        "turn.failed" => {
+            state.result_is_error = true;
+            state.last_agy_status = None;
+            let msg = val
+                .get("error")
+                .and_then(|e| e.get("message").or(Some(e)))
+                .and_then(|v| v.as_str())
+                .or_else(|| val.get("message").and_then(|v| v.as_str()))
+                .unwrap_or("Codex turn failed");
+            if state.final_result.is_none() {
+                state.final_result = Some(msg.to_string());
+            }
+            events.push(AgentStreamEvent {
+                kind: "text".into(),
+                label: clip_str(msg, TEXT_MAX),
+                detail: None,
+                tool_name: None,
+                tool_id: None,
+                elapsed_ms,
+                output: None,
+                ok: Some(false),
+                usage: None,
+                resumed: None,
+            });
+            true
+        }
+        "item.started" | "item.updated" | "item.completed" => {
+            let Some(item) = val.get("item") else {
+                return true;
+            };
+            let item_type = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let item_id = item
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(|s| format!("codex-{s}"))
+                .unwrap_or_else(|| format!("codex-{item_type}-{elapsed_ms}"));
+            let is_completed = ev_type == "item.completed";
+            let is_failed = item
+                .get("status")
+                .and_then(|v| v.as_str())
+                .map(|s| matches!(s, "failed" | "error" | "cancelled" | "canceled"))
+                .unwrap_or(false);
+
+            match item_type {
+                "reasoning" => {
+                    let txt = item
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| clip_str(s, TEXT_MAX));
+                    if txt.is_some() || !is_completed {
+                        events.push(AgentStreamEvent {
+                            kind: "thinking".into(),
+                            label: "Thinking…".into(),
+                            detail: txt,
+                            tool_name: None,
+                            tool_id: Some("replace".into()),
+                            elapsed_ms,
+                            output: None,
+                            ok: if is_completed { Some(true) } else { None },
+                            usage: None,
+                            resumed: None,
+                        });
+                    }
+                }
+                "agent_message" => {
+                    if let Some(txt) = item.get("text").and_then(|v| v.as_str()) {
+                        let t = txt.trim();
+                        if is_completed {
+                            if !t.is_empty() {
+                                state.last_text = t.to_string();
+                                state.last_agy_status = None;
+                                events.push(AgentStreamEvent {
+                                    kind: "text".into(),
+                                    label: clip_str(t, TEXT_MAX),
+                                    detail: None,
+                                    tool_name: None,
+                                    tool_id: None,
+                                    elapsed_ms,
+                                    output: None,
+                                    ok: None,
+                                    usage: None,
+                                    resumed: None,
+                                });
+                            }
+                        } else if !t.is_empty() {
+                            let preview = t
+                                .lines()
+                                .rev()
+                                .map(str::trim)
+                                .find(|l| !l.is_empty())
+                                .map(|l| truncate_str(l, 110))
+                                .unwrap_or_else(|| "Writing response…".to_string());
+                            emit_agy_status(state, elapsed_ms, preview, events);
+                        }
+                    }
+                }
+                "command_execution" => {
+                    let cmd = item
+                        .get("command")
+                        .and_then(|v| v.as_str())
+                        .map(|s| clip_str(s, DETAIL_MAX))
+                        .filter(|s| !s.is_empty());
+                    if !is_completed {
+                        if state.active_codex_items.insert(item_id.clone()) {
+                            state.last_tool_name = Some("command_execution".into());
+                            state.last_agy_status = None;
+                            events.push(AgentStreamEvent {
+                                kind: "tool_start".into(),
+                                label: "Running command".into(),
+                                detail: cmd,
+                                tool_name: Some("command_execution".into()),
+                                tool_id: Some(item_id),
+                                elapsed_ms,
+                                output: None,
+                                ok: None,
+                                usage: None,
+                                resumed: None,
+                            });
+                        }
+                    } else {
+                        if !state.active_codex_items.remove(&item_id) {
+                            events.push(AgentStreamEvent {
+                                kind: "tool_start".into(),
+                                label: "Running command".into(),
+                                detail: cmd,
+                                tool_name: Some("command_execution".into()),
+                                tool_id: Some(item_id.clone()),
+                                elapsed_ms,
+                                output: None,
+                                ok: None,
+                                usage: None,
+                                resumed: None,
+                            });
+                        }
+                        let exit_ok = item
+                            .get("exit_code")
+                            .and_then(|v| v.as_i64())
+                            .map(|c| c == 0)
+                            .unwrap_or(true);
+                        let ok = exit_ok && !is_failed;
+                        let out = item
+                            .get("aggregated_output")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| clip_str(s, RESULT_MAX));
+                        events.push(AgentStreamEvent {
+                            kind: "tool_done".into(),
+                            label: if ok { "Step completed".into() } else { "Command failed".into() },
+                            detail: out,
+                            tool_name: Some("command_execution".into()),
+                            tool_id: Some(item_id),
+                            elapsed_ms,
+                            output: None,
+                            ok: Some(ok),
+                            usage: None,
+                            resumed: None,
+                        });
+                        events.push(AgentStreamEvent {
+                            kind: "refresh".into(),
+                            label: "Refreshing studio timeline & preview".into(),
+                            detail: None,
+                            tool_name: None,
+                            tool_id: None,
+                            elapsed_ms,
+                            output: None,
+                            ok: None,
+                            usage: None,
+                            resumed: None,
+                        });
+                    }
+                }
+                "file_change" => {
+                    let changes = item.get("changes").and_then(|v| v.as_array());
+                    let (label, detail) = match changes.filter(|a| !a.is_empty()) {
+                        Some(arr) if arr.len() == 1 => {
+                            let p = arr[0].get("path").and_then(|v| v.as_str()).unwrap_or("");
+                            let kind = arr[0].get("kind").and_then(|v| v.as_str()).unwrap_or("update");
+                            let verb = match kind {
+                                "add" | "create" => "Writing",
+                                "delete" | "remove" => "Deleting",
+                                _ => "Updating",
+                            };
+                            let base = basename_of(p);
+                            (
+                                if base.is_empty() {
+                                    format!("{verb} file")
+                                } else {
+                                    format!("{verb} {base}")
+                                },
+                                if p.is_empty() { None } else { Some(p.to_string()) },
+                            )
+                        }
+                        Some(arr) => {
+                            let summary: Vec<String> = arr
+                                .iter()
+                                .filter_map(|c| {
+                                    let p = c.get("path").and_then(|v| v.as_str())?;
+                                    let k = c.get("kind").and_then(|v| v.as_str()).unwrap_or("update");
+                                    Some(format!("{k}: {p}"))
+                                })
+                                .collect();
+                            (
+                                format!("Updating {} files", arr.len()),
+                                if summary.is_empty() {
+                                    None
+                                } else {
+                                    Some(clip_str(&summary.join("\n"), DETAIL_MAX))
+                                },
+                            )
+                        }
+                        None => ("Updating files".to_string(), None),
+                    };
+                    if !is_completed {
+                        if state.active_codex_items.insert(item_id.clone()) {
+                            state.last_agy_status = None;
+                            events.push(AgentStreamEvent {
+                                kind: "tool_start".into(),
+                                label,
+                                detail,
+                                tool_name: Some("file_change".into()),
+                                tool_id: Some(item_id),
+                                elapsed_ms,
+                                output: None,
+                                ok: None,
+                                usage: None,
+                                resumed: None,
+                            });
+                        }
+                    } else {
+                        if !state.active_codex_items.remove(&item_id) {
+                            events.push(AgentStreamEvent {
+                                kind: "tool_start".into(),
+                                label,
+                                detail,
+                                tool_name: Some("file_change".into()),
+                                tool_id: Some(item_id.clone()),
+                                elapsed_ms,
+                                output: None,
+                                ok: None,
+                                usage: None,
+                                resumed: None,
+                            });
+                        }
+                        events.push(AgentStreamEvent {
+                            kind: "tool_done".into(),
+                            label: if is_failed { "File update failed".into() } else { "Step completed".into() },
+                            detail: None,
+                            tool_name: Some("file_change".into()),
+                            tool_id: Some(item_id),
+                            elapsed_ms,
+                            output: None,
+                            ok: Some(!is_failed),
+                            usage: None,
+                            resumed: None,
+                        });
+                        events.push(AgentStreamEvent {
+                            kind: "refresh".into(),
+                            label: "Refreshing studio timeline & preview".into(),
+                            detail: None,
+                            tool_name: None,
+                            tool_id: None,
+                            elapsed_ms,
+                            output: None,
+                            ok: None,
+                            usage: None,
+                            resumed: None,
+                        });
+                    }
+                }
+                "mcp_tool_call" => {
+                    let server = item.get("server").and_then(|v| v.as_str()).unwrap_or("");
+                    let tool = item.get("tool").and_then(|v| v.as_str()).unwrap_or("tool");
+                    let canonical = if server.is_empty() || tool.starts_with("mcp__") {
+                        tool.to_string()
+                    } else {
+                        format!("mcp__{server}__{tool}")
+                    };
+                    let args = item.get("arguments");
+                    if !is_completed {
+                        if state.active_codex_items.insert(item_id.clone()) {
+                            state.last_tool_name = Some(canonical.clone());
+                            state.last_agy_status = None;
+                            for (label, detail) in describe_tool_use(&canonical, args) {
+                                events.push(AgentStreamEvent {
+                                    kind: "tool_start".into(),
+                                    label,
+                                    detail,
+                                    tool_name: Some(canonical.clone()),
+                                    tool_id: Some(item_id.clone()),
+                                    elapsed_ms,
+                                    output: None,
+                                    ok: None,
+                                    usage: None,
+                                    resumed: None,
+                                });
+                            }
+                        }
+                    } else {
+                        if !state.active_codex_items.remove(&item_id) {
+                            state.last_tool_name = Some(canonical.clone());
+                            for (label, detail) in describe_tool_use(&canonical, args) {
+                                events.push(AgentStreamEvent {
+                                    kind: "tool_start".into(),
+                                    label,
+                                    detail,
+                                    tool_name: Some(canonical.clone()),
+                                    tool_id: Some(item_id.clone()),
+                                    elapsed_ms,
+                                    output: None,
+                                    ok: None,
+                                    usage: None,
+                                    resumed: None,
+                                });
+                            }
+                        }
+                        let err_obj = item.get("error").filter(|v| !v.is_null());
+                        let is_err = is_failed || err_obj.is_some();
+                        let detail = err_obj
+                            .and_then(|e| {
+                                e.get("message")
+                                    .or(Some(e))
+                                    .and_then(|m| m.as_str())
+                                    .map(|m| clip_str(m, RESULT_MAX))
+                            })
+                            .or_else(|| {
+                                tool_result_text(
+                                    item.get("result")
+                                        .and_then(|r| r.get("content").or(Some(r))),
+                                )
+                            });
+                        events.push(AgentStreamEvent {
+                            kind: "tool_done".into(),
+                            label: if is_err {
+                                "Tool finished with error".into()
+                            } else {
+                                "Step completed".into()
+                            },
+                            detail,
+                            tool_name: Some(canonical),
+                            tool_id: Some(item_id),
+                            elapsed_ms,
+                            output: None,
+                            ok: Some(!is_err),
+                            usage: None,
+                            resumed: None,
+                        });
+                        events.push(AgentStreamEvent {
+                            kind: "refresh".into(),
+                            label: "Refreshing studio timeline & preview".into(),
+                            detail: None,
+                            tool_name: None,
+                            tool_id: None,
+                            elapsed_ms,
+                            output: None,
+                            ok: None,
+                            usage: None,
+                            resumed: None,
+                        });
+                    }
+                }
+                "web_search" => {
+                    let query = item
+                        .get("query")
+                        .and_then(|v| v.as_str())
+                        .map(|s| clip_str(s, DETAIL_MAX));
+                    if !is_completed {
+                        if state.active_codex_items.insert(item_id.clone()) {
+                            state.last_agy_status = None;
+                            events.push(AgentStreamEvent {
+                                kind: "tool_start".into(),
+                                label: "Searching the web".into(),
+                                detail: query,
+                                tool_name: Some("web_search".into()),
+                                tool_id: Some(item_id),
+                                elapsed_ms,
+                                output: None,
+                                ok: None,
+                                usage: None,
+                                resumed: None,
+                            });
+                        }
+                    } else {
+                        if !state.active_codex_items.remove(&item_id) {
+                            events.push(AgentStreamEvent {
+                                kind: "tool_start".into(),
+                                label: "Searching the web".into(),
+                                detail: query,
+                                tool_name: Some("web_search".into()),
+                                tool_id: Some(item_id.clone()),
+                                elapsed_ms,
+                                output: None,
+                                ok: None,
+                                usage: None,
+                                resumed: None,
+                            });
+                        }
+                        events.push(AgentStreamEvent {
+                            kind: "tool_done".into(),
+                            label: "Step completed".into(),
+                            detail: None,
+                            tool_name: Some("web_search".into()),
+                            tool_id: Some(item_id),
+                            elapsed_ms,
+                            output: None,
+                            ok: Some(!is_failed),
+                            usage: None,
+                            resumed: None,
+                        });
+                    }
+                }
+                "todo_list" => {
+                    let next_item = item
+                        .get("items")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| {
+                            arr.iter()
+                                .find(|t| t.get("completed").and_then(|v| v.as_bool()) == Some(false))
+                        })
+                        .and_then(|t| t.get("text"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let label = match next_item {
+                        Some(t) => format!("Plan: {}", truncate_str(t, 100)),
+                        None => "Updating plan…".to_string(),
+                    };
+                    emit_agy_status(state, elapsed_ms, label, events);
+                }
+                other => {
+                    if !is_completed && !other.is_empty() {
+                        emit_agy_status(
+                            state,
+                            elapsed_ms,
+                            format!("Working ({})…", other.replace('_', " ")),
+                            events,
+                        );
+                    }
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Parse one stdout line from Claude/Agy/Codex stream-json (or plain-text CLIs) into zero or more `AgentStreamEvent`s.
 fn parse_agent_stdout_line(
     line: &str,
     is_stream_json: bool,
@@ -1034,6 +2268,7 @@ fn parse_agent_stdout_line(
 
     if let Some(sid) = val
         .get("session_id")
+        .or_else(|| val.get("conversation_id"))
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1041,10 +2276,22 @@ fn parse_agent_stdout_line(
         state.session_id = Some(sid.to_string());
     }
 
+    // Antigravity CLI (`agy --output-format stream-json`) uses `"event": "init" | "step_update" | "result"`.
+    if let Some(agy_event) = val.get("event").and_then(|v| v.as_str()) {
+        parse_agy_stream_event(agy_event, &val, elapsed_ms, state, &mut events);
+        return events;
+    }
+
     let ev_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    // Codex CLI (`codex exec --json`) uses dotted event types (`thread.started`, `turn.*`, `item.*`).
+    if parse_codex_stream_event(ev_type, &val, elapsed_ms, state, &mut events) {
+        return events;
+    }
+
     match ev_type {
         "system" | "init" => {
-            if ev_type == "init" || val.get("subtype").and_then(|v| v.as_str()) == Some("init") {
+            let subtype = val.get("subtype").and_then(|v| v.as_str()).unwrap_or("");
+            if ev_type == "init" || subtype == "init" {
                 events.push(AgentStreamEvent {
                     kind: "status".into(),
                     label: "Connected · Cutroom MCP tools ready".into(),
@@ -1057,9 +2304,135 @@ fn parse_agent_stdout_line(
                     usage: None,
                     resumed: None,
                 });
+            } else if subtype == "compact_boundary" {
+                emit_agy_status(
+                    state,
+                    elapsed_ms,
+                    "Compacting conversation context…".into(),
+                    &mut events,
+                );
+            } else if subtype == "status" {
+                if let Some(st_txt) = val.get("status").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                    emit_agy_status(state, elapsed_ms, truncate_str(st_txt, 110), &mut events);
+                }
+            }
+        }
+        // Claude Code `--include-partial-messages`: live thinking, tool preparation, and streaming text preview.
+        "stream_event" => {
+            if let Some(inner) = val.get("event") {
+                let inner_type = inner.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                match inner_type {
+                    "message_start" => {
+                        if let Some(msg) = inner.get("message") {
+                            merge_usage_from_value(&mut state.usage, msg);
+                        }
+                    }
+                    "message_delta" => {
+                        merge_usage_from_value(&mut state.usage, inner);
+                    }
+                    "content_block_start" => {
+                        if let Some(cb) = inner.get("content_block") {
+                            match cb.get("type").and_then(|v| v.as_str()).unwrap_or("") {
+                                "thinking" => {
+                                    state.claude_streamed_thinking = true;
+                                    let initial = cb
+                                        .get("thinking")
+                                        .and_then(|v| v.as_str())
+                                        .filter(|s| !s.is_empty())
+                                        .map(|s| clip_str(s, TEXT_MAX));
+                                    events.push(AgentStreamEvent {
+                                        kind: "thinking".into(),
+                                        label: "Thinking…".into(),
+                                        detail: initial,
+                                        tool_name: None,
+                                        tool_id: Some("delta".into()),
+                                        elapsed_ms,
+                                        output: None,
+                                        ok: None,
+                                        usage: None,
+                                        resumed: None,
+                                    });
+                                }
+                                "tool_use" => {
+                                    let name = cb.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+                                    let preview = describe_tool_use(name, None)
+                                        .into_iter()
+                                        .next()
+                                        .map(|(l, _)| l)
+                                        .unwrap_or_else(|| humanize_tool_name(name));
+                                    emit_agy_status(
+                                        state,
+                                        elapsed_ms,
+                                        format!("Preparing: {preview}…"),
+                                        &mut events,
+                                    );
+                                }
+                                "text" => {
+                                    state.claude_partial_text.clear();
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    "content_block_delta" => {
+                        if let Some(delta) = inner.get("delta") {
+                            match delta.get("type").and_then(|v| v.as_str()).unwrap_or("") {
+                                "thinking_delta" => {
+                                    state.claude_streamed_thinking = true;
+                                    let chunk = delta
+                                        .get("thinking")
+                                        .and_then(|v| v.as_str())
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string);
+                                    if chunk.is_some() {
+                                        events.push(AgentStreamEvent {
+                                            kind: "thinking".into(),
+                                            label: "Thinking…".into(),
+                                            detail: chunk,
+                                            tool_name: None,
+                                            tool_id: Some("delta".into()),
+                                            elapsed_ms,
+                                            output: None,
+                                            ok: None,
+                                            usage: None,
+                                            resumed: None,
+                                        });
+                                    }
+                                }
+                                "text_delta" => {
+                                    if let Some(txt) = delta.get("text").and_then(|v| v.as_str()) {
+                                        state.claude_partial_text.push_str(txt);
+                                        if let Some(line) = state
+                                            .claude_partial_text
+                                            .lines()
+                                            .rev()
+                                            .map(str::trim)
+                                            .find(|l| !l.is_empty())
+                                        {
+                                            emit_agy_status(
+                                                state,
+                                                elapsed_ms,
+                                                truncate_str(line, 110),
+                                                &mut events,
+                                            );
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    "content_block_stop" => {
+                        state.claude_partial_text.clear();
+                    }
+                    _ => {}
+                }
             }
         }
         "assistant" => {
+            state.claude_partial_text.clear();
+            let already_streamed_thinking = state.claude_streamed_thinking;
+            state.claude_streamed_thinking = false;
             if let Some(msg) = val.get("message") {
                 merge_usage_from_value(&mut state.usage, msg);
             }
@@ -1071,7 +2444,30 @@ fn parse_agent_stdout_line(
                 for block in content {
                     let btype = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
                     match btype {
+                        "thinking" => {
+                            if !already_streamed_thinking {
+                                let txt = block
+                                    .get("thinking")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(|s| clip_str(s, TEXT_MAX));
+                                events.push(AgentStreamEvent {
+                                    kind: "thinking".into(),
+                                    label: "Thinking…".into(),
+                                    detail: txt,
+                                    tool_name: None,
+                                    tool_id: Some("replace".into()),
+                                    elapsed_ms,
+                                    output: None,
+                                    ok: Some(true),
+                                    usage: None,
+                                    resumed: None,
+                                });
+                            }
+                        }
                         "tool_use" => {
+                            state.last_agy_status = None;
                             let name = block
                                 .get("name")
                                 .and_then(|v| v.as_str())
@@ -1098,6 +2494,7 @@ fn parse_agent_stdout_line(
                             if let Some(txt) = block.get("text").and_then(|v| v.as_str()) {
                                 let t = txt.trim();
                                 if !t.is_empty() {
+                                    state.last_agy_status = None;
                                     state.last_text = t.to_string();
                                     events.push(AgentStreamEvent {
                                         kind: "text".into(),
@@ -1332,16 +2729,17 @@ pub async fn stream_cli_agent_turn(
         user_prompt,
         user_prompt,
         permission_mode,
+        AgentRunOptions::default(),
         tx,
         cancel_rx,
     )
     .await
 }
 
-/// Stream a local CLI turn with T3-Code-style native session resumption (`--resume` on Claude):
-/// when continuing with the same driver, sends ONLY `raw_user_prompt` so Anthropic's prompt cache
-/// hits across turns (cutting input token costs ~80-90%). Automatically falls back to a fresh session
-/// with `history_prompt` if a saved session has expired.
+/// Stream a local CLI turn with T3-Code-style native session resumption (`--resume` on Claude,
+/// `--conversation` on Antigravity, `exec resume` on Codex):
+/// when continuing with the same driver, sends ONLY `raw_user_prompt` so prompt caches hit across turns.
+/// Automatically falls back to a fresh session with `history_prompt` if a saved session has expired.
 #[allow(clippy::too_many_arguments)]
 pub async fn stream_cli_agent_turn_resumable(
     driver: &str,
@@ -1350,6 +2748,7 @@ pub async fn stream_cli_agent_turn_resumable(
     raw_user_prompt: &str,
     history_prompt: &str,
     permission_mode: &str,
+    options: AgentRunOptions,
     tx: tokio::sync::mpsc::Sender<AgentStreamEvent>,
     mut cancel_rx: tokio::sync::oneshot::Receiver<()>,
 ) -> VhResult<AgentTurnResult> {
@@ -1357,7 +2756,7 @@ pub async fn stream_cli_agent_turn_resumable(
     let driver_owned = driver.to_string();
     let preflight_signed_in = tokio::task::spawn_blocking(move || {
         let bin = match driver_owned.as_str() {
-            "claude" | "gemini" | "agy" | "codex" => which::which(&driver_owned).ok(),
+            "claude" | "agy" | "codex" => which::which(&driver_owned).ok(),
             _ => None,
         };
         bin.map(|p| probe_cli_auth(&driver_owned, &p).0)
@@ -1371,7 +2770,6 @@ pub async fn stream_cli_agent_turn_resumable(
             "claude" => ("Claude Code", "claude auth login"),
             "agy" => ("Antigravity CLI", "agy login"),
             "codex" => ("Codex CLI", "codex login"),
-            "gemini" => ("Gemini CLI", "gemini"),
             other => (other, other),
         };
         let msg = format!(
@@ -1391,7 +2789,7 @@ pub async fn stream_cli_agent_turn_resumable(
         return Ok(turn);
     }
 
-    let resume_id = if driver == "claude" {
+    let resume_id = if matches!(driver, "claude" | "agy" | "codex") {
         load_resumable_session(project_dir, driver)
     } else {
         None
@@ -1405,6 +2803,7 @@ pub async fn stream_cli_agent_turn_resumable(
             raw_user_prompt,
             Some(&sid),
             permission_mode,
+            &options,
             &tx,
             &mut cancel_rx,
             false,
@@ -1451,6 +2850,7 @@ pub async fn stream_cli_agent_turn_resumable(
         history_prompt,
         None,
         permission_mode,
+        &options,
         &tx,
         &mut cancel_rx,
         true,
@@ -1500,6 +2900,7 @@ async fn run_stream_once(
     prompt_body: &str,
     resume_session_id: Option<&str>,
     permission_mode: &str,
+    options: &AgentRunOptions,
     tx: &tokio::sync::mpsc::Sender<AgentStreamEvent>,
     cancel_rx: &mut tokio::sync::oneshot::Receiver<()>,
     wrap_with_harness_prompt: bool,
@@ -1513,14 +2914,17 @@ async fn run_stream_once(
     };
     let is_full_access = permission_mode != "supervised";
     let (clean_dir, clean_root, mcp_cfg_arg) = prepare_mcp_and_paths(project_dir, harness_root);
+    let model_opt = sanitize_cli_option(options.model.as_deref());
+    let effort_opt = sanitize_cli_option(options.effort.as_deref());
 
     let startup_label = match (driver, resumed) {
         ("claude", true) => "Resuming Claude Code session (prompt cache warm)…".to_string(),
-        ("claude", false) => "Starting Claude Code (Cutroom MCP)...".to_string(),
-        ("agy", _) => "Starting Antigravity CLI...".to_string(),
-        ("gemini", _) => "Starting Gemini CLI...".to_string(),
-        ("codex", _) => "Starting Codex CLI...".to_string(),
-        (other, _) => format!("Starting {other}..."),
+        ("claude", false) => "Starting Claude Code (Cutroom MCP)…".to_string(),
+        ("agy", true) => "Resuming Antigravity session…".to_string(),
+        ("agy", false) => "Starting Antigravity CLI…".to_string(),
+        ("codex", true) => "Resuming Codex session…".to_string(),
+        ("codex", false) => "Starting Codex CLI…".to_string(),
+        (other, _) => format!("Starting {other}…"),
     };
     let _ = tx
         .send(AgentStreamEvent {
@@ -1537,12 +2941,19 @@ async fn run_stream_once(
         })
         .await;
 
-    let is_stream_json = matches!(driver, "claude" | "agy" | "gemini");
+    let is_stream_json = matches!(driver, "claude" | "agy" | "codex");
+    let mut stdin_prompt: Option<&str> = None;
     let mut cmd = match driver {
         "claude" => {
-            let mut c = Command::new("claude");
+            let mut c = build_cli_command("claude");
             if let Some(sid) = resume_session_id {
                 c.args(["--resume", sid]);
+            }
+            if let Some(m) = &model_opt {
+                c.args(["--model", m]);
+            }
+            if let Some(ef) = &effort_opt {
+                c.args(["--effort", ef]);
             }
             c.args(["--mcp-config", &mcp_cfg_arg]);
             for d in workspace_dirs(&clean_root, harness_root) {
@@ -1557,13 +2968,23 @@ async fn run_stream_once(
                 "--output-format",
                 "stream-json",
                 "--verbose",
+                "--include-partial-messages",
                 "-p",
                 &effective_prompt,
             ]);
             c
         }
         "agy" => {
-            let mut c = Command::new("agy");
+            let mut c = build_cli_command("agy");
+            if let Some(sid) = resume_session_id {
+                c.args(["--conversation", sid]);
+            }
+            if let Some(m) = &model_opt {
+                c.args(["--model", m]);
+            }
+            if let Some(ef) = &effort_opt {
+                c.args(["--effort", ef]);
+            }
             for d in workspace_dirs(&clean_root, harness_root) {
                 c.args(["--add-dir", &d]);
             }
@@ -1575,35 +2996,41 @@ async fn run_stream_once(
             c.args(["--output-format", "stream-json", "-p", &effective_prompt]);
             c
         }
-        "gemini" => {
-            let mode_arg = if is_full_access { "yolo" } else { "auto_edit" };
-            let mut c = if cfg!(windows) {
-                let mut c = Command::new("cmd");
-                c.args(["/C", "gemini"]);
-                c
-            } else {
-                Command::new("gemini")
-            };
-            c.args(["-p", &effective_prompt, "--approval-mode", mode_arg, "-o", "stream-json"]);
-            for d in workspace_dirs(&clean_root, harness_root) {
-                c.args(["--include-directories", &d]);
-            }
-            // Headless Gemini ignores the approval mode in folders it hasn't been told to trust.
-            c.env("GEMINI_CLI_TRUST_WORKSPACE", "true");
-            c
-        }
         "codex" => {
-            let mut c = Command::new("codex");
-            if is_full_access {
-                c.args(["exec", "--full-auto", &effective_prompt]);
+            let mut c = build_cli_command("codex");
+            c.arg("exec");
+            if let Some(sid) = resume_session_id {
+                c.arg("resume");
+                c.args(["--json", "--skip-git-repo-check"]);
+                if let Some(m) = &model_opt {
+                    c.args(["--model", m]);
+                }
+                if let Some(ef) = &effort_opt {
+                    c.args(["-c", &format!("model_reasoning_effort=\"{ef}\"")]);
+                }
+                if is_full_access {
+                    c.arg("--full-auto");
+                }
+                c.args([sid, "-"]);
             } else {
-                c.args(["exec", &effective_prompt]);
+                c.args(["--json", "--skip-git-repo-check"]);
+                if let Some(m) = &model_opt {
+                    c.args(["--model", m]);
+                }
+                if let Some(ef) = &effort_opt {
+                    c.args(["-c", &format!("model_reasoning_effort=\"{ef}\"")]);
+                }
+                if is_full_access {
+                    c.arg("--full-auto");
+                }
+                c.arg("-");
             }
+            stdin_prompt = Some(&effective_prompt);
             c
         }
         other => {
             return Err(VhError::Config(format!(
-                "Unknown CLI driver '{other}'. Expected one of: claude, gemini, agy, codex"
+                "Unknown CLI driver '{other}'. Expected one of: claude, agy, codex"
             )));
         }
     };
@@ -1612,7 +3039,7 @@ async fn run_stream_once(
 
     let mut child = cmd
         .current_dir(&clean_dir)
-        .stdin(Stdio::null())
+        .stdin(if stdin_prompt.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -1620,6 +3047,14 @@ async fn run_stream_once(
             provider: driver.to_string(),
             message: format!("Failed to spawn local CLI '{driver}': {e}"),
         })?;
+
+    if let (Some(prompt_txt), Some(mut stdin_pipe)) = (stdin_prompt, child.stdin.take()) {
+        let bytes = prompt_txt.as_bytes().to_vec();
+        tokio::spawn(async move {
+            let _ = stdin_pipe.write_all(&bytes).await;
+            let _ = stdin_pipe.shutdown().await;
+        });
+    }
 
     let stdout = child.stdout.take().ok_or_else(|| VhError::Worker {
         provider: driver.to_string(),
@@ -1661,10 +3096,10 @@ async fn run_stream_once(
     let driver_label = match driver {
         "claude" => "Claude Code",
         "agy" => "Antigravity",
-        "gemini" => "Gemini CLI",
         "codex" => "Codex CLI",
         other => other,
     };
+    let mut stderr_open = true;
 
     loop {
         tokio::select! {
@@ -1689,27 +3124,32 @@ async fn run_stream_once(
                     .await;
                 break;
             }
-            Some(err_line) = stderr_line_rx.recv() => {
-                last_activity = Instant::now();
-                let lower = err_line.to_ascii_lowercase();
-                let is_noisy_debug = lower.starts_with("debugger listening")
-                    || lower.starts_with("experimentalwarning")
-                    || lower.contains("deprecationwarning");
-                if !is_noisy_debug {
-                    let _ = tx
-                        .send(AgentStreamEvent {
-                            kind: "status".into(),
-                            label: truncate_str(&err_line, 160),
-                            detail: None,
-                            tool_name: None,
-                            tool_id: None,
-                            elapsed_ms: started.elapsed().as_millis() as u64,
-                            output: None,
-                            ok: None,
-                            usage: None,
-                            resumed: Some(resumed),
-                        })
-                        .await;
+            err_opt = stderr_line_rx.recv(), if stderr_open => {
+                match err_opt {
+                    Some(err_line) => {
+                        let lower = err_line.to_ascii_lowercase();
+                        let is_noisy_debug = lower.starts_with("debugger listening")
+                            || lower.starts_with("experimentalwarning")
+                            || lower.contains("deprecationwarning");
+                        if !is_noisy_debug {
+                            last_activity = Instant::now();
+                            let _ = tx
+                                .send(AgentStreamEvent {
+                                    kind: "status".into(),
+                                    label: truncate_str(&err_line, 160),
+                                    detail: None,
+                                    tool_name: None,
+                                    tool_id: None,
+                                    elapsed_ms: started.elapsed().as_millis() as u64,
+                                    output: None,
+                                    ok: None,
+                                    usage: None,
+                                    resumed: Some(resumed),
+                                })
+                                .await;
+                        }
+                    }
+                    None => stderr_open = false,
                 }
             }
             _ = heartbeat.tick() => {
@@ -1734,11 +3174,13 @@ async fn run_stream_once(
             line_res = lines.next_line() => {
                 match line_res {
                     Ok(Some(line)) => {
-                        last_activity = Instant::now();
                         let elapsed = started.elapsed().as_millis() as u64;
                         let events = parse_agent_stdout_line(&line, is_stream_json, elapsed, &mut parse_state);
-                        for ev in events {
-                            let _ = tx.send(ev).await;
+                        if !events.is_empty() {
+                            last_activity = Instant::now();
+                            for ev in events {
+                                let _ = tx.send(ev).await;
+                            }
                         }
                     }
                     Ok(None) => break,
@@ -1834,11 +3276,11 @@ mod tests {
             load_resumable_session(&tmp, "claude").as_deref(),
             Some("sess_abc123")
         );
-        assert_eq!(load_resumable_session(&tmp, "gemini"), None);
-        save_driver_session(&tmp, "gemini", Some("gem_1"));
+        assert_eq!(load_resumable_session(&tmp, "codex"), None);
+        save_driver_session(&tmp, "codex", Some("thread_1"));
         assert_eq!(load_resumable_session(&tmp, "claude"), None);
         clear_driver_sessions(&tmp);
-        assert_eq!(load_resumable_session(&tmp, "gemini"), None);
+        assert_eq!(load_resumable_session(&tmp, "codex"), None);
         let _ = std::fs::remove_dir_all(&tmp);
 
         let tool_call = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Checking project state and rendering."},{"type":"tool_use","name":"mcp__cutroom__cutroom_execute","input":{"project_dir":".","actions":[{"op":"read_skill","args":{"name":"hormozi-viral"}},{"op":"capture_url","args":{"url":"https://example.com"}},{"op":"write_overlay_scene","args":{"scene_id":"hero_card"}},{"op":"render_composite","args":{}}]}}]}}"#;
@@ -1960,25 +3402,114 @@ mod tests {
     }
 
     #[test]
-    fn parses_gemini_stream_json_events() {
+    fn parses_claude_partial_stream_events_and_thinking() {
         let mut st = StreamParseState::default();
-        let mut all = Vec::new();
-        for line in [
-            r#"{"type":"message","role":"assistant","content":"Listing ","delta":true}"#,
-            r#"{"type":"message","role":"assistant","content":"the folder.","delta":true}"#,
-            r#"{"type":"tool_use","tool_name":"list_directory","tool_id":"g1","parameters":{"path":"."}}"#,
-            r#"{"type":"tool_result","tool_id":"g1","status":"success","output":"a.txt"}"#,
-            r#"{"type":"result","status":"success"}"#,
-        ] {
-            all.extend(parse_agent_stdout_line(line, true, 5, &mut st));
-        }
-        assert_eq!(all[0].kind, "text");
-        assert_eq!(all[0].label, "Listing the folder.");
-        assert_eq!(all[1].kind, "tool_start");
-        assert_eq!(all[1].tool_id.as_deref(), Some("g1"));
-        assert_eq!(all[2].kind, "tool_done");
-        assert_eq!(all[2].detail.as_deref(), Some("a.txt"));
-        assert!(!st.result_is_error);
+
+        let think_start = r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}}"#;
+        let evs = parse_agent_stdout_line(think_start, true, 50, &mut st);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].kind, "thinking");
+        assert_eq!(evs[0].label, "Thinking…");
+
+        let think_delta = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Planning scenes."}}}"#;
+        let evs = parse_agent_stdout_line(think_delta, true, 70, &mut st);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].kind, "thinking");
+        assert_eq!(evs[0].detail.as_deref(), Some("Planning scenes."));
+
+        let tool_prep = r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"tu_9","name":"Write"}}}"#;
+        let evs = parse_agent_stdout_line(tool_prep, true, 90, &mut st);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].kind, "status");
+        assert_eq!(evs[0].label, "Preparing: Updating file…");
+
+        let txt_d1 = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Building your "}}}"#;
+        let txt_d2 = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"explainer scenes."}}}"#;
+        let e1 = parse_agent_stdout_line(txt_d1, true, 120, &mut st);
+        let e2 = parse_agent_stdout_line(txt_d2, true, 140, &mut st);
+        assert_eq!(e1[0].kind, "status");
+        assert_eq!(e1[0].label, "Building your");
+        assert_eq!(e2[0].kind, "status");
+        assert_eq!(e2[0].label, "Building your explainer scenes.");
+
+        let compact = r#"{"type":"system","subtype":"compact_boundary"}"#;
+        let ec = parse_agent_stdout_line(compact, true, 200, &mut st);
+        assert_eq!(ec[0].kind, "status");
+        assert_eq!(ec[0].label, "Compacting conversation context…");
+    }
+
+    #[test]
+    fn parses_codex_stream_json_events() {
+        let mut st = StreamParseState::default();
+
+        let started = r#"{"type":"thread.started","thread_id":"thr_codex_42"}"#;
+        let evs = parse_agent_stdout_line(started, true, 50, &mut st);
+        assert_eq!(st.session_id.as_deref(), Some("thr_codex_42"));
+        assert_eq!(evs[0].kind, "status");
+        assert_eq!(evs[0].label, "Connected · Codex ready");
+
+        let turn_start = r#"{"type":"turn.started"}"#;
+        let evs = parse_agent_stdout_line(turn_start, true, 80, &mut st);
+        assert_eq!(evs[0].label, "Thinking…");
+
+        let reasoning = r#"{"type":"item.completed","item":{"id":"r1","type":"reasoning","text":"Checking transcript timings first."}}"#;
+        let evs = parse_agent_stdout_line(reasoning, true, 120, &mut st);
+        assert_eq!(evs[0].kind, "thinking");
+        assert_eq!(evs[0].detail.as_deref(), Some("Checking transcript timings first."));
+        assert_eq!(evs[0].ok, Some(true));
+
+        let cmd_start = r#"{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"ffmpeg -version","status":"in_progress"}}"#;
+        let cmd_done = r#"{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"ffmpeg -version","aggregated_output":"ffmpeg 7.1","exit_code":0,"status":"completed"}}"#;
+        let e_start = parse_agent_stdout_line(cmd_start, true, 200, &mut st);
+        let e_done = parse_agent_stdout_line(cmd_done, true, 300, &mut st);
+        assert_eq!(e_start.len(), 1);
+        assert_eq!(e_start[0].kind, "tool_start");
+        assert_eq!(e_start[0].tool_id.as_deref(), Some("codex-c1"));
+        assert_eq!(e_start[0].detail.as_deref(), Some("ffmpeg -version"));
+        assert_eq!(e_done[0].kind, "tool_done");
+        assert_eq!(e_done[0].ok, Some(true));
+        assert_eq!(e_done[0].detail.as_deref(), Some("ffmpeg 7.1"));
+        assert_eq!(e_done[1].kind, "refresh");
+
+        let fc = r#"{"type":"item.completed","item":{"id":"f1","type":"file_change","changes":[{"path":"scenes/hook/index.html","kind":"add"}],"status":"completed"}}"#;
+        let e_fc = parse_agent_stdout_line(fc, true, 400, &mut st);
+        assert_eq!(e_fc[0].kind, "tool_start");
+        assert_eq!(e_fc[0].label, "Writing index.html");
+        assert_eq!(e_fc[1].kind, "tool_done");
+        assert_eq!(e_fc[2].kind, "refresh");
+
+        let mcp = serde_json::json!({
+            "type": "item.completed",
+            "item": {
+                "id": "m1",
+                "type": "mcp_tool_call",
+                "server": "cutroom",
+                "tool": "cutroom_execute",
+                "arguments": { "actions": [{ "op": "save_edit_plan", "args": {} }] },
+                "result": { "content": [{ "type": "text", "text": "saved" }] },
+                "status": "completed"
+            }
+        });
+        let e_mcp = parse_agent_stdout_line(&mcp.to_string(), true, 500, &mut st);
+        assert_eq!(e_mcp[0].kind, "tool_start");
+        assert_eq!(e_mcp[0].label, "Saving multi-track edit plan");
+        assert_eq!(e_mcp[1].kind, "tool_done");
+        assert_eq!(e_mcp[1].detail.as_deref(), Some("saved"));
+
+        let msg = r#"{"type":"item.completed","item":{"id":"a1","type":"agent_message","text":"Finished rendering the explainer."}}"#;
+        let e_msg = parse_agent_stdout_line(msg, true, 600, &mut st);
+        assert_eq!(e_msg[0].kind, "text");
+        assert_eq!(e_msg[0].label, "Finished rendering the explainer.");
+
+        let done = r#"{"type":"turn.completed","usage":{"input_tokens":4200,"cached_input_tokens":3100,"output_tokens":350}}"#;
+        let _ = parse_agent_stdout_line(done, true, 700, &mut st);
+        assert_eq!(st.usage.input_tokens, Some(4200));
+        assert_eq!(st.usage.cache_read_tokens, Some(3100));
+        assert_eq!(st.usage.output_tokens, Some(350));
+        assert_eq!(
+            st.final_result.as_deref(),
+            Some("Finished rendering the explainer.")
+        );
     }
 
     #[test]
@@ -2052,5 +3583,122 @@ mod tests {
         assert!(prompt.contains("save_brand_memory"));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parses_agy_stream_json_events() {
+        let mut st = StreamParseState::default();
+
+        // 1. init captures conversation_id and model/MCP readiness
+        let init = r#"{"event":"init","conversation_id":"conv-agy-123","init":{"cwd":"/proj","model":"gemini-4-neon-high","tools":["run_command","read_file","cutroom_execute"]}}"#;
+        let evs = parse_agent_stdout_line(init, true, 100, &mut st);
+        assert_eq!(st.session_id.as_deref(), Some("conv-agy-123"));
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].kind, "status");
+        assert!(evs[0].label.contains("gemini-4-neon-high"));
+
+        // 2. user_input transitions off startup banner immediately
+        let uin = r#"{"event":"step_update","step_update":{"conversation_id":"conv-agy-123","step_index":0,"state":"DONE","step_type":"user_input"}}"#;
+        let evs = parse_agent_stdout_line(uin, true, 150, &mut st);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].kind, "status");
+        assert_eq!(evs[0].label, "Reading prompt & planning…");
+
+        // 3. streaming agent_response deltas show live status, then flush as markdown note on DONE
+        let d1 = r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Checking your "}}"#;
+        let d2 = r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"transcript."}}"#;
+        let d3 = r#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"\n"}}"#;
+        let e1 = parse_agent_stdout_line(d1, true, 200, &mut st);
+        let e2 = parse_agent_stdout_line(d2, true, 250, &mut st);
+        let e3 = parse_agent_stdout_line(d3, true, 300, &mut st);
+        assert_eq!(e1[0].kind, "status");
+        assert_eq!(e1[0].label, "Checking your");
+        assert_eq!(e2[0].kind, "status");
+        assert_eq!(e2[0].label, "Checking your transcript.");
+        assert_eq!(e3[0].kind, "text");
+        assert_eq!(e3[0].label, "Checking your transcript.");
+
+        // 4. ACTIVE -> DONE tool step deduplicates tool_start and pairs tool_id cleanly
+        let t_act1 = r#"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"ffmpeg -version","toolSummary":"Check FFmpeg version"}}}}"#;
+        let t_act2 = r#"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"ffmpeg -version","toolSummary":"Check FFmpeg version"}}}}"#;
+        let t_done = r#"{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"ffmpeg -version"},"output":"ffmpeg version 7.1"}}}"#;
+        let ea1 = parse_agent_stdout_line(t_act1, true, 400, &mut st);
+        let ea2 = parse_agent_stdout_line(t_act2, true, 420, &mut st);
+        let ed = parse_agent_stdout_line(t_done, true, 500, &mut st);
+        assert_eq!(ea1.len(), 1);
+        assert_eq!(ea1[0].kind, "tool_start");
+        assert_eq!(ea1[0].label, "Check FFmpeg version");
+        assert_eq!(ea1[0].tool_id.as_deref(), Some("agy-step-2"));
+        assert!(ea2.is_empty(), "duplicate ACTIVE ticks should not emit duplicate rows");
+        assert_eq!(ed.len(), 2);
+        assert_eq!(ed[0].kind, "tool_done");
+        assert_eq!(ed[0].tool_id.as_deref(), Some("agy-step-2"));
+        assert_eq!(ed[0].ok, Some(true));
+        assert_eq!(ed[0].detail.as_deref(), Some("ffmpeg version 7.1"));
+        assert_eq!(ed[1].kind, "refresh");
+
+        // 5. Fast single-DONE tool (no prior ACTIVE) backfills tool_start + unwraps call_mcp_tool
+        let fast_mcp = serde_json::json!({
+            "event": "step_update",
+            "step_update": {
+                "step_index": 3,
+                "state": "DONE",
+                "step_type": "tool",
+                "tool_name": "call_mcp_tool",
+                "tool_info": {
+                    "name": "call_mcp_tool",
+                    "parameters": {
+                        "ServerName": "cutroom",
+                        "ToolName": "cutroom_execute",
+                        "Arguments": {
+                            "actions": [
+                                { "op": "render_scene_video", "args": { "scene_id": "scene-01-hook" } },
+                                { "op": "render_composite", "args": { "output_name": "youtube-16x9" } }
+                            ]
+                        }
+                    },
+                    "output": "rendered ok"
+                }
+            }
+        });
+        let em = parse_agent_stdout_line(&fast_mcp.to_string(), true, 700, &mut st);
+        assert_eq!(em.len(), 4);
+        assert_eq!(em[0].kind, "tool_start");
+        assert_eq!(em[0].label, "Rendering motion scene (scene-01-hook)");
+        assert_eq!(em[1].kind, "tool_start");
+        assert_eq!(em[1].label, "Rendering version: youtube-16x9");
+        assert_eq!(em[2].kind, "tool_done");
+        assert_eq!(em[2].tool_id.as_deref(), Some("agy-step-3"));
+        assert_eq!(em[3].kind, "refresh");
+
+        // 6. Tool error surfaces cleanly
+        let err_tool = r#"{"event":"step_update","step_update":{"step_index":4,"state":"DONE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"C:\\proj\\missing.json"},"error":{"type":"not_found","message":"File does not exist"}}}}"#;
+        let ee = parse_agent_stdout_line(err_tool, true, 800, &mut st);
+        assert_eq!(ee[0].kind, "tool_start");
+        assert_eq!(ee[0].label, "Reading missing.json");
+        assert_eq!(ee[1].kind, "tool_done");
+        assert_eq!(ee[1].ok, Some(false));
+        assert_eq!(ee[1].detail.as_deref(), Some("File does not exist"));
+
+        // 7. Terminal result captures response + cache_read_tokens usage
+        let res = r#"{"event":"result","result":{"conversation_id":"conv-agy-123","status":"SUCCESS","response":"Rendered both 16:9 and 9:16 exports!","duration_seconds":12.4,"num_turns":1,"usage":{"input_tokens":10418,"output_tokens":589,"thinking_tokens":551,"cache_read_tokens":8113,"total_tokens":11007}}}"#;
+        let er = parse_agent_stdout_line(res, true, 900, &mut st);
+        assert!(er.is_empty());
+        assert!(!st.result_is_error);
+        assert_eq!(
+            st.final_result.as_deref(),
+            Some("Rendered both 16:9 and 9:16 exports!")
+        );
+        assert_eq!(st.usage.input_tokens, Some(10418));
+        assert_eq!(st.usage.cache_read_tokens, Some(8113));
+        assert_eq!(st.usage.output_tokens, Some(589));
+
+        assert_eq!(sanitize_cli_option(Some("gemini-4-neon-high")).as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(sanitize_cli_option(Some("--inject")), None);
+        assert_eq!(sanitize_cli_option(Some("bad value; rm")), None);
+        assert!(!models_for_agent("claude").is_empty());
+        assert!(!models_for_agent("agy").is_empty());
+        assert!(!models_for_agent("codex").is_empty());
+        assert!(models_for_agent("gemini").is_empty());
     }
 }

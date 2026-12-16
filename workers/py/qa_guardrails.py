@@ -132,7 +132,7 @@ def analyze_ebur128(input_path: Path) -> dict:
 def analyze_black_and_signal(input_path: Path) -> dict:
     ffmpeg = find_bin("ffmpeg")
 
-    # Pass 1: exact blackdetect on full frame sequence
+    # Pass 1: exact blackdetect + freezedetect (static slideshow holds >= 4.5s) + scene cut pacing in one pass
     blk_cmd = [
         ffmpeg,
         "-nostats",
@@ -140,7 +140,7 @@ def analyze_black_and_signal(input_path: Path) -> dict:
         str(input_path),
         "-an",
         "-vf",
-        "blackdetect=d=0.4:pix_th=0.10",
+        "blackdetect=d=0.4:pix_th=0.10,freezedetect=n=0.0025:d=4.5,scdet=t=12.0",
         "-f",
         "null",
         "-",
@@ -159,6 +159,30 @@ def analyze_black_and_signal(input_path: Path) -> dict:
                 "duration_sec": round(float(m.group(3)), 3),
             }
         )
+
+    freeze_segments = []
+    cur_freeze_start = None
+    for line in blk_text.splitlines():
+        ms = re.search(r"freeze_start:\s*([0-9.]+)", line)
+        if ms:
+            cur_freeze_start = float(ms.group(1))
+            continue
+        md = re.search(r"freeze_duration:\s*([0-9.]+)", line)
+        if md and cur_freeze_start is not None:
+            dur_f = float(md.group(1))
+            freeze_segments.append(
+                {
+                    "start_sec": round(cur_freeze_start, 2),
+                    "end_sec": round(cur_freeze_start + dur_f, 2),
+                    "duration_sec": round(dur_f, 2),
+                }
+            )
+            cur_freeze_start = None
+
+    scene_cut_times = [
+        round(float(x), 2)
+        for x in re.findall(r"lavfi\.scd\.time:\s*([0-9.]+)", blk_text)
+    ]
 
     # Pass 2: sampled signalstats (2 fps) for fast average luma & saturation
     sig_cmd = [
@@ -184,6 +208,10 @@ def analyze_black_and_signal(input_path: Path) -> dict:
     return {
         "black_segments": black_segments,
         "total_black_sec": round(sum(s["duration_sec"] for s in black_segments), 3),
+        "freeze_segments": freeze_segments,
+        "total_freeze_sec": round(sum(s["duration_sec"] for s in freeze_segments), 2),
+        "max_freeze_sec": round(max((s["duration_sec"] for s in freeze_segments), default=0.0), 2),
+        "scene_cuts": len(scene_cut_times),
         "avg_luma": round(statistics.mean(yavgs), 2) if yavgs else None,
         "min_luma": round(min(yavgs), 2) if yavgs else None,
         "max_luma": round(max(yavgs), 2) if yavgs else None,
@@ -372,6 +400,50 @@ def evaluate_checks(meta: dict, loud: dict, vis: dict, target_lufs: float) -> tu
                 "detail": s_detail,
             }
         )
+
+    # 6. Motion Activity / Static-Hold ("Slideshow") Check
+    freeze_segs = vis.get("freeze_segments", [])
+    total_freeze = float(vis.get("total_freeze_sec", 0.0))
+    max_freeze = float(vis.get("max_freeze_sec", 0.0))
+    freeze_pct = (total_freeze / dur) * 100.0
+    if max_freeze < 6.0 and freeze_pct < 15.0:
+        m_status = "PASS"
+        m_detail = "Continuous motion — no prolonged static slideshow holds detected."
+    else:
+        m_status = "WARN"
+        examples = ", ".join(
+            f"{s['start_sec']:.1f}s-{s['end_sec']:.1f}s ({s['duration_sec']:.1f}s)"
+            for s in freeze_segs[:3]
+        )
+        m_detail = f"Static hold(s) detected ({examples}) — add camera motion, secondary animation, or a beat shift every 3–6s."
+    checks.append(
+        {
+            "name": "motion_activity",
+            "status": m_status,
+            "measured": f"{len(freeze_segs)} holds ({total_freeze:.1f}s / {freeze_pct:.0f}%, max {max_freeze:.1f}s)",
+            "target": "max hold <6s, <15% static",
+            "detail": m_detail,
+        }
+    )
+
+    # 7. Pacing Rhythm (Scene Cut Density)
+    cuts = int(vis.get("scene_cuts", 0))
+    avg_sec_per_cut = dur / max(1, cuts + 1)
+    if dur <= 20.0 or avg_sec_per_cut <= 18.0:
+        r_status = "PASS"
+        r_detail = f"Visual rhythm averages {avg_sec_per_cut:.1f}s per visual change."
+    else:
+        r_status = "WARN"
+        r_detail = f"Slow visual pacing ({avg_sec_per_cut:.1f}s per scene change); add camera zoom-ins, macro cutaways, or beat transitions."
+    checks.append(
+        {
+            "name": "pacing_rhythm",
+            "status": r_status,
+            "measured": f"{cuts} scene changes (avg {avg_sec_per_cut:.1f}s/beat)",
+            "target": "visual shift every 3–12s",
+            "detail": r_detail,
+        }
+    )
 
     statuses = {c["status"] for c in checks}
     overall = "FAIL" if "FAIL" in statuses else ("WARN" if "WARN" in statuses else "PASS")

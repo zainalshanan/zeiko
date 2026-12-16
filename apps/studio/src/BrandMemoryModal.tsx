@@ -487,8 +487,8 @@ export const BrandMemoryModal: React.FC<BrandMemoryModalProps> = ({
           ) : tab === "notes" ? (
             <div className="bm-editor-pane">
               <div className="bm-editor-hint">
-                Every rule you write in <code>NOTES.md</code> permanently governs Claude, Gemini &amp;
-                Agy across all videos, carousels, and thumbnails.
+                Every rule you write in <code>NOTES.md</code> permanently governs Claude, Antigravity &amp;
+                Codex across all videos, carousels, and thumbnails.
               </div>
               <div className="bm-quick-row">
                 {STARTER_RULES.map((r) => (

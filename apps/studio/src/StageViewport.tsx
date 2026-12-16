@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Pause, Play, Plus, Sparkles, Volume2, VolumeX } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Crosshair, History, Pause, Play, Plus, Sparkles, Volume2, VolumeX } from "lucide-react";
+import { Menu } from "./ui";
 import {
   formatTimecode,
   isAudioFilename,
   type BrollPlacement,
   type ColorGrade,
+  type DirectorContextPin,
   type EditPlan,
+  type EditPlanVersion,
   type SlideAsset,
   type StageMode,
   type VisualEffectPlacement,
@@ -61,6 +64,10 @@ interface StageViewportProps {
   slides?: SlideAsset[];
   apiBase?: string;
   onOpenStyles?: () => void;
+  versions?: EditPlanVersion[];
+  onRestoreVersion?: (version: string) => void;
+  onPinFrame?: (pin: DirectorContextPin) => void;
+  activePin?: DirectorContextPin | null;
 }
 
 const PLAYBACK_RATES = [1, 1.25, 1.5, 2] as const;
@@ -458,6 +465,10 @@ export const StageViewport: React.FC<StageViewportProps> = ({
   slides = [],
   apiBase = "http://127.0.0.1:4747",
   onOpenStyles,
+  versions = [],
+  onRestoreVersion,
+  onPinFrame,
+  activePin,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -487,6 +498,27 @@ export const StageViewport: React.FC<StageViewportProps> = ({
   const [localDurationMs, setLocalDurationMs] = useState<number>(0);
   const [bezelHovered, setBezelHovered] = useState(false);
   const [isDraggingCanvas, setIsDraggingCanvas] = useState(false);
+  const [pinMode, setPinMode] = useState(false);
+
+  // Press 'C' (like huashu-motion) to toggle Point-at-Frame Pin mode without touching the mouse
+  useEffect(() => {
+    if (!onPinFrame) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target as HTMLElement | null)?.isContentEditable) {
+        return;
+      }
+      if (e.key === "c" || e.key === "C") {
+        e.preventDefault();
+        setPinMode((v) => !v);
+      } else if (e.key === "Escape") {
+        setPinMode(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onPinFrame]);
 
   // Local fallback values for optional EditPlan frame fields if parent hasn't wired onUpdateEditPlan
   const [localFrameScale, setLocalFrameScale] = useState<number>(1.0);
@@ -1219,6 +1251,38 @@ export const StageViewport: React.FC<StageViewportProps> = ({
     if (!activeVideoSrc) return;
     if ((e.target as HTMLElement).closest("button, input, a")) return;
 
+    // Point-at-the-Frame ("C") mode: works on BOTH Live Preview and Rendered MP4!
+    if (pinMode && onPinFrame) {
+      const bezel = bezelRef.current;
+      if (bezel) {
+        const rect = bezel.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          e.preventDefault();
+          const xPct = clamp(((e.clientX - rect.left) / rect.width) * 100, 0, 100);
+          const yPct = clamp(((e.clientY - rect.top) / rect.height) * 100, 0, 100);
+          const media = getMediaEl();
+          if (media && !media.paused) media.pause();
+          const activeOverlay = editPlan.motion_overlays.find(
+            (o) => effectivePlayheadMs >= o.start_ms && effectivePlayheadMs <= o.end_ms
+          );
+          const hitFile = activeBroll?.file || activeOverlay?.clip_path || (showingBakedMp4 ? "rendered_video" : sourceFilename);
+          const shortName = hitFile ? hitFile.split(/[\\/]/).pop() || hitFile : "Frame";
+          onPinFrame({
+            id: `frame-${Date.now()}`,
+            kind: "frame",
+            timeMs: Math.round(effectivePlayheadMs),
+            xPct,
+            yPct,
+            label: `Frame (${shortName.replace(/\.(mp4|mov|wav|mp3)$/i, "")})`,
+            file: hitFile,
+            detail: showingBakedMp4 ? "rendered master" : "live preview",
+          });
+          setPinMode(false);
+          return;
+        }
+      }
+    }
+
     if (!isLiveComposite || isAudioOnly) {
       togglePlay();
       return;
@@ -1432,24 +1496,81 @@ export const StageViewport: React.FC<StageViewportProps> = ({
           </button>
         </div>
 
-        {canViewBaked && stageMode !== "slides" && (
-          <button
-            type="button"
-            className={`stage-baked-pill ${showingBakedMp4 ? "active" : ""}`}
-            onClick={() => {
-              if (stageMode === "reframe") onChangeStageMode("rendered");
-              setPreferBakedMp4((v) => !v);
-            }}
-            title={
-              showingBakedMp4
-                ? "Back to the live, editable preview"
-                : "Watch the last rendered video"
-            }
-          >
-            <span className="stage-baked-dot" />
-            {showingBakedMp4 ? "Back to preview" : "Show render"}
-          </button>
-        )}
+        <div className="stage-topbar-actions">
+          {onPinFrame && stageMode !== "slides" && Boolean(activeVideoSrc) && (
+            <button
+              type="button"
+              className={`stage-pin-btn ${pinMode ? "active" : ""}`}
+              onClick={() => setPinMode((v) => !v)}
+              title="Point at any spot on the frame to direct an exact AI change (Shortcut: C)"
+            >
+              <Crosshair size={13} />
+              {pinMode ? "Click frame…" : "Pin frame"}
+            </button>
+          )}
+          {versions.length > 0 && onRestoreVersion && (
+            <Menu
+              placement="down-right"
+              width={240}
+              trigger={({ toggle }) => (
+                <button
+                  type="button"
+                  className="stage-ver-btn"
+                  onClick={toggle}
+                  title="Switch or restore earlier edit plan versions"
+                >
+                  <History size={13} />
+                  {versions[0]?.version || "v1"}
+                  <ChevronDown size={12} />
+                </button>
+              )}
+            >
+              {(close) => (
+                <>
+                  <div className="menu-label">Edit versions ({versions.length})</div>
+                  {versions.slice(0, 12).map((v) => (
+                    <button
+                      key={v.version}
+                      type="button"
+                      className="menu-item"
+                      onClick={() => {
+                        onRestoreVersion(v.version);
+                        close();
+                      }}
+                    >
+                      <span>
+                        <strong>{v.version}</strong>
+                        {v.note ? ` · ${v.note}` : ""}
+                        <span className="menu-sub">
+                          {v.broll_clips} clips · {v.sfx_cues} SFX
+                          {typeof v.music_volume === "number" ? ` · music ${Math.round(v.music_volume * 100)}%` : ""}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </>
+              )}
+            </Menu>
+          )}
+          {canViewBaked && stageMode !== "slides" && (
+            <button
+              type="button"
+              className={`stage-baked-pill ${showingBakedMp4 ? "active" : ""}`}
+              onClick={() => {
+                if (stageMode === "reframe") onChangeStageMode("rendered");
+                setPreferBakedMp4((v) => !v);
+              }}
+              title={
+                showingBakedMp4
+                  ? "Back to the live, editable preview"
+                  : "Watch the last rendered video"
+              }
+            >
+              <span className="stage-baked-dot" />
+              {showingBakedMp4 ? "Back to preview" : "Show render"}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* MAIN STAGE BODY: EITHER SLIDES & COVERS DECK VIEWER OR VIDEO/AUDIO STAGE */}
@@ -1760,7 +1881,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
                 brollLayout ? `broll-layout-${brollLayout}` : ""
               } ${isDraggingCanvas ? "is-dragging" : ""} ${
                 selectedZoom ? "zoom-selected-ring" : ""
-              }`}
+              } ${pinMode ? "pin-mode-active" : ""}`}
               onPointerEnter={() => setBezelHovered(true)}
               onPointerLeave={() => {
                 if (!canvasDragRef.current) setBezelHovered(false);
@@ -2073,6 +2194,25 @@ export const StageViewport: React.FC<StageViewportProps> = ({
                       )}
                     </div>
                   )}
+
+                  {/* POINT-AT-FRAME DIRECTOR PIN MARKER */}
+                  {activePin &&
+                    activePin.kind === "frame" &&
+                    typeof activePin.xPct === "number" &&
+                    typeof activePin.yPct === "number" &&
+                    Math.abs(effectivePlayheadMs - activePin.timeMs) < 1200 && (
+                      <div
+                        className="stage-pin-marker"
+                        style={{
+                          left: `${activePin.xPct.toFixed(2)}%`,
+                          top: `${activePin.yPct.toFixed(2)}%`,
+                        }}
+                        aria-hidden="true"
+                      >
+                        <span className="stage-pin-ring" />
+                        <span className="stage-pin-core" />
+                      </div>
+                    )}
 
                   {/* SUBTLE LIVE HUD PILL (TOP-LEFT) & DRAG COORDINATE READOUT */}
                   <div className="bezel-hud-bar">

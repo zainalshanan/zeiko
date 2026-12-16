@@ -2,12 +2,14 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   Bot,
+  Brain,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   CircleAlert,
   Clock,
+  Crosshair,
   FileText,
   Loader2,
   MessageSquareText,
@@ -17,6 +19,7 @@ import {
   Scissors,
   Shield,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Wand2,
@@ -24,7 +27,8 @@ import {
   Zap,
 } from "lucide-react";
 import { ChatMarkdown } from "./ChatMarkdown";
-import type { AgentActivityStep, AgentUsage, ChatMsg, CliAgent } from "./types";
+import type { AgentActivityStep, AgentUsage, ChatMsg, CliAgent, DirectorContextPin } from "./types";
+import { formatTimecode } from "./types";
 import { Menu } from "./ui";
 
 interface AiDirectorRailProps {
@@ -33,12 +37,17 @@ interface AiDirectorRailProps {
   agents: CliAgent[];
   activeAgent: string;
   onChangeAgent: (id: string) => void;
+  selectedModel?: string;
+  onChangeModel?: (model: string) => void;
+  selectedEffort?: string;
+  onChangeEffort?: (effort: string) => void;
   permissionMode?: "full-access" | "supervised";
   onTogglePermissionMode?: () => void;
   messages: ChatMsg[];
   chatInput: string;
   onChangeChatInput: (val: string) => void;
   chatBusy: boolean;
+  liveDriver?: string;
   liveSteps?: AgentActivityStep[];
   liveStatus?: string;
   liveElapsedSec?: number;
@@ -53,6 +62,9 @@ interface AiDirectorRailProps {
   onOpenAiSettings?: () => void;
   onPreviewFile?: (path: string, line?: number) => void;
   onRevealPath?: (path: string) => void;
+  directorPin?: DirectorContextPin | null;
+  onClearDirectorPin?: () => void;
+  focusComposerSeq?: number;
 }
 
 function formatCompactTokens(n: number): string {
@@ -185,6 +197,9 @@ const StepRow: React.FC<{
   projectName?: string;
   onPreviewFile?: (path: string, line?: number) => void;
   onRevealPath?: (path: string) => void;
+  directorPin?: DirectorContextPin | null;
+  onClearDirectorPin?: () => void;
+  focusComposerSeq?: number;
 }> = ({ step, live, apiBase, projectName, onPreviewFile, onRevealPath }) => {
   const [open, setOpen] = useState(false);
   if (step.kind === "note") {
@@ -198,6 +213,30 @@ const StepRow: React.FC<{
           onRevealPath={onRevealPath}
           className="is-compact"
         />
+      </div>
+    );
+  }
+  if (step.kind === "thought") {
+    const hasThoughtText = Boolean(step.detail?.trim());
+    return (
+      <div className={`step-row step-thought status-${step.status}`}>
+        <span className="step-icon">
+          {step.status === "running" ? <Loader2 size={13} className="spin" /> : <Brain size={13} />}
+        </span>
+        <span className="step-text">
+          <button
+            type="button"
+            className="step-head"
+            disabled={!hasThoughtText}
+            aria-expanded={hasThoughtText ? open : undefined}
+            onClick={() => setOpen((v) => !v)}
+            title={hasThoughtText ? (open ? "Hide thinking" : "Show model reasoning") : undefined}
+          >
+            <span className="step-label">{step.label}</span>
+            {hasThoughtText && (open ? <ChevronDown size={12} /> : <ChevronRight size={12} />)}
+          </button>
+          {open && step.detail && <pre className="step-pre step-thought-body">{step.detail}</pre>}
+        </span>
       </div>
     );
   }
@@ -277,12 +316,17 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   agents,
   activeAgent,
   onChangeAgent,
+  selectedModel = "",
+  onChangeModel,
+  selectedEffort = "",
+  onChangeEffort,
   permissionMode = "full-access",
   onTogglePermissionMode,
   messages,
   chatInput,
   onChangeChatInput,
   chatBusy,
+  liveDriver,
   liveSteps = [],
   liveStatus = "",
   liveElapsedSec = 0,
@@ -297,6 +341,9 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   onOpenAiSettings,
   onPreviewFile,
   onRevealPath,
+  directorPin,
+  onClearDirectorPin,
+  focusComposerSeq,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -347,7 +394,18 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   }, [chatInput]);
 
   const active = agents.find((a) => a.id === activeAgent);
-  const activeLabel = active?.label.replace(/\s+CLI$/i, "") ?? activeAgent;
+  const runningAgentId = liveDriver || activeAgent;
+  const runningAgent = agents.find((a) => a.id === runningAgentId);
+  const activeLabel = runningAgent?.label.replace(/\s+CLI$/i, "") ?? runningAgentId;
+  const availableModels = active?.models ?? [];
+  const availableEfforts = active?.effort_levels ?? [];
+  const activeModelObj = availableModels.find((m) => m.id === selectedModel);
+  const modelPillLabel = [
+    activeModelObj ? activeModelObj.label : "",
+    selectedEffort ? `${selectedEffort[0].toUpperCase()}${selectedEffort.slice(1)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const isEmpty = messages.length === 0 && !chatBusy;
 
   const handleFilesAdded = async (fileList: FileList | File[]) => {
@@ -362,12 +420,33 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!focusComposerSeq) return;
+    textareaRef.current?.focus();
+  }, [focusComposerSeq]);
+
   const submit = (rawText: string) => {
     const trimmed = rawText.trim();
     if (!trimmed && attachedFiles.length === 0) return;
     const attachNote = attachedFiles.length > 0 ? `[Uploaded files in project raw/: ${attachedFiles.join(", ")}]\n\n` : "";
-    const composed = `${stylePrefix(chosenStyles)}${attachNote}${trimmed || UPLOAD_PROMPT}`;
+    let pinNote = "";
+    if (directorPin) {
+      const tc = formatTimecode(directorPin.timeMs);
+      const range =
+        typeof directorPin.endMs === "number" && directorPin.endMs > directorPin.timeMs
+          ? `–${formatTimecode(directorPin.endMs)}`
+          : "";
+      const coords =
+        typeof directorPin.xPct === "number" && typeof directorPin.yPct === "number"
+          ? ` · pos (${Math.round(directorPin.xPct)}%, ${Math.round(directorPin.yPct)}%)`
+          : "";
+      const fileBit = directorPin.file ? ` · file ${directorPin.file}` : "";
+      const detailBit = directorPin.detail ? ` · ${directorPin.detail}` : "";
+      pinNote = `[Pinned ${directorPin.kind} @ ${tc}${range}${coords}${fileBit}${detailBit}]\n`;
+    }
+    const composed = `${stylePrefix(chosenStyles)}${pinNote}${attachNote}${trimmed || UPLOAD_PROMPT}`;
     setAttachedFiles([]);
+    onClearDirectorPin?.();
     if (chatBusy) {
       if (onQueuePrompt) {
         onQueuePrompt(composed);
@@ -543,12 +622,18 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
           })
         )}
 
-        {chatBusy && (
+        {chatBusy && (() => {
+          const toolStepCount = liveSteps.filter((s) => s.kind !== "note").length;
+          return (
           <div className="run-card" role="status" aria-live="polite">
             <div className="run-head">
               <Loader2 size={14} className="spin" color="var(--accent)" />
               <strong>{activeLabel}</strong>
-              <span>is working · {formatElapsedTimer(liveElapsedSec)}</span>
+              <span>
+                is working
+                {toolStepCount > 0 ? ` · ${toolStepCount} ${toolStepCount === 1 ? "step" : "steps"}` : ""}
+                {` · ${formatElapsedTimer(liveElapsedSec)}`}
+              </span>
               <span className="spacer" />
               {onCancelAgent && (
                 <button type="button" className="btn sm ghost" onClick={onCancelAgent}>
@@ -579,7 +664,8 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
               )}
             </div>
           </div>
-        )}
+          );
+        })()}
       </div>
 
       <form
@@ -611,8 +697,29 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
               ))}
             </div>
           )}
-          {(attachedFiles.length > 0 || uploading) && (
+          {(directorPin || attachedFiles.length > 0 || uploading) && (
             <div className="composer-attachments">
+              {directorPin && (
+                <span className="pin-context-chip" title="Attached stage/timeline target for your next instruction">
+                  <Crosshair size={12} />
+                  <span>
+                    {directorPin.label} · {formatTimecode(directorPin.timeMs)}
+                    {typeof directorPin.xPct === "number" && typeof directorPin.yPct === "number"
+                      ? ` (${Math.round(directorPin.xPct)}%, ${Math.round(directorPin.yPct)}%)`
+                      : ""}
+                  </span>
+                  {onClearDirectorPin && (
+                    <button
+                      type="button"
+                      className="chip-x"
+                      aria-label="Remove pinned target"
+                      onClick={onClearDirectorPin}
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </span>
+              )}
               {uploading && <span className="badge"><Loader2 size={11} className="spin" /> Uploading…</span>}
               {attachedFiles.map((fname) => (
                 <span key={fname} className="insp-chip" style={{ height: 24 }}>
@@ -736,6 +843,93 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                 </>
               )}
             </Menu>
+            {(availableModels.length > 0 || availableEfforts.length > 0) && (onChangeModel || onChangeEffort) && (
+              <Menu
+                placement="up-left"
+                width={240}
+                trigger={({ toggle }) => (
+                  <button
+                    type="button"
+                    className={`composer-pill ${modelPillLabel ? "is-set" : ""}`}
+                    onClick={toggle}
+                    title="Choose model and reasoning effort"
+                  >
+                    <SlidersHorizontal size={13} />
+                    {modelPillLabel || "Model"}
+                    <ChevronDown size={13} />
+                  </button>
+                )}
+              >
+                {(close) => (
+                  <>
+                    {availableModels.length > 0 && onChangeModel && (
+                      <>
+                        <div className="menu-label">Model</div>
+                        <button
+                          type="button"
+                          className="menu-item"
+                          onClick={() => {
+                            onChangeModel("");
+                            close();
+                          }}
+                        >
+                          <span>Default</span>
+                          {!selectedModel && <Check size={14} className="menu-check" />}
+                        </button>
+                        {availableModels.map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            className="menu-item"
+                            onClick={() => {
+                              onChangeModel(m.id);
+                              close();
+                            }}
+                          >
+                            <span>
+                              {m.label}
+                              <span className="menu-sub">{m.id}</span>
+                            </span>
+                            {selectedModel === m.id && <Check size={14} className="menu-check" />}
+                          </button>
+                        ))}
+                      </>
+                    )}
+                    {availableEfforts.length > 0 && onChangeEffort && (
+                      <>
+                        <div className="menu-sep" />
+                        <div className="menu-label">Reasoning effort</div>
+                        <button
+                          type="button"
+                          className="menu-item"
+                          onClick={() => {
+                            onChangeEffort("");
+                            close();
+                          }}
+                        >
+                          <span>Default</span>
+                          {!selectedEffort && <Check size={14} className="menu-check" />}
+                        </button>
+                        {availableEfforts.map((ef) => (
+                          <button
+                            key={ef}
+                            type="button"
+                            className="menu-item"
+                            onClick={() => {
+                              onChangeEffort(ef);
+                              close();
+                            }}
+                          >
+                            <span>{ef[0].toUpperCase() + ef.slice(1)}</span>
+                            {selectedEffort === ef && <Check size={14} className="menu-check" />}
+                          </button>
+                        ))}
+                      </>
+                    )}
+                  </>
+                )}
+              </Menu>
+            )}
             {onTogglePermissionMode && (
               <button
                 type="button"

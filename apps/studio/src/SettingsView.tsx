@@ -44,7 +44,6 @@ const SECTIONS: Array<{ id: SettingsSection; label: string; icon: React.ReactNod
 
 const AGENT_INSTALL: Record<string, { command?: string; note: string }> = {
   claude: { note: "Uses your Claude subscription." },
-  gemini: { command: "npm install -g @google/gemini-cli", note: "Uses your Google account. Run `gemini` once to sign in." },
   agy: { note: "Uses your Google account." },
   codex: { note: "Uses your ChatGPT plan." },
 };
@@ -82,6 +81,7 @@ export const SHORTCUTS: Array<[string[], string]> = [
   [["3"], "Transcript"],
   [["4"], "Slides"],
   [["F"], "Mirror video"],
+  [["C"], "Pin a spot on the frame to direct an AI change"],
   [["Delete"], "Delete selected timeline item"],
   [["Ctrl", "Z"], "Undo (includes AI director edits)"],
   [["Ctrl", "Shift", "Z"], "Redo"],
@@ -179,8 +179,31 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
 /* ---------------- AI director ---------------- */
 const AiSection: React.FC<SettingsViewProps> = (props) => {
-  const { agents, defaultAgent, onChangeDefaultAgent, permissionMode, onChangePermissionMode, onRecheck } = props;
+  const { agents, defaultAgent, onChangeDefaultAgent, permissionMode, onChangePermissionMode, onRecheck, onNotify } = props;
   const [checking, setChecking] = useState(false);
+  const [connectingMcp, setConnectingMcp] = useState<string | null>(null);
+
+  const connectCutroomMcp = async (agentId: string) => {
+    setConnectingMcp(agentId);
+    try {
+      const r = await fetch(`${props.apiBase}/api/agents/register-mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agent: agentId }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        onNotify(typeof data === "string" ? data : data?.message || `Failed to register Cutroom MCP (HTTP ${r.status})`);
+      } else {
+        onNotify(data?.message || "Connected Cutroom MCP");
+        await onRecheck();
+      }
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : "Failed to connect Cutroom MCP");
+    } finally {
+      setConnectingMcp(null);
+    }
+  };
   return (
     <>
       <div>
@@ -230,6 +253,11 @@ const AiSection: React.FC<SettingsViewProps> = (props) => {
                       <span className="badge ok"><span className="status-dot ok" /> Installed</span>
                     )}
                     {isDefault && a.available && <span className="badge accent">Default</span>}
+                    {a.available && a.mcp_registered === true && (
+                      <span className="badge ok" title="Cutroom MCP tools are connected">
+                        <Plug size={11} /> Cutroom MCP
+                      </span>
+                    )}
                   </div>
                   <div className="row-sub">
                     {a.available && a.signed_in === true && a.account_label
@@ -254,6 +282,17 @@ const AiSection: React.FC<SettingsViewProps> = (props) => {
                       signedIn={a.signed_in}
                       onChanged={onRecheck}
                     />
+                  )}
+                  {a.available && a.mcp_registered === false && (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={connectingMcp === a.id}
+                      onClick={() => void connectCutroomMcp(a.id)}
+                      title="Register Cutroom's local MCP server for this CLI"
+                    >
+                      <Plug size={13} /> {connectingMcp === a.id ? "Connecting…" : "Connect Cutroom MCP"}
+                    </button>
                   )}
                   {a.available && !isDefault && (
                     <button type="button" className="btn sm" onClick={() => onChangeDefaultAgent(a.id)}>
@@ -507,7 +546,7 @@ const IntegrationsSection: React.FC<{ apiBase: string; onNotify: (m: string) => 
         <h2>Integrations</h2>
         <p className="page-sub">
           Give the director extra tools through MCP servers: image and video generators, stock libraries, design apps. Connected
-          tools are passed to Claude Code on every run. Gemini CLI and Antigravity use the MCP servers in their own settings.
+          tools are passed to Claude Code on every run. Antigravity and Codex use the MCP servers in their own settings.
         </p>
       </div>
 
@@ -902,7 +941,7 @@ const AboutSection: React.FC<{ onShowOnboarding: () => void }> = ({ onShowOnboar
     <div className="settings-group">
       <div className="settings-group-title">Use Cutroom from any agent</div>
       <div className="settings-group-sub">
-        Cutroom's editing tools are also an MCP server, so you can drive projects from Claude Code, Codex or Gemini in your own
+        Cutroom's editing tools are also an MCP server, so you can drive projects from Claude Code, Antigravity or Codex in your own
         terminal. Add it to your agent's MCP config:
       </div>
       <CommandBox command="claude mcp add cutroom -- <Cutroom folder>\target\debug\cutroom-mcp.exe" />

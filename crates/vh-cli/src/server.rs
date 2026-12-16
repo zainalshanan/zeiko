@@ -23,8 +23,8 @@ use tower_http::services::ServeFile;
 use uuid::Uuid;
 
 use vh_core::agent::{
-    clear_driver_sessions, detect_cli_agents, run_cli_agent_turn, stream_cli_agent_turn_resumable,
-    AgentStreamEvent, AgentUsage,
+    clear_driver_sessions, detect_cli_agents, register_cutroom_mcp, run_cli_agent_turn,
+    stream_cli_agent_turn_resumable, AgentRunOptions, AgentStreamEvent, AgentUsage,
 };
 use vh_core::cache::ContentCache;
 use vh_core::compositor::{render_master_mp4, MasterRenderRequest};
@@ -85,6 +85,8 @@ struct AgentRun {
     started_ms: u64,
     finished_ms: Option<u64>,
     events: Vec<AgentStreamEvent>,
+    /// Number of oldest events evicted past `MAX_RUN_EVENTS` so `from`/`next` cursors stay monotonic.
+    dropped: usize,
     ok: Option<bool>,
 }
 
@@ -98,20 +100,73 @@ fn epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn finalize_open_thought(steps: &mut [serde_json::Value], end_ms: u64) {
+    if let Some(last) = steps.last_mut() {
+        if last["kind"] == "thought" && last["status"] == "running" {
+            let start_ms = last["started_ms"].as_u64().unwrap_or(end_ms);
+            let dur_ms = end_ms.saturating_sub(start_ms);
+            last["status"] = serde_json::json!("done");
+            last["elapsed_ms"] = serde_json::json!(end_ms);
+            last["label"] = serde_json::json!(if dur_ms >= 200 {
+                format!("Thought for {:.1}s", dur_ms as f64 / 1000.0)
+            } else {
+                "Thought".to_string()
+            });
+        }
+    }
+}
+
 /// Fold a run's events into the activity steps the chat shows (same shape as the app's AgentActivityStep).
 fn steps_from_events(events: &[AgentStreamEvent]) -> Vec<serde_json::Value> {
     let mut steps: Vec<serde_json::Value> = Vec::new();
     for (i, ev) in events.iter().enumerate() {
         match ev.kind.as_str() {
-            "tool_start" => steps.push(serde_json::json!({
-                "id": format!("s{i}"),
-                "kind": "tool",
-                "label": ev.label,
-                "detail": ev.detail,
-                "tool_id": ev.tool_id,
-                "status": "running",
-                "elapsed_ms": ev.elapsed_ms,
-            })),
+            "thinking" => {
+                let is_replace = ev.tool_id.as_deref() == Some("replace");
+                let chunk = ev.detail.as_deref().unwrap_or("");
+                let append_existing = steps
+                    .last()
+                    .map(|s| s["kind"] == "thought" && s["status"] == "running")
+                    .unwrap_or(false);
+                if append_existing {
+                    if let Some(last) = steps.last_mut() {
+                        let next_detail = if is_replace {
+                            chunk.to_string()
+                        } else {
+                            format!("{}{}", last["detail"].as_str().unwrap_or(""), chunk)
+                        };
+                        if !next_detail.is_empty() {
+                            last["detail"] = serde_json::json!(next_detail);
+                        }
+                        last["elapsed_ms"] = serde_json::json!(ev.elapsed_ms);
+                    }
+                } else {
+                    steps.push(serde_json::json!({
+                        "id": format!("th{i}"),
+                        "kind": "thought",
+                        "label": "Thinking…",
+                        "detail": if chunk.is_empty() { serde_json::Value::Null } else { serde_json::json!(chunk) },
+                        "status": "running",
+                        "started_ms": ev.elapsed_ms,
+                        "elapsed_ms": ev.elapsed_ms,
+                    }));
+                }
+                if ev.ok == Some(true) {
+                    finalize_open_thought(&mut steps, ev.elapsed_ms);
+                }
+            }
+            "tool_start" => {
+                finalize_open_thought(&mut steps, ev.elapsed_ms);
+                steps.push(serde_json::json!({
+                    "id": format!("s{i}"),
+                    "kind": "tool",
+                    "label": ev.label,
+                    "detail": ev.detail,
+                    "tool_id": ev.tool_id,
+                    "status": "running",
+                    "elapsed_ms": ev.elapsed_ms,
+                }));
+            }
             "tool_done" => {
                 let target = steps.iter().rposition(|s| {
                     s["status"] == "running"
@@ -122,25 +177,49 @@ fn steps_from_events(events: &[AgentStreamEvent]) -> Vec<serde_json::Value> {
                         }
                 });
                 if let Some(idx) = target {
-                    steps[idx]["status"] = serde_json::json!(if ev.ok == Some(false) { "error" } else { "done" });
-                    steps[idx]["elapsed_ms"] = serde_json::json!(ev.elapsed_ms);
-                    if ev.detail.is_some() {
-                        steps[idx]["output"] = serde_json::json!(ev.detail);
+                    let status_val = if ev.ok == Some(false) { "error" } else { "done" };
+                    let target_tid = steps[idx]["tool_id"].as_str().map(str::to_string);
+                    for (j, s) in steps.iter_mut().enumerate() {
+                        let same_batch = target_tid
+                            .as_deref()
+                            .map(|tid| s["tool_id"].as_str() == Some(tid) && s["status"] == "running")
+                            .unwrap_or(false);
+                        if j == idx || same_batch {
+                            s["status"] = serde_json::json!(status_val);
+                            s["elapsed_ms"] = serde_json::json!(ev.elapsed_ms);
+                            if j == idx && ev.detail.is_some() {
+                                s["output"] = serde_json::json!(ev.detail);
+                            }
+                        }
                     }
                 }
             }
-            "text" => steps.push(serde_json::json!({
-                "id": format!("n{i}"),
-                "kind": "note",
-                "label": ev.label,
-                "status": if ev.ok == Some(false) { "error" } else { "done" },
-                "elapsed_ms": ev.elapsed_ms,
-            })),
+            "text" => {
+                finalize_open_thought(&mut steps, ev.elapsed_ms);
+                steps.push(serde_json::json!({
+                    "id": format!("n{i}"),
+                    "kind": "note",
+                    "label": ev.label,
+                    "status": if ev.ok == Some(false) { "error" } else { "done" },
+                    "elapsed_ms": ev.elapsed_ms,
+                }));
+            }
+            "done" => finalize_open_thought(&mut steps, ev.elapsed_ms),
             _ => {}
         }
     }
     for s in steps.iter_mut() {
         if s["status"] == "running" {
+            if s["kind"] == "thought" {
+                let start_ms = s["started_ms"].as_u64().unwrap_or(0);
+                let end_ms = s["elapsed_ms"].as_u64().unwrap_or(start_ms);
+                let dur_ms = end_ms.saturating_sub(start_ms);
+                s["label"] = serde_json::json!(if dur_ms >= 200 {
+                    format!("Thought for {:.1}s", dur_ms as f64 / 1000.0)
+                } else {
+                    "Thought".to_string()
+                });
+            }
             s["status"] = serde_json::json!("done");
         }
     }
@@ -227,6 +306,10 @@ struct AgentPromptReq {
     history: Vec<AgentHistoryItem>,
     #[serde(default = "default_agent_perm")]
     permission_mode: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 fn default_agent_perm() -> String {
@@ -313,6 +396,7 @@ pub async fn run_server(projects_dir: PathBuf, port: u16) -> Result<()> {
         .route("/api/setup/install", post(start_setup_install_api))
         .route("/api/setup/sign-in", post(open_sign_in_api))
         .route("/api/agents", get(get_agents))
+        .route("/api/agents/register-mcp", post(register_agent_mcp_api))
         .route("/api/providers", get(providers))
         .route("/api/skills/catalog", get(get_skills_catalog_api))
         .route(
@@ -373,6 +457,10 @@ pub async fn run_server(projects_dir: PathBuf, port: u16) -> Result<()> {
         .route("/api/projects/{name}/word-cut", post(toggle_word_cut))
         .route("/api/projects/{name}/qa", get(get_qa))
         .route("/api/projects/{name}/edit-plan", get(get_edit_plan_api).post(save_edit_plan_api))
+        .route("/api/projects/{name}/versions", get(list_edit_versions_api))
+        .route("/api/projects/{name}/versions/{ver}/restore", post(restore_edit_version_api))
+        .route("/api/projects/{name}/waveform", get(get_waveform_api))
+        .route("/api/projects/{name}/remix-audio", post(remix_audio_api))
         .route("/api/projects/{name}/render-master", post(render_master_api))
         .route("/api/projects/{name}/auto-produce", post(auto_produce_api))
         .route("/api/projects/{name}/export-otio", post(export_otio_api))
@@ -482,6 +570,19 @@ async fn get_agents() -> Json<serde_json::Value> {
         .await
         .unwrap_or_default();
     Json(serde_json::to_value(list).unwrap_or_default())
+}
+
+async fn register_agent_mcp_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SignInReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let root = state.harness_root.clone();
+    let agent = req.agent.clone();
+    let msg = tokio::task::spawn_blocking(move || register_cutroom_mcp(&agent, &root))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true, "message": msg })))
 }
 
 fn load_chat_history(project_dir: &Path) -> Vec<AgentHistoryItem> {
@@ -619,7 +720,7 @@ fn build_prompt_with_history(
     dir: &Path,
     req: &AgentPromptReq,
 ) -> (Vec<AgentHistoryItem>, String) {
-    // Merge persisted history (works seamlessly across model switches: Claude <-> Gemini <-> Agy!)
+    // Merge persisted history (works seamlessly across model switches: Claude <-> Antigravity <-> Codex!)
     let persisted = load_chat_history(dir);
     let effective_history = if !req.history.is_empty() {
         &req.history
@@ -737,6 +838,7 @@ async fn agent_prompt_stream(
             started_ms: epoch_ms(),
             finished_ms: None,
             events: Vec::new(),
+            dropped: 0,
             ok: None,
         },
     );
@@ -751,6 +853,7 @@ async fn agent_prompt_stream(
                 if let Some(run) = runs.get_mut(&forward_name) {
                     if run.events.len() >= MAX_RUN_EVENTS {
                         run.events.remove(0);
+                        run.dropped += 1;
                     }
                     run.events.push(ev.clone());
                 }
@@ -774,6 +877,10 @@ async fn agent_prompt_stream(
     let driver = req.driver.clone();
     let user_prompt_raw = req.prompt.clone();
     let perm_mode = req.permission_mode.clone();
+    let run_options = AgentRunOptions {
+        model: req.model.clone(),
+        effort: req.effort.clone(),
+    };
 
     tokio::spawn(async move {
         let res = stream_cli_agent_turn_resumable(
@@ -783,6 +890,7 @@ async fn agent_prompt_stream(
             &user_prompt_raw,
             &prompt_with_history,
             &perm_mode,
+            run_options,
             agent_tx.clone(),
             cancel_rx,
         )
@@ -798,7 +906,17 @@ async fn agent_prompt_stream(
         match res {
             Ok(turn) => {
                 let was_cancelled = !turn.ok && turn.stderr == "Cancelled by user";
-                if !was_cancelled && !turn.output.trim().is_empty() {
+                if !was_cancelled {
+                    let trimmed_out = turn.output.trim();
+                    let persisted_text = if !trimmed_out.is_empty() {
+                        trimmed_out.to_string()
+                    } else if !turn.ok && !turn.stderr.trim().is_empty() {
+                        format!("Error: {}", turn.stderr.trim())
+                    } else if turn.ok {
+                        "Done.".to_string()
+                    } else {
+                        "Finished with error.".to_string()
+                    };
                     persisted.push(AgentHistoryItem {
                         role: "user".into(),
                         text: user_prompt_raw,
@@ -811,7 +929,7 @@ async fn agent_prompt_stream(
                     });
                     persisted.push(AgentHistoryItem {
                         role: "assistant".into(),
-                        text: turn.output,
+                        text: persisted_text,
                         driver: Some(turn.driver),
                         duration_ms: Some(turn.duration_ms),
                         steps: recorded_steps.filter(|s| !s.is_empty()),
@@ -990,7 +1108,7 @@ async fn get_agent_run_api(
     let runs = state.agent_runs.lock().await;
     match runs.get(&name) {
         Some(r) => {
-            let from = q.from.min(r.events.len());
+            let rel = q.from.saturating_sub(r.dropped).min(r.events.len());
             Json(serde_json::json!({
                 "exists": true,
                 "running": r.finished_ms.is_none(),
@@ -998,8 +1116,8 @@ async fn get_agent_run_api(
                 "driver": r.driver,
                 "prompt": r.prompt,
                 "started_ms": r.started_ms,
-                "events": &r.events[from..],
-                "next": r.events.len(),
+                "events": &r.events[rel..],
+                "next": r.dropped + r.events.len(),
             }))
         }
         None => Json(serde_json::json!({ "exists": false, "running": false, "events": [], "next": 0 })),
@@ -2868,6 +2986,7 @@ async fn auto_produce_api(
         sfx_cues: existing_plan.as_ref().map(|p| p.sfx_cues.clone()).unwrap_or_default(),
         effects: existing_plan.as_ref().map(|p| p.effects.clone()).unwrap_or_default(),
         color_grade: existing_plan.as_ref().and_then(|p| p.color_grade.clone()),
+        lut_file: existing_plan.as_ref().and_then(|p| p.lut_file.clone()),
         music_file: existing_plan.as_ref().and_then(|p| p.music_file.clone()),
         music_volume: existing_plan.as_ref().and_then(|p| p.music_volume),
         focus_x: existing_plan.as_ref().map(|p| p.focus_x).unwrap_or(0.5),
@@ -3167,6 +3286,7 @@ async fn get_edit_plan_api(
         sfx_cues: vec![],
         effects: vec![],
         color_grade: None,
+        lut_file: None,
         music_file: None,
         music_volume: Some(0.16),
         focus_x: 0.5,
@@ -3191,6 +3311,359 @@ async fn save_edit_plan_api(
     plan.save_edit_plan(&dir)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(serde_json::json!({ "ok": true, "edit_plan": plan })))
+}
+
+#[derive(Deserialize)]
+struct WaveformQuery {
+    file: Option<String>,
+    bars: Option<usize>,
+}
+
+/// Real audio amplitude waveform (0..100 per bar) computed fast via FFmpeg 8kHz mono PCM.
+async fn get_waveform_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Query(q): Query<WaveformQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
+    }
+    let bar_count = q.bars.unwrap_or(112).clamp(24, 240);
+    let raw_file = q
+        .file
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| {
+            MasterRenderRequest::load_edit_plan(&dir)
+                .map(|p| p.source_file)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default();
+
+    let resolved = if !raw_file.is_empty() {
+        [
+            dir.join(&raw_file),
+            dir.join("raw").join(&raw_file),
+            dir.join("audio").join(&raw_file),
+            dir.join("renders").join(&raw_file),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+    } else {
+        None
+    };
+
+    let Some(path) = resolved else {
+        return Ok(Json(serde_json::json!({ "ok": false, "bars": [] })));
+    };
+
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-v",
+        "error",
+        "-i",
+        path.to_string_lossy().as_ref(),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "4000",
+        "-f",
+        "s16le",
+        "-",
+    ]);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let bytes = &out.stdout;
+    let total_samples = bytes.len() / 2;
+    if total_samples == 0 {
+        return Ok(Json(serde_json::json!({ "ok": false, "bars": [] })));
+    }
+
+    let chunk = (total_samples / bar_count).max(1);
+    let mut rms_vals: Vec<f64> = Vec::with_capacity(bar_count);
+    for b in 0..bar_count {
+        let s0 = b * chunk;
+        let s1 = ((b + 1) * chunk).min(total_samples);
+        if s0 >= total_samples {
+            rms_vals.push(0.0);
+            continue;
+        }
+        let mut sum_sq = 0.0f64;
+        let mut cnt = 0usize;
+        for idx in s0..s1 {
+            let lo = bytes[idx * 2];
+            let hi = bytes[idx * 2 + 1];
+            let sample = i16::from_le_bytes([lo, hi]) as f64 / 32768.0;
+            sum_sq += sample * sample;
+            cnt += 1;
+        }
+        rms_vals.push(if cnt > 0 { (sum_sq / cnt as f64).sqrt() } else { 0.0 });
+    }
+    let peak = rms_vals.iter().cloned().fold(1e-6_f64, f64::max);
+    let bars: Vec<u8> = rms_vals
+        .into_iter()
+        .map(|v| ((v / peak).powf(0.65) * 90.0 + 8.0).clamp(6.0, 98.0).round() as u8)
+        .collect();
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "file": raw_file,
+        "bars": bars
+    })))
+}
+
+async fn list_edit_versions_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
+    }
+    let ver_dir = dir.join("versions");
+    let mut rows: Vec<(u64, serde_json::Value)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&ver_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Some(num_str) = fname
+                .strip_prefix("edit_plan_v")
+                .and_then(|s| s.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            let Ok(num) = num_str.parse::<u64>() else {
+                continue;
+            };
+            if let Ok(raw) = fs::read_to_string(&path) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    let ep = val.get("edit_plan").unwrap_or(&val);
+                    rows.push((
+                        num,
+                        serde_json::json!({
+                            "version": format!("v{num}"),
+                            "saved_at_unix": val.get("saved_at_unix").and_then(|v| v.as_u64()).unwrap_or(0),
+                            "note": val.get("note").and_then(|v| v.as_str()).unwrap_or(""),
+                            "broll_clips": ep.get("broll_clips").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+                            "sfx_cues": ep.get("sfx_cues").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+                            "music_volume": ep.get("music_volume")
+                        }),
+                    ));
+                }
+            }
+        }
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    let versions: Vec<_> = rows.into_iter().map(|(_, v)| v).collect();
+    Ok(Json(serde_json::json!({ "versions": versions })))
+}
+
+async fn restore_edit_version_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath((name, ver)): AxumPath<(String, String)>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
+    }
+    let safe_ver: String = ver
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let vpath = dir.join("versions").join(format!("edit_plan_{safe_ver}.json"));
+    if !vpath.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Version '{safe_ver}' not found")));
+    }
+    let raw = fs::read_to_string(&vpath)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let plan_val = parsed.get("edit_plan").cloned().unwrap_or(parsed);
+    let plan: MasterRenderRequest = serde_json::from_value(plan_val)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    plan.save_edit_plan(&dir)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true, "restored": safe_ver, "edit_plan": plan })))
+}
+
+#[derive(Deserialize)]
+struct RemixAudioReq {
+    render_file: Option<String>,
+    music_volume: Option<f64>,
+    voice_gain_db: Option<f64>,
+    mute_music: Option<bool>,
+}
+
+/// Fast (~2s) `-c:v copy` audio-only remix on top of the latest rendered MP4 (zero video re-encoding, zero AI tokens).
+async fn remix_audio_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<RemixAudioReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    if !dir.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
+    }
+    let mut plan = MasterRenderRequest::load_edit_plan(&dir).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            "No edit_plan.json found for this project".to_string(),
+        )
+    })?;
+
+    // Find target rendered MP4
+    let renders_dir = dir.join("renders");
+    let target_mp4 = if let Some(rf) = req.render_file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let cand = renders_dir.join(rf);
+        if cand.is_file() { Some(cand) } else { None }
+    } else {
+        let mut mp4s: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+        if let Ok(entries) = fs::read_dir(&renders_dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_file()
+                    && p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("mp4")).unwrap_or(false)
+                    && !p.file_name().and_then(|s| s.to_str()).unwrap_or("").starts_with('.')
+                {
+                    let mt = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                    mp4s.push((mt, p));
+                }
+            }
+        }
+        mp4s.sort_by(|a, b| b.0.cmp(&a.0));
+        mp4s.into_iter().next().map(|(_, p)| p)
+    }
+    .ok_or_else(|| (StatusCode::BAD_REQUEST, "No rendered MP4 found in renders/ to remix".to_string()))?;
+
+    let voice_path = [
+        dir.join(&plan.source_file),
+        dir.join("raw").join(&plan.source_file),
+        dir.join("audio").join(&plan.source_file),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+    .unwrap_or_else(|| target_mp4.clone());
+
+    let mute_music = req.mute_music.unwrap_or(false);
+    let mvol = req
+        .music_volume
+        .unwrap_or_else(|| plan.music_volume.unwrap_or(0.16))
+        .clamp(0.0, 0.65);
+    let voice_db = req.voice_gain_db.unwrap_or(0.0).clamp(-18.0, 18.0);
+
+    let music_path = if !mute_music && mvol > 0.001 {
+        plan.music_file.as_deref().and_then(|mf| {
+            let p = std::path::Path::new(mf);
+            if p.is_absolute() && p.is_file() {
+                Some(p.to_path_buf())
+            } else {
+                [
+                    dir.join(mf),
+                    dir.join("assets").join("music").join(mf),
+                    state.harness_root.join("assets").join("music").join(mf),
+                    state.harness_root.join(mf),
+                ]
+                .into_iter()
+                .find(|c| c.is_file())
+            }
+        })
+    } else {
+        None
+    };
+
+    let fname = target_mp4
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("final.mp4")
+        .to_string();
+    let tmp_out = renders_dir.join(format!(".remix_{fname}"));
+    let _ = fs::remove_file(&tmp_out);
+
+    let mut args: Vec<String> = vec![
+        "-y".into(),
+        "-i".into(),
+        target_mp4.to_string_lossy().into_owned(),
+        "-i".into(),
+        voice_path.to_string_lossy().into_owned(),
+    ];
+
+    let filter = if let Some(mp) = &music_path {
+        args.push("-stream_loop".into());
+        args.push("-1".into());
+        args.push("-i".into());
+        args.push(mp.to_string_lossy().into_owned());
+        format!(
+            "[1:a]aresample=48000,aformat=channel_layouts=stereo,volume={voice_db:.1}dB,asplit=2[vmain][vsc];\
+             [2:a]aresample=48000,aformat=channel_layouts=stereo,equalizer=f=2200:t=q:w=1.2:g=-3,volume={mvol:.3}[mbed];\
+             [mbed][vsc]sidechaincompress=threshold=0.035:ratio=6:attack=20:release=280[mduck];\
+             [vmain][mduck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.92[aout]"
+        )
+    } else {
+        format!(
+            "[1:a]aresample=48000,aformat=channel_layouts=stereo,volume={voice_db:.1}dB,alimiter=limit=0.92[aout]"
+        )
+    };
+
+    args.extend([
+        "-filter_complex".into(),
+        filter,
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "[aout]".into(),
+        "-c:v".into(),
+        "copy".into(),
+        "-c:a".into(),
+        "aac".into(),
+        "-b:a".into(),
+        "192k".into(),
+        "-shortest".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        tmp_out.to_string_lossy().into_owned(),
+    ]);
+
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(&args);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !out.status.success() {
+        let _ = fs::remove_file(&tmp_out);
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, err));
+    }
+
+    let _ = fs::remove_file(&target_mp4);
+    fs::rename(&tmp_out, &target_mp4)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    // Persist updated music volume back into edit_plan.json so future renders match!
+    plan.music_volume = Some(if mute_music { 0.0 } else { mvol });
+    let _ = plan.save_edit_plan(&dir);
+
+    let url = format!("/media/{name}/renders/{fname}");
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "filename": fname,
+        "url": url,
+        "music_volume": plan.music_volume,
+        "voice_gain_db": voice_db
+    })))
 }
 
 fn scan_audio_dir(dir: &std::path::Path, url_prefix: &str) -> Vec<serde_json::Value> {

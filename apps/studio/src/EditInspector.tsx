@@ -59,6 +59,9 @@ interface EditInspectorProps {
   /** The director's review of each uploaded file (ad maker), if one exists. */
   assetReview?: AssetReviewItem[];
   onOverrideVerdict?: (file: string, verdict: AssetVerdict | "") => void;
+  hasRenderedVideo?: boolean;
+  remixingAudio?: boolean;
+  onQuickRemixAudio?: (musicVolume: number) => void;
 }
 
 const VERDICTS: Array<{ id: AssetVerdict; label: string; tone: string }> = [
@@ -163,6 +166,9 @@ export const EditInspector: React.FC<EditInspectorProps> = ({
   onFetchSfx,
   assetReview,
   onOverrideVerdict,
+  hasRenderedVideo,
+  remixingAudio,
+  onQuickRemixAudio,
 }) => {
   const [captureUrl, setCaptureUrl] = useState("");
   const [capturePreset, setCapturePreset] = useState("mobile-9x16");
@@ -223,6 +229,21 @@ export const EditInspector: React.FC<EditInspectorProps> = ({
 
   const setBrollLayout = (index: number, layout: BrollLayout) =>
     onUpdateEditPlan({ broll_clips: editPlan.broll_clips.map((b, i) => (i === index ? { ...b, layout } : b)) }, true);
+  const setBrollTransition = (index: number, tr: string) =>
+    onUpdateEditPlan(
+      {
+        broll_clips: editPlan.broll_clips.map((b, i) =>
+          i === index
+            ? {
+                ...b,
+                transition_in: tr === "cut" ? undefined : (tr as "fade" | "slide-left" | "slide-right" | "slide-up"),
+                transition_out: tr === "fade" ? "fade" : undefined,
+              }
+            : b
+        ),
+      },
+      true
+    );
   const removeBroll = (index: number) =>
     onUpdateEditPlan({ broll_clips: editPlan.broll_clips.filter((_, i) => i !== index) }, true);
   const addBrollAtPlayhead = () => {
@@ -242,7 +263,7 @@ export const EditInspector: React.FC<EditInspectorProps> = ({
   const dropSfx = (name: string) => {
     const stem = name.replace(/\.(mp3|wav|ogg)$/i, "");
     onUpdateEditPlan(
-      { sfx_cues: [...editPlan.sfx_cues, { kind: stem, at_ms: playheadMs, volume: 0.55 }].sort((a, b) => a.at_ms - b.at_ms) },
+      { sfx_cues: [...editPlan.sfx_cues, { kind: stem, at_ms: playheadMs, volume: 0.28 }].sort((a, b) => a.at_ms - b.at_ms) },
       true
     );
   };
@@ -457,6 +478,21 @@ export const EditInspector: React.FC<EditInspectorProps> = ({
                         </button>
                       ))}
                     </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <span className="insp-meta" style={{ fontSize: 11 }}>Transition</span>
+                      <select
+                        value={b.transition_in || "cut"}
+                        onChange={(e) => setBrollTransition(i, e.target.value)}
+                        style={{ flex: 1, height: 26, fontSize: 11.5 }}
+                        aria-label="Clip transition"
+                      >
+                        <option value="cut">Hard cut</option>
+                        <option value="fade">Crossfade</option>
+                        <option value="slide-left">Slide left</option>
+                        <option value="slide-right">Slide right</option>
+                        <option value="slide-up">Slide up</option>
+                      </select>
+                    </div>
                   </div>
                 );
               })}
@@ -620,6 +656,13 @@ export const EditInspector: React.FC<EditInspectorProps> = ({
                   </button>
                 ))}
               </div>
+              <input
+                value={editPlan.lut_file || ""}
+                onChange={(e) => onUpdateEditPlan({ lut_file: e.target.value.trim() || null }, true)}
+                placeholder="Optional .cube 3D LUT (e.g. assets/luts/film.cube)"
+                style={{ width: "100%", marginTop: 6, fontSize: 12 }}
+                aria-label="Custom 3D LUT file path"
+              />
             </div>
 
             <div className="insp-group">
@@ -770,20 +813,33 @@ export const EditInspector: React.FC<EditInspectorProps> = ({
                 })()}
               </div>
               {editPlan.music_file && (
-                <div className="insp-slider">
-                  <span className="insp-meta" style={{ width: 52 }}>Volume</span>
-                  <input
-                    type="range"
-                    min={0.05}
-                    max={0.45}
-                    step={0.02}
-                    value={editPlan.music_volume}
-                    aria-label="Music volume"
-                    onChange={(e) => onUpdateEditPlan({ music_volume: Number(e.target.value) }, false)}
-                    onPointerUp={(e) => onUpdateEditPlan({ music_volume: Number(e.currentTarget.value) }, true)}
-                  />
-                  <span className="insp-readout">{Math.round(editPlan.music_volume * 100)}%</span>
-                </div>
+                <>
+                  <div className="insp-slider">
+                    <span className="insp-meta" style={{ width: 52 }}>Volume</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={0.5}
+                      step={0.02}
+                      value={editPlan.music_volume}
+                      aria-label="Music volume"
+                      onChange={(e) => onUpdateEditPlan({ music_volume: Number(e.target.value) }, false)}
+                      onPointerUp={(e) => onUpdateEditPlan({ music_volume: Number(e.currentTarget.value) }, true)}
+                    />
+                    <span className="insp-readout">{Math.round(editPlan.music_volume * 100)}%</span>
+                  </div>
+                  {hasRenderedVideo && onQuickRemixAudio && (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={remixingAudio}
+                      onClick={() => onQuickRemixAudio(editPlan.music_volume)}
+                      title="Applies this music volume to the rendered MP4 in ~2 seconds without re-rendering video"
+                    >
+                      {remixingAudio ? "Remixing audio…" : "Apply audio mix (2s remix)"}
+                    </button>
+                  )}
+                </>
               )}
               <span className="insp-hint">Music automatically gets quieter while you speak.</span>
             </div>

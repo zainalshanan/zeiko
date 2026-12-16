@@ -10,9 +10,21 @@ export type CaptionStyle =
   | "viral-bounce"
   | "minimal-clean";
 
-export type VisualEffectKind = "flash" | "bw-punch" | "shake" | "whip-zoom" | "vignette";
+export type VisualEffectKind =
+  | "flash"
+  | "bw-punch"
+  | "shake"
+  | "whip-zoom"
+  | "vignette"
+  | "film-grain"
+  | "rgb-split"
+  | "blur-focus"
+  | "letterbox"
+  | "punch-cut";
 export type ColorGrade = "cinematic" | "moody" | "vibrant" | "warm";
 export type BrollLayout = "fullscreen" | "split-top" | "pip-corner" | "card-top";
+export type BrollTransitionIn = "fade" | "slide-left" | "slide-right" | "slide-up";
+export type BrollTransitionOut = "fade";
 
 export interface ZoomKeyframe {
   start_ms: number;
@@ -34,6 +46,16 @@ export interface BrollPlacement {
   layout?: BrollLayout;
   j_cut_ms?: number;
   l_cut_ms?: number;
+  /** Optional smooth entrance transition ("fade" | "slide-left" | "slide-right" | "slide-up"). */
+  transition_in?: BrollTransitionIn;
+  /** Optional smooth exit transition ("fade"). */
+  transition_out?: BrollTransitionOut;
+  /** Transition duration in milliseconds (default 350ms). */
+  transition_ms?: number;
+  /** Optional per-clip color match adjustments (-0.5..0.5 brightness, 0.5..1.8 contrast, 0..2 saturation). */
+  brightness?: number;
+  contrast?: number;
+  saturation?: number;
 }
 
 export interface MotionOverlayPlacement {
@@ -65,6 +87,8 @@ export interface EditPlan {
   focus_x?: number;
   caption_style?: CaptionStyle;
   color_grade?: ColorGrade;
+  /** Optional custom `.cube` 3D LUT path (relative to project dir or `assets/luts/`). */
+  lut_file?: string;
   music_file?: string;
   music_volume?: number;
   broll_clips?: BrollPlacement[];
@@ -77,18 +101,40 @@ export interface CutroomAction {
   op:
     | "doctor"
     | "list_project_state"
+    | "list_skills"
+    | "read_skill"
+    | "read_brand_memory"
+    | "save_brand_memory"
     | "switch_provider"
     | "cut_fillers"
+    | "fix_subtitles"
     | "add_scene"
     | "set_scene_animator"
+    | "preview_scene"
     | "write_overlay_scene"
     | "render_scene_video"
+    | "render_slides"
+    | "tts_kokoro"
+    | "beat_detect"
+    | "audio_envelope"
+    | "shot_sheets"
+    | "subject_matte"
+    | "fetch_wikimedia"
+    | "fetch_stock"
+    | "fetch_icon"
+    | "analyze_reference"
+    | "check_timeline"
+    | "qa_guardrails"
     | "capture_url"
     | "fetch_sfx"
+    | "synth_sfx"
     | "add_zoom"
     | "set_zooms"
     | "apply_zooms"
+    | "save_storyboard"
     | "save_edit_plan"
+    | "list_edit_versions"
+    | "restore_edit_version"
     | "render_composite"
     | "qa"
     | "export_otio";

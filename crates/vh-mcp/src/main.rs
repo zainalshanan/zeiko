@@ -161,7 +161,7 @@ fn code_mode_tools() -> Value {
         },
         {
             "name": "cutroom_execute",
-            "description": "Execute a multi-step batch of Cutroom autonomous editing ops in ONE round-trip (list_project_state, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, shot_sheets, subject_matte, fetch_wikimedia, qa_guardrails, fetch_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_edit_plan, render_composite, add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
+            "description": "Execute a multi-step batch of Cutroom autonomous editing ops in ONE round-trip (list_project_state, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, audio_envelope, shot_sheets, subject_matte, fetch_wikimedia, fetch_stock, fetch_icon, analyze_reference, check_timeline, qa_guardrails, fetch_sfx, synth_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_storyboard, save_edit_plan, list_edit_versions, restore_edit_version, render_composite, add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_dir", "actions"],
@@ -222,16 +222,25 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
                     "render_slides",
                     "tts_kokoro",
                     "beat_detect",
+                    "audio_envelope",
                     "shot_sheets",
                     "subject_matte",
                     "fetch_wikimedia",
+                    "fetch_stock",
+                    "fetch_icon",
+                    "analyze_reference",
+                    "check_timeline",
                     "qa_guardrails",
                     "capture_url",
                     "fetch_sfx",
+                    "synth_sfx",
                     "add_zoom",
                     "set_zooms",
                     "apply_zooms",
+                    "save_storyboard",
                     "save_edit_plan",
+                    "list_edit_versions",
+                    "restore_edit_version",
                     "render_composite",
                     "qa",
                     "export_otio"
@@ -241,6 +250,7 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
                     "visual_effects": ["flash", "bw-punch", "shake", "whip-zoom", "vignette", "film-grain", "rgb-split", "blur-focus", "letterbox", "punch-cut"],
                     "color_grades": ["cinematic", "moody", "vibrant", "warm"],
                     "broll_layouts": ["fullscreen", "split-top", "pip-corner", "card-top"],
+                    "broll_transitions": ["fade", "slide-left", "slide-right", "slide-up"],
                     "frame_fits": ["fill", "fit-blur", "fit-dark"],
                     "capture_presets": ["mobile-9x16", "desktop-16x9"]
                 },
@@ -1196,6 +1206,289 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             .await?;
             Ok(parsed)
         }
+        "fetch_icon" => {
+            let out_dir = match args
+                .get("out_dir")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(p) => resolve_output_path(&abs_dir, p),
+                None => abs_dir.join("assets").join("icons"),
+            };
+            fs::create_dir_all(&out_dir)?;
+
+            let mut queries: Vec<String> = Vec::new();
+            if let Some(arr) = args.get("queries").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        queries.push(s.to_string());
+                    }
+                }
+            } else if let Some(single) = args
+                .get("queries")
+                .or_else(|| args.get("query"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                queries.push(single.to_string());
+            }
+            if queries.is_empty() {
+                anyhow::bail!("Missing 'queries' for fetch_icon");
+            }
+
+            let queries_json = serde_json::to_string(&queries)?;
+            let mut py_args = vec![
+                "--out-dir".into(),
+                strip_win_prefix(&out_dir),
+                "--queries".into(),
+                queries_json,
+            ];
+            if let Some(prefix) = args
+                .get("prefix")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                py_args.push("--prefix".into());
+                py_args.push(prefix.to_string());
+            }
+            if let Some(color) = args
+                .get("color")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                py_args.push("--color".into());
+                py_args.push(color.to_string());
+            }
+
+            let parsed = run_python_json_script(
+                &harness_root,
+                "icon_fetcher.py",
+                &py_args,
+                Some(&abs_dir),
+            )
+            .await?;
+            Ok(parsed)
+        }
+        "analyze_reference" => {
+            let raw_input = args
+                .get("input")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Missing 'input' for analyze_reference"))?;
+            let resolved_in = resolve_project_or_asset_path(
+                &abs_dir,
+                &harness_root,
+                raw_input,
+                &["raw", "renders", "assets"],
+                false,
+            );
+            let out_dir = match args
+                .get("out_dir")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(p) => resolve_output_path(&abs_dir, p),
+                None => abs_dir.join("qa"),
+            };
+            fs::create_dir_all(&out_dir)?;
+
+            let py_args = vec![
+                "--input".into(),
+                strip_win_prefix(&resolved_in),
+                "--out-dir".into(),
+                strip_win_prefix(&out_dir),
+            ];
+            let parsed = run_python_json_script(
+                &harness_root,
+                "analyze_reference.py",
+                &py_args,
+                Some(&abs_dir),
+            )
+            .await?;
+            Ok(parsed)
+        }
+        "audio_envelope" => {
+            let raw_input = args
+                .get("input")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Missing 'input' for audio_envelope"))?;
+            let resolved_in = resolve_project_or_asset_path(
+                &abs_dir,
+                &harness_root,
+                raw_input,
+                &["raw", "audio", "renders"],
+                true,
+            );
+            let out_json = match args
+                .get("out_json")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(p) => resolve_output_path(&abs_dir, p),
+                None => abs_dir.join("assets").join("audio_envelope.json"),
+            };
+            if let Some(parent) = out_json.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let fps = args.get("fps").and_then(|v| v.as_u64()).unwrap_or(30);
+            let py_args = vec![
+                "--input".into(),
+                strip_win_prefix(&resolved_in),
+                "--out-json".into(),
+                strip_win_prefix(&out_json),
+                "--fps".into(),
+                fps.to_string(),
+            ];
+            let parsed = run_python_json_script(
+                &harness_root,
+                "audio_envelope.py",
+                &py_args,
+                Some(&abs_dir),
+            )
+            .await?;
+            Ok(parsed)
+        }
+        "fetch_stock" => {
+            let out_dir = match args
+                .get("out_dir")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(p) => resolve_output_path(&abs_dir, p),
+                None => abs_dir.join("assets").join("stock"),
+            };
+            fs::create_dir_all(&out_dir)?;
+
+            let mut queries: Vec<String> = Vec::new();
+            if let Some(arr) = args.get("queries").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        queries.push(s.to_string());
+                    }
+                }
+            } else if let Some(single) = args
+                .get("queries")
+                .or_else(|| args.get("query"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                queries.push(single.to_string());
+            }
+            if queries.is_empty() {
+                anyhow::bail!("Missing 'queries' for fetch_stock");
+            }
+            let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("video");
+            let orientation = args
+                .get("orientation")
+                .and_then(|v| v.as_str())
+                .unwrap_or("landscape");
+            let per_query = args.get("per_query").and_then(|v| v.as_u64()).unwrap_or(2);
+
+            let py_args = vec![
+                "--out-dir".into(),
+                strip_win_prefix(&out_dir),
+                "--queries".into(),
+                serde_json::to_string(&queries)?,
+                "--kind".into(),
+                kind.into(),
+                "--orientation".into(),
+                orientation.into(),
+                "--per-query".into(),
+                per_query.to_string(),
+            ];
+            let parsed = run_python_json_script(
+                &harness_root,
+                "fetch_stock.py",
+                &py_args,
+                Some(&abs_dir),
+            )
+            .await?;
+            Ok(parsed)
+        }
+        "check_timeline" => {
+            let mut py_args = vec![
+                "--project-dir".into(),
+                strip_win_prefix(&abs_dir),
+                "--harness-root".into(),
+                strip_win_prefix(&harness_root),
+            ];
+            if let Some(plan) = args
+                .get("plan")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                py_args.push("--plan".into());
+                py_args.push(strip_win_prefix(&resolve_output_path(&abs_dir, plan)));
+            }
+            let parsed = run_python_json_script(
+                &harness_root,
+                "check_timeline.py",
+                &py_args,
+                Some(&abs_dir),
+            )
+            .await?;
+            Ok(parsed)
+        }
+        "synth_sfx" => {
+            let prompt = args
+                .get("prompt")
+                .or_else(|| args.get("preset"))
+                .or_else(|| args.get("query"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Missing 'prompt' or 'preset' for synth_sfx"))?;
+            let out_dir = match args
+                .get("out_dir")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(p) => resolve_output_path(&abs_dir, p),
+                None => abs_dir.join("assets").join("sfx"),
+            };
+            fs::create_dir_all(&out_dir)?;
+
+            let mut py_args = vec![
+                "--out-dir".into(),
+                strip_win_prefix(&out_dir),
+                "--prompt".into(),
+                prompt.to_string(),
+            ];
+            if let Some(name) = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                py_args.push("--name".into());
+                py_args.push(name.to_string());
+            }
+            if let Some(dur) = args.get("duration_sec").and_then(|v| v.as_f64()) {
+                py_args.push("--duration-sec".into());
+                py_args.push(format!("{dur:.2}"));
+            }
+            let parsed = run_python_json_script(
+                &harness_root,
+                "sfx_synth.py",
+                &py_args,
+                Some(&abs_dir),
+            )
+            .await?;
+            Ok(parsed)
+        }
         "qa_guardrails" => {
             let raw_input = args
                 .get("input")
@@ -1554,12 +1847,34 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             )
             .await
         }
+        "save_storyboard" => {
+            let sb_val = args.get("storyboard").cloned().unwrap_or(args);
+            let sb_path = abs_dir.join("storyboard.json");
+            let pretty = serde_json::to_string_pretty(&sb_val)?;
+            fs::write(&sb_path, pretty)?;
+            let count = sb_val
+                .get("scenes")
+                .or_else(|| sb_val.get("beats"))
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            Ok(json!({
+                "saved": "storyboard.json",
+                "beats": count
+            }))
+        }
         "save_edit_plan" => {
+            let note = args
+                .get("version_note")
+                .and_then(|v| v.as_str())
+                .map(String::from);
             let plan_val = args.get("edit_plan").cloned().unwrap_or(args);
             let plan: MasterRenderRequest = serde_json::from_value(plan_val)?;
+            let version_id = snapshot_edit_plan_version(&abs_dir, &plan, note.as_deref())?;
             plan.save_edit_plan(dir)?;
             Ok(json!({
                 "saved": "edit_plan.json",
+                "version": version_id,
                 "source_file": plan.source_file,
                 "aspect_ratio": plan.aspect_ratio,
                 "broll_clips": plan.broll_clips.len(),
@@ -1567,10 +1882,49 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                 "sfx_cues": plan.sfx_cues.len(),
                 "effects": plan.effects.len(),
                 "color_grade": plan.color_grade,
+                "lut_file": plan.lut_file,
                 "music_file": plan.music_file,
                 "frame_scale": plan.frame_scale,
                 "frame_y": plan.frame_y,
                 "frame_fit": plan.frame_fit
+            }))
+        }
+        "list_edit_versions" => {
+            let versions = list_edit_plan_versions(&abs_dir);
+            Ok(json!({ "versions": versions, "count": versions.len() }))
+        }
+        "restore_edit_version" => {
+            let ver = args
+                .get("version")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Missing 'version' (e.g. 'v2') for restore_edit_version"))?;
+            let safe_ver: String = ver
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            let vpath = abs_dir
+                .join("versions")
+                .join(format!("edit_plan_{safe_ver}.json"));
+            if !vpath.exists() {
+                anyhow::bail!("Edit plan version '{safe_ver}' not found");
+            }
+            // Snapshot current edit_plan before restoring so rollback is always reversible!
+            if let Some(cur) = MasterRenderRequest::load_edit_plan(&abs_dir) {
+                let _ = snapshot_edit_plan_version(&abs_dir, &cur, Some("pre-restore backup"));
+            }
+            let raw = fs::read_to_string(&vpath)?;
+            let parsed: Value = serde_json::from_str(&raw)?;
+            let plan_val = parsed.get("edit_plan").cloned().unwrap_or(parsed);
+            let plan: MasterRenderRequest = serde_json::from_value(plan_val)?;
+            plan.save_edit_plan(dir)?;
+            Ok(json!({
+                "restored": safe_ver,
+                "saved": "edit_plan.json",
+                "broll_clips": plan.broll_clips.len(),
+                "motion_overlays": plan.motion_overlays.len(),
+                "sfx_cues": plan.sfx_cues.len()
             }))
         }
         "render_composite" => {
@@ -1721,6 +2075,86 @@ async fn render_scene_video_cached(
     Ok(outputs)
 }
 
+/// Persist a non-destructive snapshot of `edit_plan.json` into `<project>/versions/edit_plan_vN.json`.
+fn snapshot_edit_plan_version(
+    project_dir: &Path,
+    plan: &MasterRenderRequest,
+    note: Option<&str>,
+) -> Result<String> {
+    let ver_dir = project_dir.join("versions");
+    fs::create_dir_all(&ver_dir)?;
+    let mut max_n: u64 = 0;
+    if let Ok(entries) = fs::read_dir(&ver_dir) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                if let Some(rest) = name
+                    .strip_prefix("edit_plan_v")
+                    .and_then(|s| s.strip_suffix(".json"))
+                {
+                    if let Ok(n) = rest.parse::<u64>() {
+                        max_n = max_n.max(n);
+                    }
+                }
+            }
+        }
+    }
+    let next_n = max_n + 1;
+    let ver_id = format!("v{next_n}");
+    let payload = json!({
+        "version": ver_id,
+        "saved_at_unix": unix_secs_stamp(),
+        "note": note.unwrap_or(""),
+        "edit_plan": plan
+    });
+    fs::write(
+        ver_dir.join(format!("edit_plan_{ver_id}.json")),
+        serde_json::to_string_pretty(&payload)?,
+    )?;
+    Ok(ver_id)
+}
+
+/// List non-destructive edit plan snapshots in chronological order (newest first).
+fn list_edit_plan_versions(project_dir: &Path) -> Vec<Value> {
+    let ver_dir = project_dir.join("versions");
+    let Ok(entries) = fs::read_dir(&ver_dir) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<(u64, Value)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(num_str) = name
+            .strip_prefix("edit_plan_v")
+            .and_then(|s| s.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        let Ok(num) = num_str.parse::<u64>() else {
+            continue;
+        };
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                let ep = val.get("edit_plan").unwrap_or(&val);
+                rows.push((
+                    num,
+                    json!({
+                        "version": format!("v{num}"),
+                        "saved_at_unix": val.get("saved_at_unix").and_then(|v| v.as_u64()).unwrap_or(0),
+                        "note": val.get("note").and_then(|v| v.as_str()).unwrap_or(""),
+                        "broll_clips": ep.get("broll_clips").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+                        "sfx_cues": ep.get("sfx_cues").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+                        "music_volume": ep.get("music_volume")
+                    }),
+                ));
+            }
+        }
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    rows.into_iter().map(|(_, v)| v).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1741,6 +2175,15 @@ mod tests {
             "shot_sheets",
             "subject_matte",
             "fetch_wikimedia",
+            "fetch_stock",
+            "fetch_icon",
+            "analyze_reference",
+            "audio_envelope",
+            "check_timeline",
+            "synth_sfx",
+            "save_storyboard",
+            "list_edit_versions",
+            "restore_edit_version",
             "qa_guardrails",
             "read_brand_memory",
             "save_brand_memory",
@@ -1858,6 +2301,56 @@ mod tests {
         .unwrap();
         assert_eq!(out["cached"], true);
         assert_eq!(out["artifact_path"], "scenes/beat_01_rendered.mov");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn edit_plan_versioning_and_nested_skill_rules_work() {
+        let root = std::env::temp_dir().join(format!("cutroom_ver_test_{}", uuid::Uuid::new_v4()));
+        let proj = root.join("projects").join("demo");
+        fs::create_dir_all(root.join("workers").join("ts")).unwrap();
+        fs::create_dir_all(root.join("skills").join("motion-craft").join("rules")).unwrap();
+        fs::create_dir_all(&proj).unwrap();
+
+        fs::write(
+            root.join("skills").join("motion-craft").join("rules").join("maps-geo.md"),
+            "# Geo Maps Rule\nUse CutroomMaps.\n",
+        )
+        .unwrap();
+
+        let rule_doc = run_action(&proj, "read_skill", json!({ "name": "motion-craft/rules/maps-geo" }))
+            .await
+            .unwrap();
+        assert!(rule_doc["content"].as_str().unwrap().contains("CutroomMaps"));
+
+        let s1 = run_action(
+            &proj,
+            "save_edit_plan",
+            json!({ "source_file": "raw/vo.wav", "music_volume": 0.14, "version_note": "first cut" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(s1["version"], "v1");
+
+        let s2 = run_action(
+            &proj,
+            "save_edit_plan",
+            json!({ "source_file": "raw/vo.wav", "music_volume": 0.30, "version_note": "louder music" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(s2["version"], "v2");
+
+        let listed = run_action(&proj, "list_edit_versions", json!({})).await.unwrap();
+        assert_eq!(listed["count"], 2);
+
+        let restored = run_action(&proj, "restore_edit_version", json!({ "version": "v1" }))
+            .await
+            .unwrap();
+        assert_eq!(restored["restored"], "v1");
+        let loaded = MasterRenderRequest::load_edit_plan(&proj).unwrap();
+        assert!((loaded.music_volume.unwrap() - 0.14).abs() < 1e-6);
 
         let _ = fs::remove_dir_all(&root);
     }

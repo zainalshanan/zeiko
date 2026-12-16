@@ -41,6 +41,12 @@ export interface BrollPlacement {
   layout?: BrollLayout;
   j_cut_ms?: number;
   l_cut_ms?: number;
+  transition_in?: "cut" | "fade" | "slide-left" | "slide-right" | "slide-up";
+  transition_out?: "cut" | "fade";
+  transition_ms?: number;
+  brightness?: number;
+  contrast?: number;
+  saturation?: number;
 }
 
 export interface MotionOverlayPlacement {
@@ -75,12 +81,34 @@ export interface EditPlan {
   sfx_cues: SfxPlacement[];
   effects: VisualEffectPlacement[];
   color_grade: ColorGrade | null;
+  lut_file?: string | null;
   music_file: string | null;
   music_volume: number;
   focus_x: number;
   frame_scale: number;
   frame_y: number;
   frame_fit: FrameFitMode;
+}
+
+export interface EditPlanVersion {
+  version: string;
+  saved_at_unix: number;
+  note: string;
+  broll_clips: number;
+  sfx_cues: number;
+  music_volume?: number | null;
+}
+
+export interface DirectorContextPin {
+  id: string;
+  kind: "frame" | "broll" | "overlay" | "zoom" | "sfx" | "fx" | "music";
+  timeMs: number;
+  endMs?: number;
+  xPct?: number;
+  yPct?: number;
+  label: string;
+  detail?: string;
+  file?: string;
 }
 
 export interface AudioLibraryItem {
@@ -253,6 +281,11 @@ export interface EnvTool {
   detail: string;
 }
 
+export interface AgentModelOption {
+  id: string;
+  label: string;
+}
+
 export interface CliAgent {
   id: string;
   label: string;
@@ -262,19 +295,23 @@ export interface CliAgent {
   path?: string | null;
   signed_in?: boolean | null;
   account_label?: string | null;
+  mcp_registered?: boolean | null;
+  models?: AgentModelOption[];
+  effort_levels?: string[];
 }
 
 export interface AgentActivityStep {
   id: string;
-  /** "note" = the agent's own narration between tool calls; default is a tool call. */
-  kind?: "tool" | "note";
+  /** "note" = narration between tool calls; "thought" = collapsible reasoning block; default is a tool call. */
+  kind?: "tool" | "note" | "thought";
   label: string;
-  /** Tool input (command, arguments, path). */
+  /** Tool input (command, arguments, path) or reasoning text for "thought" steps. */
   detail?: string;
   /** Tool result text. */
   output?: string;
   tool_id?: string;
   status: "running" | "done" | "error";
+  started_ms?: number;
   elapsed_ms?: number;
 }
 
@@ -287,7 +324,7 @@ export interface AgentUsage {
 }
 
 export interface AgentStreamEvent {
-  kind: "status" | "tool_start" | "tool_done" | "text" | "refresh" | "done" | "error";
+  kind: "status" | "thinking" | "tool_start" | "tool_done" | "text" | "refresh" | "done" | "error";
   label: string;
   detail?: string;
   tool_name?: string;

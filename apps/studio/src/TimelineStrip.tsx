@@ -3,8 +3,10 @@ import {
   formatTimecode,
   type BrollLayout,
   type BrollPlacement,
+  type DirectorContextPin,
   type EditPlan,
   type MotionOverlayPlacement,
+  type Scene,
   type SfxPlacement,
   type VisualEffectPlacement,
   type WordToken,
@@ -37,6 +39,15 @@ interface TimelineStripProps {
   onUpdateZoomScale?: (idx: number, scale: number) => void;
   onDropFiles?: (files: File[], dropTimeMs: number) => void;
   sourceFilename?: string;
+  waveformBars?: number[];
+  liveSyncing?: boolean;
+  storyboardScenes?: Scene[];
+  musicFile?: string | null;
+  musicVolume?: number;
+  hasRenderedVideo?: boolean;
+  remixingAudio?: boolean;
+  onQuickRemixAudio?: (musicVolume: number) => void;
+  onDirectItem?: (pin: DirectorContextPin) => void;
 }
 
 type ZoomDragMode = "move" | "resize-left" | "resize-right";
@@ -133,6 +144,15 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
   onUpdateZoomScale,
   onDropFiles,
   sourceFilename,
+  waveformBars,
+  liveSyncing,
+  storyboardScenes,
+  musicFile,
+  musicVolume,
+  hasRenderedVideo,
+  remixingAudio,
+  onQuickRemixAudio,
+  onDirectItem,
 }) => {
   const tracksRef = useRef<HTMLDivElement>(null);
   const cameraLaneRef = useRef<HTMLDivElement>(null);
@@ -476,6 +496,72 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
     : null;
 
   const clipDisplayName = sourceFilename ? shortClipName(sourceFilename) : "Main Video";
+  const effectiveWaveBars = waveformBars && waveformBars.length > 0 ? waveformBars : WAVEFORM_BARS;
+  const hasRealWave = Boolean(waveformBars && waveformBars.length > 0);
+  const draftStoryboardScenes = useMemo(() => {
+    if (!storyboardScenes || storyboardScenes.length === 0) return [];
+    // Show planned storyboard beats when brollClips hasn't populated those slots yet
+    if (brollClips.length >= storyboardScenes.length) return [];
+    return storyboardScenes;
+  }, [storyboardScenes, brollClips.length]);
+
+  const handleDirectSelected = () => {
+    if (!activeSelection || !onDirectItem) return;
+    if (activeSelection.kind === "broll") {
+      const b = brollClips[activeSelection.index];
+      if (!b) return;
+      onDirectItem({
+        id: `broll-${activeSelection.index}-${Date.now()}`,
+        kind: "broll",
+        timeMs: b.start_ms,
+        endMs: b.end_ms,
+        label: `B-Roll: ${shortClipName(b.file)}`,
+        file: b.file,
+        detail: `layout ${b.layout || "fullscreen"}`,
+      });
+    } else if (activeSelection.kind === "overlay") {
+      const o = motionOverlays[activeSelection.index];
+      if (!o) return;
+      onDirectItem({
+        id: `overlay-${activeSelection.index}-${Date.now()}`,
+        kind: "overlay",
+        timeMs: o.start_ms,
+        endMs: o.end_ms,
+        label: `Overlay: ${shortClipName(o.clip_path)}`,
+        file: o.clip_path,
+      });
+    } else if (activeSelection.kind === "zoom") {
+      const z = zooms[activeSelection.index];
+      if (!z) return;
+      onDirectItem({
+        id: `zoom-${activeSelection.index}-${Date.now()}`,
+        kind: "zoom",
+        timeMs: z.start_ms,
+        endMs: z.end_ms,
+        label: `Zoom ${z.scale.toFixed(1)}×`,
+        detail: `cx=${z.cx.toFixed(2)}, cy=${z.cy.toFixed(2)}`,
+      });
+    } else if (activeSelection.kind === "sfx") {
+      const s = sfxCues[activeSelection.index];
+      if (!s) return;
+      onDirectItem({
+        id: `sfx-${activeSelection.index}-${Date.now()}`,
+        kind: "sfx",
+        timeMs: s.at_ms,
+        label: `SFX: ${s.kind}`,
+        detail: typeof s.volume === "number" ? `vol=${s.volume.toFixed(2)}` : undefined,
+      });
+    } else if (activeSelection.kind === "fx") {
+      const f = effects[activeSelection.index];
+      if (!f) return;
+      onDirectItem({
+        id: `fx-${activeSelection.index}-${Date.now()}`,
+        kind: "fx",
+        timeMs: f.at_ms,
+        label: `FX: ${f.kind}`,
+      });
+    }
+  };
 
   return (
     <div
@@ -594,8 +680,24 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
         </div>
 
         <div className="tl-header-right">
+          {liveSyncing && (
+            <span className="tl-live-sync-pill" title="Timeline updates live as the AI Director writes beats, scenes, and edits">
+              <span className="tl-live-dot" />
+              Live syncing
+            </span>
+          )}
           {activeSelection && selectedMeta ? (
             <div className="tl-sel-actions">
+              {onDirectItem && (
+                <button
+                  type="button"
+                  className="tl-sel-direct"
+                  onClick={handleDirectSelected}
+                  title="Attach this exact clip & timestamp to Director Chat"
+                >
+                  Ask Director
+                </button>
+              )}
               {canDeleteSelected && (
                 <button
                   type="button"
@@ -617,6 +719,32 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
             </div>
           ) : (
             <div className="tl-stats">
+              {musicFile && onUpdateEditPlan && (
+                <div className="tl-music-quick" title={`Music bed: ${shortClipName(musicFile)} — adjust volume & remix audio in ~2s without re-rendering video`}>
+                  <span className="tl-music-lbl">Music {Math.round((musicVolume ?? 0.16) * 100)}%</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.5}
+                    step={0.02}
+                    value={musicVolume ?? 0.16}
+                    onChange={(e) => onUpdateEditPlan({ music_volume: Number(e.target.value) }, true)}
+                    className="tl-music-slider"
+                    aria-label="Background music volume"
+                  />
+                  {hasRenderedVideo && onQuickRemixAudio && (
+                    <button
+                      type="button"
+                      className="tl-remix-btn"
+                      disabled={remixingAudio}
+                      onClick={() => onQuickRemixAudio(musicVolume ?? 0.16)}
+                      title="Fast 2-second audio-only remix onto the rendered video (zero AI tokens)"
+                    >
+                      {remixingAudio ? "Remixing…" : "Remix 2s"}
+                    </button>
+                  )}
+                </div>
+              )}
               {cutWords.length > 0 && <span>{cutWords.length} cuts</span>}
               {zooms.length > 0 && <span className="stat-violet">{zooms.length} zooms</span>}
               {brollClips.length > 0 && <span className="stat-cyan">{brollClips.length} b-roll</span>}
@@ -685,8 +813,8 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
                 className={`tl-aroll-bar ${activeSelection === null ? "is-base-active" : ""}`}
                 style={{ left: "0%", width: pct(aRollSpanMs) }}
               >
-                <div className="tl-waveform" aria-hidden="true">
-                  {WAVEFORM_BARS.map((h, idx) => (
+                <div className={`tl-waveform ${hasRealWave ? "is-real" : ""}`} aria-hidden="true">
+                  {effectiveWaveBars.map((h, idx) => (
                     <span key={idx} className="tl-wave-bar" style={{ height: `${h}%` }} />
                   ))}
                 </div>
@@ -802,6 +930,36 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
             onPointerUp={finishTrackScrub}
             onPointerCancel={finishTrackScrub}
           >
+            {draftStoryboardScenes.map((sc, i) => (
+              <button
+                key={`sb-${sc.id || i}`}
+                type="button"
+                className="tl-block storyboard-draft"
+                style={{
+                  left: pct(sc.start_ms),
+                  width: widthPct(Math.max(500, sc.duration_ms), 3.0),
+                }}
+                title={`Planned Beat: ${sc.title} (${formatSecShort(sc.start_ms)}–${formatSecShort(
+                  sc.start_ms + sc.duration_ms
+                )}) · Click to direct this beat`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSeekMs(sc.start_ms);
+                  onDirectItem?.({
+                    id: `sb-${sc.id || i}-${Date.now()}`,
+                    kind: "broll",
+                    timeMs: sc.start_ms,
+                    endMs: sc.start_ms + sc.duration_ms,
+                    label: `Beat: ${sc.title}`,
+                    detail: sc.kind,
+                  });
+                }}
+              >
+                <span className="tl-broll-tag">Beat</span>
+                <span className="tl-block-txt">{sc.title}</span>
+              </button>
+            ))}
             {brollClips.map((b, i) => {
               const selected = isSelected("broll", i);
               return (
@@ -867,6 +1025,26 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
             onPointerUp={finishTrackScrub}
             onPointerCancel={finishTrackScrub}
           >
+            {musicFile && (
+              <div
+                className="tl-music-bed"
+                style={{ left: "0%", width: "100%" }}
+                title={`Background music: ${shortClipName(musicFile)} (${Math.round((musicVolume ?? 0.16) * 100)}%) — Click to ask Director to adjust or swap`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDirectItem?.({
+                    id: `music-${Date.now()}`,
+                    kind: "music",
+                    timeMs: displayPlayheadMs,
+                    label: `Music: ${shortClipName(musicFile)}`,
+                    file: musicFile,
+                    detail: `volume=${(musicVolume ?? 0.16).toFixed(2)}`,
+                  });
+                }}
+              >
+                <span className="tl-music-bed-label">♪ {shortClipName(musicFile)} ({Math.round((musicVolume ?? 0.16) * 100)}%)</span>
+              </div>
+            )}
             {sfxCues.map((s, i) => {
               const selected = isSelected("sfx", i);
               const label = s.kind.replace(/_real$/i, "");

@@ -24,6 +24,26 @@ pub struct BrollPlacement {
     /// L-Cut visual-trail offset in ms: lets B-roll linger past `end_ms` while next phrase starts!
     #[serde(default)]
     pub l_cut_ms: u64,
+    /// Optional entrance transition: "cut" (default) | "fade" | "slide-left" | "slide-right" | "slide-up"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_in: Option<String>,
+    /// Optional exit transition: "cut" (default) | "fade"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_out: Option<String>,
+    /// Transition duration in milliseconds (default 350ms, clamped 100..1500ms)
+    #[serde(default = "default_transition_ms")]
+    pub transition_ms: u64,
+    /// Optional per-clip color matching (-0.5..0.5 brightness, 0.5..1.8 contrast, 0.0..2.0 saturation)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brightness: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saturation: Option<f64>,
+}
+
+fn default_transition_ms() -> u64 {
+    350
 }
 
 fn default_broll_layout() -> String {
@@ -91,6 +111,9 @@ pub struct MasterRenderRequest {
     /// Optional project-wide color grade: "cinematic" | "moody" | "vibrant" | "warm"
     #[serde(default)]
     pub color_grade: Option<String>,
+    /// Optional path to a `.cube` 3D LUT file (relative to project dir or `assets/luts/`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lut_file: Option<String>,
     #[serde(default)]
     pub music_file: Option<String>,
     /// Background music base gain before auto-ducking (0.05..0.5, default 0.16)
@@ -321,6 +344,27 @@ async fn probe_has_audio(media_path: &Path) -> bool {
     }
 }
 
+async fn probe_has_video(media_path: &Path) -> bool {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+            media_path.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .await;
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).contains("video"),
+        _ => false,
+    }
+}
+
 async fn probe_duration_sec(media_path: &Path) -> f64 {
     let out = Command::new("ffprobe")
         .args([
@@ -517,6 +561,7 @@ pub async fn render_master_mp4(
     let out_path = renders_dir.join(&filename);
 
     let has_audio = probe_has_audio(&input).await;
+    let has_video = probe_has_video(&input).await;
 
     // 1. Compute tight rough-cut segments (excising cut words AND dead air > trim_silences_ms!)
     let (segments, effective_transcript) = match (req.trim_cuts, transcript) {
@@ -656,28 +701,33 @@ pub async fn render_master_mp4(
     let a_after_trim: Option<String>;
 
     if !segments.is_empty() {
-        let mut v_concat_in = String::new();
-        for (i, seg) in segments.iter().enumerate() {
-            let s = seg.start_ms as f64 / 1000.0;
-            let e = seg.end_ms as f64 / 1000.0;
+        if has_video {
+            let mut v_concat_in = String::new();
+            for (i, seg) in segments.iter().enumerate() {
+                let s = seg.start_ms as f64 / 1000.0;
+                let e = seg.end_ms as f64 / 1000.0;
+                filter_parts.push(format!(
+                    "[0:v]trim=start={s:.3}:end={e:.3},setpts=PTS-STARTPTS[vseg{i}]"
+                ));
+                v_concat_in.push_str(&format!("[vseg{i}]"));
+            }
             filter_parts.push(format!(
-                "[0:v]trim=start={s:.3}:end={e:.3},setpts=PTS-STARTPTS[vseg{i}]"
+                "{v_concat_in}concat=n={}:v=1:a=0[vtrim]",
+                segments.len()
             ));
-            v_concat_in.push_str(&format!("[vseg{i}]"));
+            v_after_trim = "[vtrim]".to_string();
+        } else {
+            v_after_trim = String::new();
+        }
 
-            if has_audio {
+        if has_audio {
+            for (i, seg) in segments.iter().enumerate() {
+                let s = seg.start_ms as f64 / 1000.0;
+                let e = seg.end_ms as f64 / 1000.0;
                 filter_parts.push(format!(
                     "[0:a]atrim=start={s:.3}:end={e:.3},asetpts=PTS-STARTPTS[aseg{i}]"
                 ));
             }
-        }
-        filter_parts.push(format!(
-            "{v_concat_in}concat=n={}:v=1:a=0[vtrim]",
-            segments.len()
-        ));
-        v_after_trim = "[vtrim]".to_string();
-
-        if has_audio {
             // Keep sample-exact A/V sync across all jump-cuts with micro 12ms edge fades (no pops, zero drift!)
             let mut a_concat_in = String::new();
             for (i, seg) in segments.iter().enumerate() {
@@ -698,19 +748,32 @@ pub async fn render_master_mp4(
             a_after_trim = None;
         }
     } else {
-        v_after_trim = "[0:v]".to_string();
+        v_after_trim = if has_video { "[0:v]".to_string() } else { String::new() };
         a_after_trim = if has_audio { Some("[0:a]".to_string()) } else { None };
     }
 
-    // V1 Base: Optional WYSIWYG Mirror (hflip) -> Base Framing (fill/fit-blur/fit-dark + frame_scale/focus_x/frame_y) -> Smooth Zooms
-    filter_parts.extend(build_v1_base_filters(
-        &v_after_trim,
-        req,
-        &active_zooms,
-        out_w,
-        out_h,
-        cfg.project.fps,
-    ));
+    // V1 Base: Either real A-roll video (hflip/reframe/zooms) OR a clean synthetic canvas for audio-only faceless voiceovers!
+    if has_video {
+        filter_parts.extend(build_v1_base_filters(
+            &v_after_trim,
+            req,
+            &active_zooms,
+            out_w,
+            out_h,
+            cfg.project.fps,
+        ));
+    } else {
+        let dur_sec = if !segments.is_empty() {
+            let sum_ms: u64 = segments.iter().map(|s| s.end_ms.saturating_sub(s.start_ms)).sum();
+            (sum_ms as f64 / 1000.0).max(0.5)
+        } else {
+            probe_duration_sec(&input).await.max(0.5)
+        };
+        let fps = cfg.project.fps.max(1);
+        filter_parts.push(format!(
+            "color=c=#0B0E14:s={out_w}x{out_h}:r={fps}:d={dur_sec:.3},format=rgba[vbase]"
+        ));
+    }
     let mut cur_v = "[vbase]".to_string();
 
     // V1.2 Optional Color Grade Look ("cinematic" | "moody" | "vibrant" | "warm")
@@ -725,6 +788,33 @@ pub async fn render_master_mp4(
         if let Some(expr) = g_expr {
             filter_parts.push(format!("{cur_v}{expr}[vgrade]"));
             cur_v = "[vgrade]".to_string();
+        }
+    }
+
+    // V1.3 Optional custom `.cube` 3D LUT color grading
+    if let Some(lut_raw) = req.lut_file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let lut_path = {
+            let p = Path::new(lut_raw);
+            if p.is_absolute() && p.exists() {
+                Some(p.to_path_buf())
+            } else {
+                [
+                    project_dir.join(lut_raw),
+                    project_dir.join("assets").join("luts").join(lut_raw),
+                    project_dir.join("assets").join(lut_raw),
+                ]
+                .into_iter()
+                .find(|c| c.exists())
+            }
+        };
+        if let Some(lp) = lut_path {
+            let esc = lp
+                .to_string_lossy()
+                .replace('\\', "/")
+                .replace(':', "\\:")
+                .replace('\'', "\\'");
+            filter_parts.push(format!("{cur_v}format=rgb24,lut3d=file='{esc}',format=rgba[vlut]"));
+            cur_v = "[vlut]".to_string();
         }
     }
 
@@ -912,12 +1002,62 @@ pub async fn render_master_mp4(
                 ));
             }
             _ => {
-                // Default fullscreen cutaway
+                // Default fullscreen cutaway with optional smooth entrance/exit transition ("fade" | "slide-left" | "slide-right" | "slide-up")
+                let dur = (e - s).max(0.2);
+                let t_sec = (broll.transition_ms.clamp(100, 1500) as f64 / 1000.0).min(dur * 0.45);
+                let tr_in = broll
+                    .transition_in
+                    .as_deref()
+                    .unwrap_or("cut")
+                    .trim()
+                    .to_ascii_lowercase();
+                let tr_out = broll
+                    .transition_out
+                    .as_deref()
+                    .unwrap_or("cut")
+                    .trim()
+                    .to_ascii_lowercase();
+
+                let mut alpha_fades = String::new();
+                if tr_in == "fade" || tr_in == "dissolve" {
+                    alpha_fades.push_str(&format!(",fade=t=in:st=0:d={t_sec:.3}:alpha=1"));
+                }
+                if tr_out == "fade" || tr_out == "dissolve" {
+                    let out_st = (dur - t_sec).max(0.0);
+                    alpha_fades.push_str(&format!(",fade=t=out:st={out_st:.3}:d={t_sec:.3}:alpha=1"));
+                }
+
+                let eq_filter = if broll.brightness.is_some() || broll.contrast.is_some() || broll.saturation.is_some() {
+                    let br = broll.brightness.unwrap_or(0.0).clamp(-0.5, 0.5);
+                    let ct = broll.contrast.unwrap_or(1.0).clamp(0.5, 1.8);
+                    let st = broll.saturation.unwrap_or(1.0).clamp(0.0, 2.0);
+                    format!(",eq=brightness={br:.3}:contrast={ct:.3}:saturation={st:.3}")
+                } else {
+                    String::new()
+                };
+
                 filter_parts.push(format!(
-                    "[{in_idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h},setpts=PTS-STARTPTS+{s:.3}/TB{b_lbl}"
+                    "[{in_idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h}{eq_filter},format=rgba{alpha_fades},setpts=PTS-STARTPTS+{s:.3}/TB{b_lbl}"
                 ));
+
+                let (ox, oy) = match tr_in.as_str() {
+                    "slide-left" => (
+                        format!("if(lt(t,{s:.3}+{t_sec:.3}),W*pow(1-(t-{s:.3})/{t_sec:.3},2),0)"),
+                        "0".to_string(),
+                    ),
+                    "slide-right" => (
+                        format!("if(lt(t,{s:.3}+{t_sec:.3}),-W*pow(1-(t-{s:.3})/{t_sec:.3},2),0)"),
+                        "0".to_string(),
+                    ),
+                    "slide-up" => (
+                        "0".to_string(),
+                        format!("if(lt(t,{s:.3}+{t_sec:.3}),H*pow(1-(t-{s:.3})/{t_sec:.3},2),0)"),
+                    ),
+                    _ => ("0".to_string(), "0".to_string()),
+                };
+
                 filter_parts.push(format!(
-                    "{cur_v}{b_lbl}overlay=0:0:enable='between(t,{s:.3},{e:.3})':eof_action=pass{next_v}"
+                    "{cur_v}{b_lbl}overlay=x='{ox}':y='{oy}':enable='between(t,{s:.3},{e:.3})':eof_action=pass{next_v}"
                 ));
             }
         }
@@ -970,7 +1110,7 @@ pub async fn render_master_mp4(
             .enumerate()
         {
             let delay = sfx.at_ms;
-            let vol = sfx.volume.unwrap_or(0.55).clamp(0.05, 1.5);
+            let vol = sfx.volume.unwrap_or(0.30).clamp(0.05, 1.2);
             let sfx_lbl = format!("[sfx{i}]");
             let chain = if let Some(in_idx) = maybe_in_idx {
                 format!(
@@ -995,7 +1135,7 @@ pub async fn render_master_mp4(
         }
 
         if let Some(m_idx) = music_input_idx {
-            let mvol = req.music_volume.unwrap_or(0.16).clamp(0.03, 0.55);
+            let mvol = req.music_volume.unwrap_or(0.16).clamp(0.03, 0.60);
             filter_parts.push(format!(
                 "[voice_clean]asplit=2[vmain][vsc];\
                  [{m_idx}:a]aresample=48000,aformat=channel_layouts=stereo,volume={mvol:.2}[mbed];\
@@ -1199,5 +1339,24 @@ mod tests {
         assert!(parts[1].ends_with("[vframed]"));
         assert!(parts[2].starts_with("[vframed]"));
         assert!(parts[2].ends_with(",format=rgba[vbase]"));
+    }
+
+    #[test]
+    fn broll_placement_deserializes_with_and_without_transitions() {
+        let plain: BrollPlacement = serde_json::from_str(
+            r#"{"file":"scenes/s1.mp4","start_ms":0,"end_ms":4000,"layout":"fullscreen"}"#,
+        )
+        .unwrap();
+        assert!(plain.transition_in.is_none());
+        assert!(plain.transition_out.is_none());
+        assert_eq!(plain.transition_ms, 350);
+
+        let trans: BrollPlacement = serde_json::from_str(
+            r#"{"file":"scenes/s2.mp4","start_ms":4000,"end_ms":9000,"layout":"fullscreen","transition_in":"slide-left","transition_out":"fade","transition_ms":400}"#,
+        )
+        .unwrap();
+        assert_eq!(trans.transition_in.as_deref(), Some("slide-left"));
+        assert_eq!(trans.transition_out.as_deref(), Some("fade"));
+        assert_eq!(trans.transition_ms, 400);
     }
 }

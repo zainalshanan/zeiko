@@ -164,34 +164,43 @@ pub fn discover_skills(harness_root: &Path) -> Vec<SkillEntry> {
     by_name.into_values().collect()
 }
 
-/// Read a skill by name, seamlessly supporting BOTH `skills/<name>/SKILL.md` and `skills/<name>.md`.
+/// Read a skill by name, supporting:
+/// - `skills/<name>/SKILL.md`
+/// - `skills/<name>.md`
+/// - Nested micro-rule files: `skills/<name>/rules/<rule>.md` (e.g. `motion-craft/rules/maps-geo`)
 pub fn read_skill_doc(harness_root: &Path, raw_name: &str) -> VhResult<SkillDocument> {
-    let trimmed = raw_name.trim();
-    if trimmed.is_empty() || trimmed.contains("..") {
+    let trimmed = raw_name.trim().replace('\\', "/");
+    if trimmed.is_empty() || trimmed.contains("..") || trimmed.starts_with('/') || trimmed.contains(':') {
         return Err(VhError::Validation(format!("Invalid skill name: '{raw_name}'")));
     }
 
-    let prefer_file = trimmed.ends_with(".md")
-        && !trimmed.ends_with("/SKILL.md")
-        && !trimmed.ends_with(r"\SKILL.md");
+    let prefer_file = trimmed.ends_with(".md") && !trimmed.ends_with("/SKILL.md");
 
     let clean = trimmed
         .trim_end_matches("/SKILL.md")
-        .trim_end_matches(r"\SKILL.md")
         .trim_end_matches(".md")
-        .trim_matches('/')
-        .trim_matches('\\');
+        .trim_matches('/');
 
-    if clean.is_empty() || clean.contains('/') || clean.contains('\\') || clean.contains("..") {
+    if clean.is_empty()
+        || clean.split('/').any(|seg| {
+            seg.is_empty()
+                || seg == "."
+                || seg == ".."
+                || !seg
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+    {
         return Err(VhError::Validation(format!("Invalid skill name: '{raw_name}'")));
     }
 
     let skills_dir = harness_root.join("skills");
-    let dir_path = skills_dir.join(clean);
+    let rel_path = PathBuf::from(clean);
+    let dir_path = skills_dir.join(&rel_path);
     let dir_skill = dir_path.join("SKILL.md");
     let flat_skill = skills_dir.join(format!("{clean}.md"));
 
-    let candidates: [(&str, PathBuf); 2] = if prefer_file {
+    let candidates: [(&str, PathBuf); 2] = if prefer_file || clean.contains('/') {
         [("file", flat_skill), ("dir", dir_skill)]
     } else {
         [("dir", dir_skill), ("file", flat_skill)]
