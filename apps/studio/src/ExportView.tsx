@@ -10,24 +10,20 @@ import {
   Loader2,
   Maximize2,
   Palette,
+  X,
 } from "lucide-react";
-import {
-  isAudioFilename,
-  type CaptionPreset,
-  type EditPlan,
-  type QaReport,
-  type QaSheetFile,
-  type RawFile,
-  type RenderFile,
+import type {
+  EditPlan,
+  QaReport,
+  QaSheetFile,
+  RenderFile,
 } from "./types";
 import { timeAgo } from "./ui";
 
 interface ExportViewProps {
   apiBase: string;
   activeName: string;
-  rawFiles: RawFile[];
   selectedSourceFile: string;
-  onSelectClip: (name: string, url: string) => void;
   editPlan: EditPlan;
   onUpdateEditPlan: (patch: Partial<EditPlan>, persist?: boolean) => void;
   busy: boolean;
@@ -46,6 +42,7 @@ interface ExportViewProps {
   onOpenFolder: () => void;
   onExportOtio: () => void;
   onSaveAsStyle: () => void;
+  onClose?: () => void;
 }
 
 type AdCopy = {
@@ -81,7 +78,6 @@ const CopyField: React.FC<{ label: string; value: string }> = ({ label, value })
   );
 };
 
-/** Variant label of a render (`final_<clip>_<aspect>_<label>.mp4`) matched against the ad copy keys. */
 function copyForRender(copy: Record<string, AdCopy> | null, renderUrl: string): [string, AdCopy] | null {
   if (!copy || !renderUrl) return null;
   const file = decodeURIComponent(renderUrl.split("?")[0].split("/").pop() ?? "");
@@ -91,21 +87,15 @@ function copyForRender(copy: Record<string, AdCopy> | null, renderUrl: string): 
   return key ? [key, copy[key]] : null;
 }
 
-const CAPTION_OPTIONS: Array<{ id: CaptionPreset; label: string }> = [
-  { id: "hormozi-pop", label: "Pop" },
-  { id: "karaoke-read", label: "Karaoke" },
-  { id: "box-pill", label: "Pill" },
-  { id: "viral-bounce", label: "Bounce" },
-  { id: "minimal-clean", label: "Minimal" },
-  { id: "editorial-sub", label: "Editorial" },
-];
-
+/**
+ * Focused Export & Delivery Drawer/Modal:
+ * Contains ONLY true delivery tools (rendered outputs, format, QA guardrails & contact sheets,
+ * ad copy, folder reveal, .otio export, save-as-style) without duplicating Edit controls.
+ */
 export const ExportView: React.FC<ExportViewProps> = ({
   apiBase,
   activeName,
-  rawFiles,
   selectedSourceFile,
-  onSelectClip,
   editPlan,
   onUpdateEditPlan,
   busy,
@@ -124,6 +114,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
   onOpenFolder,
   onExportOtio,
   onSaveAsStyle,
+  onClose,
 }) => {
   const [adCopy, setAdCopy] = useState<Record<string, AdCopy> | null>(null);
   useEffect(() => {
@@ -137,207 +128,200 @@ export const ExportView: React.FC<ExportViewProps> = ({
       active = false;
     };
   }, [apiBase, activeName, renderFiles.length]);
-  const currentCopy = copyForRender(adCopy, currentRenderUrl);
 
-  const sources = rawFiles.filter((f) => /\.(mp4|mov|webm|mkv)$/i.test(f.name) || isAudioFilename(f.name));
+  useEffect(() => {
+    if (!onClose) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const currentCopy = copyForRender(adCopy, currentRenderUrl);
   const finals = [...renderFiles]
     .filter((r) => /\.mp4$/i.test(r.name))
     .sort((a, b) => (b.modified_ms ?? 0) - (a.modified_ms ?? 0));
   const sheet = qaSheets[qaSheetIndex];
   const sheetUrl = sheet ? `${apiBase}${sheet.url}?t=${qaSheetVersion}` : "";
 
-  return (
-    <div className="export-layout">
-      <div className="export-preview">
-        <div className="export-player">
-          {masterUrl ? (
-            <video key={masterUrl} src={masterUrl} controls />
-          ) : (
-            <div className="empty-state">
-              <span className="empty-icon"><Clapperboard size={20} /></span>
-              <h3>Nothing rendered yet</h3>
-              <p>Choose your format on the right and press Render. Your finished video appears here.</p>
-            </div>
-          )}
+  const content = (
+    <div className="export-modal-shell" role="dialog" aria-label="Export and delivery">
+      <div className="export-modal-head">
+        <div>
+          <strong>Export &amp; Deliver</strong>
+          <span className="insp-meta" style={{ marginLeft: 10 }}>
+            {finals.length} render{finals.length === 1 ? "" : "s"} · sidecar .srt always exported
+          </span>
         </div>
-        {finals.length > 0 && (
-          <div>
-            <h2 className="section-title">Versions</h2>
-            <div className="version-strip">
-              {finals.map((r) => (
-                <button
-                  key={r.name}
-                  type="button"
-                  className={`version-chip ${currentRenderUrl === r.url ? "active" : ""}`}
-                  onClick={() => onPickRender(r)}
-                  title={r.name}
-                >
-                  <strong>{r.name.replace(/^final_/, "").replace(/\.mp4$/i, "")}</strong>
-                  <span>
-                    {r.modified_ms ? timeAgo(r.modified_ms) : ""}
-                    {r.size_bytes ? ` · ${(r.size_bytes / (1024 * 1024)).toFixed(1)} MB` : ""}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
+        {onClose && (
+          <button type="button" className="icon-btn sm" onClick={onClose} aria-label="Close export modal">
+            <X size={16} />
+          </button>
         )}
       </div>
 
-      <aside className="export-side">
-        <div className="insp-group">
-          <span className="insp-title">Source</span>
-          <select
-            value={selectedSourceFile}
-            onChange={(e) => {
-              const hit = rawFiles.find((f) => f.name === e.target.value);
-              if (hit) onSelectClip(hit.name, hit.url);
-            }}
-            aria-label="Source clip"
-          >
-            {!selectedSourceFile && <option value="">Choose a clip…</option>}
-            {sources.map((f) => <option key={f.name} value={f.name}>{f.name}</option>)}
-          </select>
-        </div>
-
-        <div className="insp-group">
-          <span className="insp-title">Format</span>
-          <div className="format-cards">
-            <button
-              type="button"
-              className={`format-card ${editPlan.aspect_ratio === "9:16" ? "active" : ""}`}
-              onClick={() => onUpdateEditPlan({ aspect_ratio: "9:16" }, true)}
-            >
-              <span className="format-shape" style={{ width: 14, height: 24 }} />
-              <strong>Vertical</strong>
-              <span>TikTok, Reels, Shorts · 1080×1920</span>
-            </button>
-            <button
-              type="button"
-              className={`format-card ${editPlan.aspect_ratio === "16:9" ? "active" : ""}`}
-              onClick={() => onUpdateEditPlan({ aspect_ratio: "16:9" }, true)}
-            >
-              <span className="format-shape" style={{ width: 28, height: 16, marginTop: 4, marginBottom: 4 }} />
-              <strong>Landscape</strong>
-              <span>YouTube, LinkedIn · 1920×1080</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="insp-group">
-          <div className="insp-head">
-            <span className="insp-title">Captions</span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={editPlan.burn_subtitles}
-              aria-label="Burn in captions"
-              className={`switch ${editPlan.burn_subtitles ? "on" : ""}`}
-              onClick={() => onUpdateEditPlan({ burn_subtitles: !editPlan.burn_subtitles }, true)}
-            />
-          </div>
-          {editPlan.burn_subtitles && (
-            <div className="insp-seg">
-              {CAPTION_OPTIONS.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  className={editPlan.caption_style === c.id ? "active" : ""}
-                  onClick={() => onUpdateEditPlan({ caption_style: c.id }, true)}
-                >
-                  {c.label}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="insp-group">
-          <button type="button" className="btn primary lg block" disabled={busy || !selectedSourceFile} onClick={onRender}>
-            {busy ? <><Loader2 size={15} className="spin" /> Rendering…</> : masterUrl && !planDirty ? "Render again" : "Render video"}
-          </button>
-          <span className="insp-hint">
-            {masterUrl && !planDirty
-              ? "The latest render matches your edit."
-              : "Applies your cuts, zooms, captions and sound, then masters audio to −14 LUFS."}
-          </span>
-        </div>
-
-        {currentCopy && (
-          <>
-            <div className="insp-divider" />
-            <div className="insp-group">
-              <div className="insp-head">
-                <span className="insp-title">Ad copy</span>
-                <span className="insp-meta">{currentCopy[0]}</span>
+      <div className="export-layout">
+        <div className="export-preview">
+          <div className="export-player">
+            {masterUrl ? (
+              <video key={masterUrl} src={masterUrl} controls />
+            ) : (
+              <div className="empty-state">
+                <span className="empty-icon"><Clapperboard size={20} /></span>
+                <h3>Nothing rendered yet</h3>
+                <p>Choose an aspect ratio and press Render. Your finished video appears here.</p>
               </div>
-              {currentCopy[1].headline && <CopyField label="Headline" value={currentCopy[1].headline} />}
-              {currentCopy[1].primary_text && <CopyField label="Primary text" value={currentCopy[1].primary_text} />}
-              {currentCopy[1].cta_button && <CopyField label="Button" value={currentCopy[1].cta_button} />}
-              {currentCopy[1].caption && (
-                <CopyField
-                  label="Post caption"
-                  value={[currentCopy[1].caption, (currentCopy[1].hashtags ?? []).map((h) => `#${h.replace(/^#/, "")}`).join(" ")]
-                    .filter(Boolean)
-                    .join("\n\n")}
-                />
-              )}
-            </div>
-          </>
-        )}
-
-        <div className="insp-divider" />
-
-        <div className="insp-group">
-          <div className="insp-head">
-            <span className="insp-title">Quality check</span>
-            {qa && (
-              qa.passed ? (
-                <span className="badge ok"><CheckCircle2 size={12} /> Passed</span>
-              ) : (
-                <span className="badge warn"><AlertTriangle size={12} /> Review</span>
-              )
             )}
           </div>
-          {qa?.summary && <span className="insp-hint">{qa.summary}</span>}
-          {(qa?.issues ?? []).slice(0, 4).map((iss, idx) => (
-            <div key={idx} className="qa-issue">
-              <AlertTriangle size={13} color="var(--amber)" style={{ flex: "none", marginTop: 2 }} />
-              <span>{iss.message}</span>
+          {finals.length > 0 && (
+            <div>
+              <h2 className="section-title">Rendered outputs</h2>
+              <div className="version-strip">
+                {finals.map((r) => (
+                  <button
+                    key={r.name}
+                    type="button"
+                    className={`version-chip ${currentRenderUrl === r.url ? "active" : ""}`}
+                    onClick={() => onPickRender(r)}
+                    title={r.name}
+                  >
+                    <strong>{r.name.replace(/^final_/, "").replace(/\.mp4$/i, "")}</strong>
+                    <span>
+                      {r.modified_ms ? timeAgo(r.modified_ms) : ""}
+                      {r.size_bytes ? ` · ${(r.size_bytes / (1024 * 1024)).toFixed(1)} MB` : ""}
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
-          ))}
-          {sheet ? (
-            <>
-              {qaSheets.length > 1 && (
-                <select value={qaSheetIndex} onChange={(e) => onQaSheetIndex(Number(e.target.value))} aria-label="Frame check sheet">
-                  {qaSheets.map((s, i) => <option key={s.name} value={i}>{s.name}</option>)}
-                </select>
-              )}
-              <img src={sheetUrl} alt="Frames sampled from the render" className="qa-thumb" onClick={() => onExpandSheet(sheetUrl)} />
-              <button type="button" className="btn sm ghost" style={{ alignSelf: "flex-start" }} onClick={() => onExpandSheet(sheetUrl)}>
-                <Maximize2 size={13} /> View frames full size
-              </button>
-            </>
-          ) : (
-            <span className="insp-hint">After a render, sample frames appear here so you can spot problems without scrubbing.</span>
           )}
         </div>
 
-        <div className="insp-divider" />
+        <aside className="export-side">
+          <div className="insp-group">
+            <span className="insp-title">Format</span>
+            <div className="format-cards">
+              <button
+                type="button"
+                className={`format-card ${editPlan.aspect_ratio === "9:16" ? "active" : ""}`}
+                onClick={() => onUpdateEditPlan({ aspect_ratio: "9:16" }, true)}
+              >
+                <span className="format-shape" style={{ width: 14, height: 24 }} />
+                <strong>Vertical</strong>
+                <span>TikTok, Reels, Shorts · 1080×1920</span>
+              </button>
+              <button
+                type="button"
+                className={`format-card ${editPlan.aspect_ratio === "16:9" ? "active" : ""}`}
+                onClick={() => onUpdateEditPlan({ aspect_ratio: "16:9" }, true)}
+              >
+                <span className="format-shape" style={{ width: 28, height: 16, marginTop: 4, marginBottom: 4 }} />
+                <strong>Landscape</strong>
+                <span>YouTube, LinkedIn · 1920×1080</span>
+              </button>
+            </div>
+          </div>
 
-        <div className="insp-group">
-          <span className="insp-title">More options</span>
-          <button type="button" className="btn" disabled={!activeName} onClick={onOpenFolder} style={{ justifyContent: "flex-start" }}>
-            <FolderOpen size={14} /> Show renders in folder
-          </button>
-          <button type="button" className="btn" disabled={!activeName} onClick={onExportOtio} style={{ justifyContent: "flex-start" }}>
-            <FileCode2 size={14} /> Export timeline for DaVinci / Premiere
-          </button>
-          <button type="button" className="btn" disabled={!activeName} onClick={onSaveAsStyle} style={{ justifyContent: "flex-start" }}>
-            <Palette size={14} /> Save this look as a style
-          </button>
-        </div>
-      </aside>
+          <div className="insp-group">
+            <button type="button" className="btn primary lg block" disabled={busy || !selectedSourceFile} onClick={onRender}>
+              {busy ? <><Loader2 size={15} className="spin" /> Rendering…</> : masterUrl && !planDirty ? "Render again" : "Render video"}
+            </button>
+            <span className="insp-hint">
+              {masterUrl && !planDirty
+                ? "The latest render matches your edit."
+                : "Renders video + audio mix and writes a clean sidecar .srt subtitle file."}
+            </span>
+          </div>
+
+          {currentCopy && (
+            <>
+              <div className="insp-divider" />
+              <div className="insp-group">
+                <div className="insp-head">
+                  <span className="insp-title">Ad copy</span>
+                  <span className="insp-meta">{currentCopy[0]}</span>
+                </div>
+                {currentCopy[1].headline && <CopyField label="Headline" value={currentCopy[1].headline} />}
+                {currentCopy[1].primary_text && <CopyField label="Primary text" value={currentCopy[1].primary_text} />}
+                {currentCopy[1].cta_button && <CopyField label="Button" value={currentCopy[1].cta_button} />}
+                {currentCopy[1].caption && (
+                  <CopyField
+                    label="Post caption"
+                    value={[currentCopy[1].caption, (currentCopy[1].hashtags ?? []).map((h) => `#${h.replace(/^#/, "")}`).join(" ")]
+                      .filter(Boolean)
+                      .join("\n\n")}
+                  />
+                )}
+              </div>
+            </>
+          )}
+
+          <div className="insp-divider" />
+
+          <div className="insp-group">
+            <div className="insp-head">
+              <span className="insp-title">Quality check</span>
+              {qa && (
+                qa.passed ? (
+                  <span className="badge ok"><CheckCircle2 size={12} /> Passed</span>
+                ) : (
+                  <span className="badge warn"><AlertTriangle size={12} /> Review</span>
+                )
+              )}
+            </div>
+            {qa?.summary && <span className="insp-hint">{qa.summary}</span>}
+            {(qa?.issues ?? []).slice(0, 4).map((iss, idx) => (
+              <div key={idx} className="qa-issue">
+                <AlertTriangle size={13} color="var(--amber)" style={{ flex: "none", marginTop: 2 }} />
+                <span>{iss.message}</span>
+              </div>
+            ))}
+            {sheet ? (
+              <>
+                {qaSheets.length > 1 && (
+                  <select value={qaSheetIndex} onChange={(e) => onQaSheetIndex(Number(e.target.value))} aria-label="Frame check sheet">
+                    {qaSheets.map((s, i) => <option key={s.name} value={i}>{s.name}</option>)}
+                  </select>
+                )}
+                <img src={sheetUrl} alt="Frames sampled from the render" className="qa-thumb" onClick={() => onExpandSheet(sheetUrl)} />
+                <button type="button" className="btn sm ghost" style={{ alignSelf: "flex-start" }} onClick={() => onExpandSheet(sheetUrl)}>
+                  <Maximize2 size={13} /> View frames full size
+                </button>
+              </>
+            ) : (
+              <span className="insp-hint">After a render, 6-frame contact sheets appear here for fast visual QA.</span>
+            )}
+          </div>
+
+          <div className="insp-divider" />
+
+          <div className="insp-group">
+            <span className="insp-title">Delivery &amp; Handoff</span>
+            <button type="button" className="btn" disabled={!activeName} onClick={onOpenFolder} style={{ justifyContent: "flex-start" }}>
+              <FolderOpen size={14} /> Show renders &amp; .srt in folder
+            </button>
+            <button type="button" className="btn" disabled={!activeName} onClick={onExportOtio} style={{ justifyContent: "flex-start" }}>
+              <FileCode2 size={14} /> Export timeline for DaVinci / Premiere (.otio)
+            </button>
+            <button type="button" className="btn" disabled={!activeName} onClick={onSaveAsStyle} style={{ justifyContent: "flex-start" }}>
+              <Palette size={14} /> Save this look as a reusable style
+            </button>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+
+  if (!onClose) return content;
+  return (
+    <div
+      className="export-modal-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      {content}
     </div>
   );
 };

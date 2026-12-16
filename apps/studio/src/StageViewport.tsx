@@ -1456,7 +1456,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
 
   return (
     <div className="stage-shell">
-      {/* CLEAN 3-TAB HEADER ABOVE VIEWPORT + OPTIONAL VIEW BAKED MP4 PILL */}
+      {/* CLEAN STAGE HEADER ABOVE VIEWPORT */}
       <div className="stage-topbar">
         <div className="stage-mode-switcher" role="tablist" aria-label="Stage view mode">
           <button
@@ -1465,7 +1465,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
             className={`stage-seg-btn ${isLiveTabActive ? "active" : ""}`}
             onClick={() => {
               onChangeStageMode("rendered");
-              setPreferBakedMp4(false);
+              if (canViewBaked) setPreferBakedMp4(true);
             }}
           >
             <span
@@ -1473,7 +1473,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
                 activeVideoSrc ? (showingBakedMp4 ? "ok" : planDirty ? "warn" : "live") : ""
               }`}
             />
-            Preview
+            Video
           </button>
           <button
             role="tab"
@@ -1483,16 +1483,6 @@ export const StageViewport: React.FC<StageViewportProps> = ({
           >
             Transcript
             {cutCount > 0 && <span className="stage-seg-badge danger">{cutCount}</span>}
-          </button>
-          <button
-            role="tab"
-            aria-selected={stageMode === "slides"}
-            className={`stage-seg-btn ${stageMode === "slides" ? "active" : ""}`}
-            onClick={() => onChangeStageMode("slides")}
-            title="Carousels, slideshows and thumbnails made in this project"
-          >
-            Slides
-            {slides.length > 0 && <span className="stage-seg-badge">{slides.length}</span>}
           </button>
         </div>
 
@@ -1552,7 +1542,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
               )}
             </Menu>
           )}
-          {canViewBaked && stageMode !== "slides" && (
+          {canViewBaked && !isAudioFilename(sourceFilename) && stageMode !== "slides" && (
             <button
               type="button"
               className={`stage-baked-pill ${showingBakedMp4 ? "active" : ""}`}
@@ -1562,12 +1552,12 @@ export const StageViewport: React.FC<StageViewportProps> = ({
               }}
               title={
                 showingBakedMp4
-                  ? "Back to the live, editable preview"
-                  : "Watch the last rendered video"
+                  ? "Switch to live editable framing canvas"
+                  : "Back to the latest rendered video"
               }
             >
               <span className="stage-baked-dot" />
-              {showingBakedMp4 ? "Back to preview" : "Show render"}
+              {showingBakedMp4 ? "Reframe live" : "Rendered"}
             </button>
           )}
         </div>

@@ -1,6 +1,13 @@
-import type { ZoomKeyframe } from "./ZoomPicker";
+export interface ZoomKeyframe {
+  start_ms: number;
+  end_ms: number;
+  cx: number;
+  cy: number;
+  scale: number;
+  easing?: string;
+}
 
-export type WorkspaceMode = "record" | "edit" | "export";
+export type WorkspaceMode = "record" | "edit";
 export type StageMode = "rendered" | "reframe" | "transcript" | "slides";
 
 export type CaptionPreset =
@@ -441,7 +448,7 @@ export function formatTimecode(ms: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${tenths}`;
 }
 
-export type { ZoomKeyframe };
+export type { WordToken as TranscriptWord };
 
 /** Card data for a project in the sidebar and home grid (`GET /api/projects` → `details`). */
 export interface ProjectSummary {

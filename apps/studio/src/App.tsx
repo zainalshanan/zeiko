@@ -3,11 +3,13 @@ import {
   ArrowRight,
   Bot,
   Check,
+  Download,
   Keyboard,
   Loader2,
   Minus,
   Redo2,
   SlidersHorizontal,
+  Sparkles,
   Square,
   SquarePen,
   Undo2,
@@ -210,6 +212,10 @@ export const App: React.FC = () => {
   const [directorPin, setDirectorPin] = useState<DirectorContextPin | null>(null);
   const [focusComposerSeq, setFocusComposerSeq] = useState<number>(0);
   const [remixingAudio, setRemixingAudio] = useState<boolean>(false);
+  const [showExportModal, setShowExportModal] = useState<boolean>(false);
+  const [autoTranscribeOnRecord, setAutoTranscribeOnRecord] = useState<boolean>(
+    () => readPref("cutroom.autoTranscribeOnRecord", "1") !== "0"
+  );
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("ai");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readPref("cutroom.sidebar", "open") === "collapsed");
   const [rightTab, setRightTab] = useState<"director" | "properties">("director");
@@ -882,7 +888,7 @@ export const App: React.FC = () => {
         }
         if (k === "s") {
           e.preventDefault();
-          if (workspaceRef.current === "edit" || workspaceRef.current === "export") {
+          if (workspaceRef.current === "edit") {
             void shortcutsRef.current.handleRenderMaster();
           }
           return;
@@ -2453,8 +2459,7 @@ export const App: React.FC = () => {
 
   const STEPS: Array<{ id: typeof workspace; label: string }> = [
     { id: "record", label: "Capture" },
-    { id: "edit", label: "Edit" },
-    { id: "export", label: "Export" },
+    { id: "edit", label: "Studio" },
   ];
 
   return (
@@ -2548,6 +2553,14 @@ export const App: React.FC = () => {
                   <>
                     <span className="topbar-divider" />
                     {renderButton}
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setShowExportModal(true)}
+                      title="Open Export & Delivery (versions, QA sheets, .srt, DaVinci/Premiere .otio)"
+                    >
+                      <Download size={14} /> Export
+                    </button>
                   </>
                 )}
               </>
@@ -2585,6 +2598,33 @@ export const App: React.FC = () => {
                 <Keyboard size={13} /> <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>R</kbd> starts or stops recording, even when Cutroom is in the background.
               </span>
               <div className="gap-sm">
+                <button
+                  type="button"
+                  className={`capture-toggle-pill ${autoTranscribeOnRecord ? "is-on" : ""}`}
+                  onClick={() => {
+                    const next = !autoTranscribeOnRecord;
+                    setAutoTranscribeOnRecord(next);
+                    writePref("cutroom.autoTranscribeOnRecord", next ? "1" : "0");
+                  }}
+                  title="Automatically transcribe with Parakeet right after you stop recording"
+                >
+                  Auto-transcribe: {autoTranscribeOnRecord ? "On" : "Off"}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setWorkspace("edit");
+                    setRightTab("director");
+                    setChatInput(
+                      "Help me research and write a tight, spoken-word script for this project and save it to script.md so I can read it on the teleprompter."
+                    );
+                    setFocusComposerSeq((s) => s + 1);
+                  }}
+                  title="Draft a spoken script with the AI Director, then read it on the teleprompter"
+                >
+                  <Sparkles size={14} /> Write script with AI
+                </button>
                 <input
                   ref={uploadInputRef}
                   type="file"
@@ -2600,7 +2640,7 @@ export const App: React.FC = () => {
                   <Upload size={14} /> Upload files
                 </button>
                 <button type="button" className="btn primary" disabled={rawFiles.length === 0} onClick={() => setWorkspace("edit")}>
-                  Continue to edit <ArrowRight size={14} />
+                  Open Studio <ArrowRight size={14} />
                 </button>
               </div>
             </div>
@@ -2617,13 +2657,16 @@ export const App: React.FC = () => {
                   setWorkspace("edit");
                   setStageMode("rendered");
                   setRightTab("director");
+                  if (autoTranscribeOnRecord) {
+                    void handleExtractSubtitles(fname);
+                  }
                 }}
                 onPopOutPrompter={handlePopOutPrompter}
                 onNotify={notify}
               />
             </div>
           </>
-        ) : workspace === "edit" ? (
+        ) : (
           <div className="edit-workspace">
             <div className="edit-stage-col">
               <div className="stage-zone">
@@ -2830,38 +2873,39 @@ export const App: React.FC = () => {
               </div>
             </aside>
           </div>
-        ) : (
-          <ExportView
-            apiBase={API}
-            activeName={activeName}
-            rawFiles={rawFiles}
-            selectedSourceFile={selectedSourceFile}
-            onSelectClip={handleSelectClip}
-            editPlan={editPlan}
-            onUpdateEditPlan={handleUpdateEditPlan}
-            busy={busy}
-            planDirty={planDirty}
-            onRender={() => void handleRenderMaster()}
-            masterUrl={masterUrl}
-            currentRenderUrl={masterBaseUrlRef.current}
-            renderFiles={renderFiles}
-            onPickRender={(r) => {
-              masterBaseUrlRef.current = r.url;
-              setMasterUrl(`${API}${r.url}?t=${Date.now()}`);
-              setMasterMeta(r.name);
-            }}
-            qa={qa}
-            qaSheets={qaSheets}
-            qaSheetIndex={qaSheetIndex}
-            onQaSheetIndex={setQaSheetIndex}
-            qaSheetVersion={qaSheetVersion}
-            onExpandSheet={setExpandedQaSheet}
-            onOpenFolder={() => void handleOpenRendersFolder()}
-            onExportOtio={() => void handleExportOtio()}
-            onSaveAsStyle={() => setSaveStyleFor(activeName)}
-          />
         )}
       </main>
+
+      {showExportModal && inProject && (
+        <ExportView
+          apiBase={API}
+          activeName={activeName}
+          selectedSourceFile={selectedSourceFile}
+          editPlan={editPlan}
+          onUpdateEditPlan={handleUpdateEditPlan}
+          busy={busy}
+          planDirty={planDirty}
+          onRender={() => void handleRenderMaster()}
+          masterUrl={masterUrl}
+          currentRenderUrl={masterBaseUrlRef.current}
+          renderFiles={renderFiles}
+          onPickRender={(r) => {
+            masterBaseUrlRef.current = r.url;
+            setMasterUrl(`${API}${r.url}?t=${Date.now()}`);
+            setMasterMeta(r.name);
+          }}
+          qa={qa}
+          qaSheets={qaSheets}
+          qaSheetIndex={qaSheetIndex}
+          onQaSheetIndex={setQaSheetIndex}
+          qaSheetVersion={qaSheetVersion}
+          onExpandSheet={setExpandedQaSheet}
+          onOpenFolder={() => void handleOpenRendersFolder()}
+          onExportOtio={() => void handleExportOtio()}
+          onSaveAsStyle={() => setSaveStyleFor(activeName)}
+          onClose={() => setShowExportModal(false)}
+        />
+      )}
 
       {showShortcuts && (
         <Dialog title="Keyboard shortcuts" onClose={() => setShowShortcuts(false)}>
