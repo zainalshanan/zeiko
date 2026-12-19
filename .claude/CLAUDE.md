@@ -2,10 +2,19 @@
 
 Cutroom (`VideoHarness`) is a Rust-core multi-track AI video editor with a 2-tool Code Mode MCP server (`cutroom-mcp`), Playwright alpha motion overlay & web-capture workers, local Parakeet ASR, and a real royalty-free SFX/BGM library.
 
+## You choose the method
+
+Cutroom extends the director; it never limits it. Edit directly with ffmpeg, Python/Node scripts or hand-written `edit_plan.json` / `words.json` / scene HTML whenever that gives a better result, and mix it freely with the ops below. Anything written to `renders/` shows up in the app.
+
+## Media tags (`media_roles.json`)
+
+Users tag each file in `raw/` as `a-roll` (main footage), `b-roll` (cutaways), `reference` (study its style and match it, never cut it in) or `auto` (director decides; tag it with `set_media_role`). Every turn's prompt starts with a `PROJECT MEDIA` list of these tags, and `list_project_state` returns them as `media_roles`.
+
 ## MCP Code Mode Tools (`cutroom`)
 
 1. **`cutroom_search`** — Discover all ops, caption/FX/color/layout presets, and swappable providers.
 2. **`cutroom_execute`** — Batch multiple editing ops in one call (`{ project_dir, actions: [{ op, args }] }`):
+   - `set_media_role` — Tag a `raw/` file as `a-roll` | `b-roll` | `reference` | `auto`.
    - `list_project_state` — Inspect `raw/`, `renders/`, `scenes/`, `qa/`, `assets/sfx/`, `assets/music/`, `edit_plan.json`, `zoom_keyframes.json`, and **post-trim remapped word timings**.
    - `cut_fillers` — Cut filler words in `words.json` and regenerate `.srt`/`.ass`.
    - `fetch_sfx` — Fetch any royalty-free SFX or BGM from Mixkit/Freesound on demand (`{ query, name, kind: "sfx"|"music" }`).

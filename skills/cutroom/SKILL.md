@@ -8,6 +8,12 @@ description: Agent playbook for Cutroom (Rust-core AI video harness with Cloudfl
 Cutroom uses **Cloudflare-style Code Mode** to save ~85% on context tokens:
 - Instead of calling 15 individual MCP tools back-and-forth, call **`cutroom_search`** once to inspect the compact SDK (`sdk/cutroom.d.ts`), then batch your entire edit plan in a single **`cutroom_execute`** call!
 
+## You choose the method
+Cutroom ops are shortcuts, not a cage. Edit directly with ffmpeg, Python/Node scripts, or hand-written `edit_plan.json` / `words.json` / scene HTML whenever that gives a better result, and mix it freely with ops. Anything written to `renders/` shows up in the app.
+
+## Media tags
+Each file in `raw/` is tagged by the user in `media_roles.json` (shown by `list_project_state` as `media_roles`): `a-roll` (main footage), `b-roll` (cutaways), `reference` (study its style, pacing, captions and sound, never cut it in) or `auto` (you decide, and you can tag it with `set_media_role`). For a reference, run `analyze_reference` (out_dir `references/<name>/`), pull frames with ffmpeg and look at them, then match what makes it work.
+
 ## Example Single-Turn Batch Plan (`cutroom_execute`)
 ```json
 {

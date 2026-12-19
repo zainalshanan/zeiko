@@ -104,6 +104,7 @@ export interface CutroomAction {
   op:
     | "doctor"
     | "list_project_state"
+    | "set_media_role" // { file: "raw/x.mp4", role: "auto" | "a-roll" | "b-roll" | "reference" }
     | "list_skills"
     | "read_skill"
     | "read_brand_memory"

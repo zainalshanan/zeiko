@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  Clapperboard,
   Clock,
   Crosshair,
   FileText,
@@ -27,8 +28,9 @@ import {
   Zap,
 } from "lucide-react";
 import { ChatMarkdown } from "./ChatMarkdown";
-import type { AgentActivityStep, AgentUsage, ChatMsg, CliAgent, DirectorContextPin } from "./types";
-import { formatTimecode } from "./types";
+import type { AgentActivityStep, AgentUsage, ChatMsg, CliAgent, DirectorContextPin, MediaRole } from "./types";
+import { formatTimecode, MEDIA_ROLES, mediaRoleLabel } from "./types";
+import { referencePrompt } from "./MediaBin";
 import { Menu } from "./ui";
 
 interface AiDirectorRailProps {
@@ -57,7 +59,9 @@ interface AiDirectorRailProps {
   onRestoreCheckpoint?: (checkpointId: string) => void;
   onCancelAgent?: () => void;
   onSendPrompt: (text: string) => void;
-  onUploadFiles?: (files: File[]) => Promise<string[]>;
+  onUploadFiles?: (files: File[], role?: MediaRole) => Promise<string[]>;
+  /** Re-tag a file already in raw/ (A-roll, B-roll, reference or auto). */
+  onSetMediaRole?: (file: string, role: MediaRole) => Promise<void> | void;
   onOpenStyles?: () => void;
   onOpenAiSettings?: () => void;
   onPreviewFile?: (path: string, line?: number) => void;
@@ -337,6 +341,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   onCancelAgent,
   onSendPrompt,
   onUploadFiles,
+  onSetMediaRole,
   onOpenStyles,
   onOpenAiSettings,
   onPreviewFile,
@@ -348,10 +353,11 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachInputRef = useRef<HTMLInputElement>(null);
+  const referenceInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
   const [dragOver, setDragOver] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
+  const [attachedFiles, setAttachedFiles] = useState<{ name: string; role: MediaRole }[]>([]);
   const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({});
   const [styleOptions, setStyleOptions] = useState<StyleOption[]>([]);
   const [selectedStyles, setSelectedStyles] = useState<string[]>([]);
@@ -408,16 +414,25 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
     .join(" · ");
   const isEmpty = messages.length === 0 && !chatBusy;
 
-  const handleFilesAdded = async (fileList: FileList | File[]) => {
+  const handleFilesAdded = async (fileList: FileList | File[], role: MediaRole = "auto") => {
     const arr = Array.from(fileList);
     if (!arr.length || !onUploadFiles) return;
     setUploading(true);
     try {
-      const saved = await onUploadFiles(arr);
-      if (saved.length) setAttachedFiles((prev) => Array.from(new Set([...prev, ...saved])));
+      const saved = await onUploadFiles(arr, role);
+      if (saved.length)
+        setAttachedFiles((prev) => [
+          ...prev.filter((p) => !saved.includes(p.name)),
+          ...saved.map((name) => ({ name, role })),
+        ]);
     } finally {
       setUploading(false);
     }
+  };
+
+  const changeAttachedRole = (name: string, role: MediaRole) => {
+    setAttachedFiles((prev) => prev.map((p) => (p.name === name ? { ...p, role } : p)));
+    void onSetMediaRole?.(name, role);
   };
 
   useEffect(() => {
@@ -428,7 +443,20 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   const submit = (rawText: string) => {
     const trimmed = rawText.trim();
     if (!trimmed && attachedFiles.length === 0) return;
-    const attachNote = attachedFiles.length > 0 ? `[Uploaded files in project raw/: ${attachedFiles.join(", ")}]\n\n` : "";
+    const attachNote =
+      attachedFiles.length > 0
+        ? `[Attached files in raw/: ${attachedFiles
+            .map((f) =>
+              f.role === "reference"
+                ? `${f.name} (REFERENCE: study and match its style, never cut it in)`
+                : f.role === "auto"
+                  ? f.name
+                  : `${f.name} (${mediaRoleLabel(f.role)})`
+            )
+            .join(", ")}]\n\n`
+        : "";
+    const onlyReferences = attachedFiles.length > 0 && attachedFiles.every((f) => f.role === "reference");
+    const fallbackPrompt = onlyReferences ? referencePrompt(attachedFiles.map((f) => f.name)) : UPLOAD_PROMPT;
     let pinNote = "";
     if (directorPin) {
       const tc = formatTimecode(directorPin.timeMs);
@@ -444,7 +472,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
       const detailBit = directorPin.detail ? ` · ${directorPin.detail}` : "";
       pinNote = `[Pinned ${directorPin.kind} @ ${tc}${range}${coords}${fileBit}${detailBit}]\n`;
     }
-    const composed = `${stylePrefix(chosenStyles)}${pinNote}${attachNote}${trimmed || UPLOAD_PROMPT}`;
+    const composed = `${stylePrefix(chosenStyles)}${pinNote}${attachNote}${trimmed || fallbackPrompt}`;
     setAttachedFiles([]);
     onClearDirectorPin?.();
     if (chatBusy) {
@@ -721,15 +749,28 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                 </span>
               )}
               {uploading && <span className="badge"><Loader2 size={11} className="spin" /> Uploading…</span>}
-              {attachedFiles.map((fname) => (
+              {attachedFiles.map(({ name: fname, role }) => (
                 <span key={fname} className="insp-chip" style={{ height: 24 }}>
-                  <Paperclip size={12} />
+                  {role === "reference" ? <Clapperboard size={12} /> : <Paperclip size={12} />}
                   {fname}
+                  <select
+                    className="attach-role-select"
+                    value={role}
+                    aria-label={`What ${fname} is for`}
+                    title="What this file is for"
+                    onChange={(e) => changeAttachedRole(fname, e.target.value as MediaRole)}
+                  >
+                    {MEDIA_ROLES.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.label}
+                      </option>
+                    ))}
+                  </select>
                   <button
                     type="button"
                     className="chip-x"
                     aria-label={`Remove ${fname}`}
-                    onClick={() => setAttachedFiles((prev) => prev.filter((x) => x !== fname))}
+                    onClick={() => setAttachedFiles((prev) => prev.filter((x) => x.name !== fname))}
                   >
                     <X size={11} />
                   </button>
@@ -765,6 +806,17 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
               e.target.value = "";
             }}
           />
+          <input
+            ref={referenceInputRef}
+            type="file"
+            multiple
+            hidden
+            accept="video/*,image/*"
+            onChange={(e) => {
+              if (e.target.files?.length) void handleFilesAdded(e.target.files, "reference");
+              e.target.value = "";
+            }}
+          />
           <div className="composer-bar">
             {onUploadFiles && (
               <button
@@ -776,6 +828,18 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                 onClick={() => attachInputRef.current?.click()}
               >
                 <Paperclip size={15} />
+              </button>
+            )}
+            {onUploadFiles && (
+              <button
+                type="button"
+                className="icon-btn sm"
+                disabled={uploading}
+                title="Attach a reference: an edit you want this to look like. It's studied, never cut in"
+                aria-label="Attach reference video"
+                onClick={() => referenceInputRef.current?.click()}
+              >
+                <Clapperboard size={15} />
               </button>
             )}
             <Menu
