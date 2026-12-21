@@ -54,6 +54,19 @@ pub struct Transcript {
 
 const FILLER_WORDS: &[&str] = &["um", "uh", "erm", "hmm", "uhh", "umm", "ah"];
 
+/// Fillers that often carry tone or a reaction ("hmm… then he called", "ah, right").
+/// Automatic cleanup leaves these in; only an explicit request cuts them.
+const EXPRESSIVE_FILLERS: &[&str] = &["hmm", "ah"];
+
+/// True for a flagged filler that may be expressive and should survive automatic cleanup.
+pub fn is_expressive_filler(text: &str) -> bool {
+    let cleaned = text
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    EXPRESSIVE_FILLERS.contains(&cleaned.as_str())
+}
+
 impl Transcript {
     pub fn load(path: &Path) -> VhResult<Self> {
         let raw = fs::read_to_string(path)?;

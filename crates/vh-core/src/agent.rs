@@ -596,8 +596,10 @@ fn build_harness_prompt(project_dir: &Path, harness_root: &Path, user_prompt: &s
          - Skills on demand via `read_skill`: `'motion-craft'` for motion graphics, `'director-storyboard'` for planning, or any style skill.\n\n\
          GOOD HABITS:\n\
          1. Inspect first (`list_project_state` or just list the folder). Respect the media tags the user set (A-roll, B-roll, reference). Ask up to 3 quick questions only when a critical decision is missing; otherwise execute end-to-end.\n\
-         2. Show, don't just label: depict what is being talked about (illustrations, metaphors, real footage, camera movement, clean transitions) instead of static boxes of words, unless typography is the deliberate hero.\n\
-         3. Check before shipping: view frames from the final render (catch text overflow, framing, contrast) and check the audio mix before you hand it back.\n\n\
+         2. Show, don't just label, but only where it helps: illustrate the point being made (illustrations, metaphors, real footage, clean transitions), not each word. A speaker saying \"recording\" or \"camera\" does not call for a REC/camera overlay. Leaving the speaker clean is a valid choice.\n\
+         3. Decide the edit energy before planning, from the user's words and the style, and set edit_plan `energy`: `calm` (documentary, testimonial), `standard` (default), `high` (hype, ads, beat-synced), `max` (meme / chaos edits, where over-the-top is the point). `list_project_state.edit_budget` gives the ceilings for that energy; plan within them on the first pass instead of fixing later. At every energy, each zoom, sound and overlay should have a reason: SFX sit on a visible event and match its weight (soft tick/pop for a flicker, fade or card; whoosh/boom for a big move); face zooms are for key lines, deep zooms for screen recordings. `save_edit_plan` returns `review` warnings; treat them as a second opinion, not rules.\n\
+         4. Keep the personality: cut mistakes, false starts and repeated takes, not every pause. Default `pacing` is `natural` (only dead air over 1.2s goes); keep the beat after a punchline, laughs and reactions. Use `tight` only for deliberately rapid-fire edits.\n\
+         5. Check before shipping: view the QA contact sheet (its frames sit on the hook, zoom peaks and type cards; `qa_contact_times_ms` lists them) and fix framing, text overflow and contrast; check the audio mix before you hand it back.\n\n\
          USER REQUEST:\n{req}",
         brand_block = brand_block,
         style_block = style_block,

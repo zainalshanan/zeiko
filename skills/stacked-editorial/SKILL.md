@@ -38,7 +38,7 @@ Font pairings that match the references:
 
 ## 2. Workflow
 
-1. Several takes or locations? `join_takes` them into one `raw/aroll.mp4` first and transcribe that. Then `list_project_state`, then `cut_fillers` for tight jump cuts. Cut on breaths; alternate `1.00x` / `1.12x` punch-ins (`set_zooms`) between sentences.
+1. Several takes or locations? `join_takes` them into one `raw/aroll.mp4` first and transcribe that. Then `list_project_state` (read `edit_budget`), then `cut_fillers` for clean jump cuts: cut mistakes, restarts and ums, but keep the beat after a punchline (default `pacing: natural`). Jump cuts already refresh the frame; add a `1.08x`–`1.12x` punch-in (`set_zooms`) only on the 2–4 lines per minute that deserve emphasis, never on every sentence.
 2. Pick **card moments**: the hook (first 1.5 s) gets one, then about one every 3–6 s on the punchline word of a phrase. A card spans the whole phrase (lead-in word start → ~250 ms after the hero word ends), usually 1.4–3 s.
 3. Save the edit plan **without** the cards first (`caption_style: "editorial-thin"`, grade `warm` or `vibrant` for sunny exteriors, `cinematic` indoors). The `stack_type` op needs `edit_plan.json` saved so it can cut the speaker matte from the same edit.
 4. Run `stack_type` with all cards in one call:

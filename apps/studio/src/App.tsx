@@ -1735,6 +1735,25 @@ export const App: React.FC = () => {
           }
           break;
         }
+        case "progress": {
+          // Live sub-step from a long Cutroom op; pin it to the newest running tool step.
+          const text = (ev.label || "").trim();
+          updateSteps((prev) => {
+            let target = -1;
+            for (let idx = prev.length - 1; idx >= 0; idx--) {
+              if (prev[idx].status === "running" && (prev[idx].kind ?? "tool") === "tool") {
+                target = idx;
+                break;
+              }
+            }
+            if (target === -1) return prev;
+            return prev.map((s, idx) =>
+              idx === target ? { ...s, progress: text || undefined, progress_ms: ev.elapsed_ms } : s
+            );
+          });
+          if (text) setLiveStatus(text);
+          break;
+        }
         case "refresh": {
           const now = Date.now();
           if (now - st.lastRefreshMs >= 2500) {

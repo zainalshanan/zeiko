@@ -194,9 +194,25 @@ function firstLine(text: string): string {
   return (t.split(/\r?\n/).find((l) => l.trim()) ?? "").trim();
 }
 
+/** Steps running longer than this get a "still working" reassurance and a guarded Stop. */
+const LONG_STEP_MS = 20_000;
+
+/** "Rendering type card (3 of 10)" -> 0.3, for a slim progress bar. */
+function progressFraction(text?: string): number | null {
+  const m = text?.match(/\((\d+) of (\d+)\)\s*$/);
+  if (!m) return null;
+  const step = Number(m[1]);
+  const total = Number(m[2]);
+  if (!total || step < 1) return null;
+  // The current item is in flight, so show it half done.
+  return Math.min(1, (step - 0.5) / total);
+}
+
 const StepRow: React.FC<{
   step: AgentActivityStep;
   live?: boolean;
+  /** Run-elapsed ms right now, so a running step can show its own live timer. */
+  nowMs?: number;
   apiBase?: string;
   projectName?: string;
   onPreviewFile?: (path: string, line?: number) => void;
@@ -204,7 +220,7 @@ const StepRow: React.FC<{
   directorPin?: DirectorContextPin | null;
   onClearDirectorPin?: () => void;
   focusComposerSeq?: number;
-}> = ({ step, live, apiBase, projectName, onPreviewFile, onRevealPath }) => {
+}> = ({ step, live, nowMs, apiBase, projectName, onPreviewFile, onRevealPath }) => {
   const [open, setOpen] = useState(false);
   if (step.kind === "note") {
     return (
@@ -246,6 +262,12 @@ const StepRow: React.FC<{
   }
   const timeTag = formatStepMs(step.elapsed_ms);
   const hasMore = Boolean(step.detail || step.output);
+  const isLiveRunning = Boolean(live && step.status === "running");
+  const runningMs =
+    isLiveRunning && nowMs !== undefined && step.elapsed_ms !== undefined
+      ? Math.max(0, nowMs - step.elapsed_ms)
+      : 0;
+  const fraction = isLiveRunning ? progressFraction(step.progress) : null;
   return (
     <div className={`step-row status-${step.status}`}>
       <span className="step-icon">
@@ -269,6 +291,21 @@ const StepRow: React.FC<{
           <span className="step-label">{step.label}</span>
           {hasMore && (open ? <ChevronDown size={12} /> : <ChevronRight size={12} />)}
         </button>
+        {isLiveRunning && step.progress && (
+          <span className="step-progress">
+            <span className="step-progress-text">{step.progress}</span>
+            {fraction !== null && (
+              <span className="step-progress-bar" aria-hidden="true">
+                <span style={{ width: `${Math.round(fraction * 100)}%` }} />
+              </span>
+            )}
+          </span>
+        )}
+        {isLiveRunning && runningMs >= LONG_STEP_MS && (
+          <span className="step-still-working">
+            Still working. Renders like this can take a few minutes; stopping now throws away this step's progress.
+          </span>
+        )}
         {!open && step.detail && <span className="step-detail">{firstLine(step.detail)}</span>}
         {open && step.detail && <pre className="step-pre">{step.detail}</pre>}
         {open && step.output && (
@@ -278,7 +315,10 @@ const StepRow: React.FC<{
           </>
         )}
       </span>
-      {timeTag && !(live && step.status === "running") && <span className="step-time">{timeTag}</span>}
+      {timeTag && !isLiveRunning && <span className="step-time">{timeTag}</span>}
+      {isLiveRunning && runningMs >= 1000 && (
+        <span className="step-time is-live">{formatElapsedTimer(Math.floor(runningMs / 1000))}</span>
+      )}
     </div>
   );
 };
@@ -356,6 +396,33 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   const referenceInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
   const [dragOver, setDragOver] = useState(false);
+  // Guard Stop while a long step (render, matte, transcription) is mid-flight: first click asks, second stops.
+  const [confirmStop, setConfirmStop] = useState(false);
+  const nowRunMs = liveElapsedSec * 1000;
+  const longStepRunning = liveSteps.some(
+    (s) =>
+      s.status === "running" &&
+      (s.kind ?? "tool") === "tool" &&
+      s.elapsed_ms !== undefined &&
+      nowRunMs - s.elapsed_ms >= LONG_STEP_MS
+  );
+  useEffect(() => {
+    if (!confirmStop) return;
+    const t = window.setTimeout(() => setConfirmStop(false), 4000);
+    return () => window.clearTimeout(t);
+  }, [confirmStop]);
+  useEffect(() => {
+    if (!chatBusy) setConfirmStop(false);
+  }, [chatBusy]);
+  const handleStopClick = () => {
+    if (!onCancelAgent) return;
+    if (longStepRunning && !confirmStop) {
+      setConfirmStop(true);
+      return;
+    }
+    setConfirmStop(false);
+    onCancelAgent();
+  };
   const [uploading, setUploading] = useState(false);
   const [attachedFiles, setAttachedFiles] = useState<{ name: string; role: MediaRole }[]>([]);
   const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({});
@@ -664,8 +731,13 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
               </span>
               <span className="spacer" />
               {onCancelAgent && (
-                <button type="button" className="btn sm ghost" onClick={onCancelAgent}>
-                  <Square size={11} fill="currentColor" /> Stop
+                <button
+                  type="button"
+                  className={`btn sm ghost ${confirmStop ? "is-danger" : ""}`}
+                  onClick={handleStopClick}
+                  title={longStepRunning ? "A long step is still working. Click twice to stop it." : "Stop the director"}
+                >
+                  <Square size={11} fill="currentColor" /> {confirmStop ? "Stop anyway?" : "Stop"}
                 </button>
               )}
             </div>
@@ -679,6 +751,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                       key={step.id}
                       step={step}
                       live
+                      nowMs={liveElapsedSec * 1000}
                       apiBase={apiBase}
                       projectName={projectName}
                       onPreviewFile={onPreviewFile}
@@ -1117,7 +1190,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                     <ArrowUp size={15} />
                   </button>
                 )}
-                <button type="button" className="send-btn stop" onClick={onCancelAgent} title="Stop" aria-label="Stop">
+                <button type="button" className={`send-btn stop ${confirmStop ? "is-confirm" : ""}`} onClick={handleStopClick} title={confirmStop ? "Click again to stop" : "Stop"} aria-label={confirmStop ? "Click again to stop" : "Stop"}>
                   <Square size={12} fill="currentColor" />
                 </button>
               </>

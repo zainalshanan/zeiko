@@ -15,13 +15,14 @@ Cutroom (`VideoHarness`) is a Rust-core multi-track AI video editor with a 2-too
    - `stack_type` — Render stacked editorial type cards (thin/serif lead-in + big hero word, blur-in/motion-blur entrances) to alpha `.mov`s; `behind_subject: true` cuts a speaker matte so the word sits behind the head. Writes its overlays + caption suppress ranges straight into `edit_plan.json` (see the `stacked-editorial` skill).
    - `join_takes` — Join several takes/locations (`files: ["a.mp4", {file, start_ms, end_ms}]`) into one normalized `raw/aroll.mp4` A-roll, with take boundaries.
    - `subject_matte` — Cut the speaker out of a clip window (`start_ms`, `duration_ms`, `model`: `u2net_human_seg` | `birefnet-portrait`) to an alpha `.mov`.
-   - `set_zooms` / `add_zoom` — Save `zoom_keyframes.json` for smooth camera zoom and multi-point pan/follow.
-   - `save_edit_plan` — Save the full multi-track recipe to `edit_plan.json`.
+   - `set_zooms` / `add_zoom` — Save `zoom_keyframes.json` for smooth camera zoom and multi-point pan/follow. Face zooms are capped by `energy` (1.25x at standard; `subject: "screen"` allows deep UI zooms; `max_scale` overrides) and return `warnings`.
+   - `save_edit_plan` — Save the full multi-track recipe to `edit_plan.json`. Returns `review` warnings (SFX with nothing moving on screen, heavy whooshes on subtle visuals, over-budget zooms/SFX/overlays) before you spend a render.
    - `render_composite` — Composite A-roll, B-roll, alpha overlays, captions, SFX, auto-ducked BGM, FX, color grade, and zooms into final MP4 + 6-frame `qa/contact_*.png`.
    - `qa` / `export_otio` / `switch_provider` / `doctor`
 
 ## Creative Palette (`edit_plan.json`)
 
+- **Edit energy & pacing**: `energy` = `calm` | `standard` (default) | `high` | `max` (meme/chaos: no limits). Pick it from the request or style first; `list_project_state.edit_budget` gives the zoom/SFX/overlay ceilings for it. `pacing` = `natural` (default: keep breaths and beats, cut only dead air > 1.2s) | `tight` | `off`. `cut_fillers` keeps expressive "hmm"/"ah" unless `include_expressive: true`.
 - **Caption Presets (`caption_style`)**: `hormozi-pop` | `karaoke-read` | `box-pill` | `viral-bounce` | `minimal-clean` | `editorial-sub` | `editorial-thin`
 - **Color Grades (`color_grade`)**: `cinematic` | `moody` | `vibrant` | `warm`
 - **Visual FX (`effects`)**: `flash` | `bw-punch` | `shake` | `whip-zoom` | `vignette` (`{ kind, at_ms, duration_ms }`)
@@ -38,7 +39,7 @@ Cutroom (`VideoHarness`) is a Rust-core multi-track AI video editor with a 2-too
 2. Cut filler words / mistakes in `words.json` if needed.
 3. Capture live web B-roll (`capture_url`), fetch custom SFX/music (`fetch_sfx`), create alpha motion overlays (`write_overlay_scene`), and author smooth camera pan/zoom paths (`set_zooms`).
 4. Save `edit_plan.json` (`save_edit_plan`) and render (`render_composite`).
-5. **Self-QA Loop**: Open and visually inspect `qa/contact_*.png`. Check subject framing, caption safe zones, overlay readability, and B-roll layout. Fix any issue and re-render until clean.
+5. **Self-QA Loop**: Open and visually inspect `qa/contact_*.png` (frames sit on the hook, zoom peaks and type cards; `qa_contact_times_ms` lists them). Check subject framing, caption safe zones, overlay readability, and B-roll layout. Fix any issue and re-render until clean.
 
 ## Key Paths
 

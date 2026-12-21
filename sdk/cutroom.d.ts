@@ -82,7 +82,12 @@ export interface EditPlan {
   source_file: string;
   aspect_ratio?: "9:16" | "16:9" | "1:1";
   trim_cuts?: boolean;
+  /** Auto-cut pauses longer than this (default 1200 = only dead air). Ignored when `pacing` is set. */
   trim_silences_ms?: number;
+  /** "natural" (default: keep breaths and beats, cut dead air > 1.2s) | "tight" (> 0.45s) | "off". */
+  pacing?: "natural" | "tight" | "off";
+  /** How busy the edit is meant to be: scales the edit budget and face-zoom limit. "max" = meme/chaos, no warnings. */
+  energy?: "calm" | "standard" | "high" | "max";
   burn_subtitles?: boolean;
   apply_zooms?: boolean;
   flip_horizontal?: boolean;

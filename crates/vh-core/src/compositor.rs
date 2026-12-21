@@ -93,9 +93,18 @@ pub struct MasterRenderRequest {
     pub aspect_ratio: String, // "9:16" | "16:9" | "1:1"
     #[serde(default = "default_true")]
     pub trim_cuts: bool,
-    /// Automatically remove dead-air silences longer than this (e.g. 550ms). 0 disables auto silence trim.
+    /// Automatically remove dead-air silences longer than this (default 1200ms = only true dead air).
+    /// 0 disables auto silence trim. Ignored when `pacing` is set.
     #[serde(default = "default_silence_trim_ms")]
     pub trim_silences_ms: u64,
+    /// Silence pacing preset: "natural" (default: cut only dead air > 1.2s, keep breaths and dramatic
+    /// beats), "tight" (cut pauses > 0.45s, fast jump-cut shorts) or "off" (never cut pauses).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pacing: Option<String>,
+    /// Edit energy: "calm" | "standard" (default) | "high" | "max". Scales the edit budget and the
+    /// face-zoom limit. "max" is for meme / chaos edits: no density warnings at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy: Option<String>,
     #[serde(default = "default_true")]
     pub burn_subtitles: bool,
     #[serde(default = "default_true")]
@@ -186,10 +195,38 @@ fn default_true() -> bool {
     true
 }
 fn default_silence_trim_ms() -> u64 {
-    550
+    DEFAULT_SILENCE_TRIM_MS
+}
+
+/// Default dead-air threshold: only pauses longer than this are cut automatically.
+pub const DEFAULT_SILENCE_TRIM_MS: u64 = 1200;
+
+/// Resolve the auto silence trim into `(max_gap_ms, pad_ms)`.
+/// `max_gap_ms` = pauses longer than this are removed (`u64::MAX`-ish when off);
+/// `pad_ms` = breathing room kept around every spoken word at a cut.
+pub fn silence_policy(pacing: Option<&str>, trim_silences_ms: u64) -> (u64, u64) {
+    match pacing.map(|p| p.trim().to_ascii_lowercase()) {
+        Some(p) if p == "tight" => (450, 90),
+        Some(p) if p == "off" || p == "none" => (10_000_000, 150),
+        Some(p) if p == "natural" => (DEFAULT_SILENCE_TRIM_MS, 150),
+        _ => {
+            if trim_silences_ms == 0 {
+                (10_000_000, 150)
+            } else if trim_silences_ms < 700 {
+                (trim_silences_ms, 90)
+            } else {
+                (trim_silences_ms, 150)
+            }
+        }
+    }
 }
 
 impl MasterRenderRequest {
+    /// `(max_gap_ms, pad_ms)` for this plan's silence pacing.
+    pub fn silence_policy(&self) -> (u64, u64) {
+        silence_policy(self.pacing.as_deref(), self.trim_silences_ms)
+    }
+
     pub fn load_edit_plan(project_dir: &Path) -> Option<Self> {
         let p = project_dir.join("edit_plan.json");
         let raw = fs::read_to_string(p).ok()?;
@@ -218,6 +255,9 @@ pub struct MasterRenderResult {
     pub applied_zooms: usize,
     pub normalized_lufs: f64,
     pub qa_contact_sheet: Option<String>,
+    /// Output timestamps (ms) of the 6 contact-sheet frames, left-to-right then top-to-bottom.
+    #[serde(default)]
+    pub qa_contact_times_ms: Vec<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -238,12 +278,34 @@ pub fn compute_keep_segments_and_remap(
         return (vec![], transcript.clone());
     }
 
+    // Breathing room around each kept word, but never reaching into a neighbouring cut word
+    // (so a cut "um" or a fluffed take can't leak back in through the padding).
+    let all = &transcript.words;
+    let mut padded: Vec<(u64, u64, bool)> = Vec::with_capacity(uncut.len());
+    let mut cut_since_last_kept = false;
+    for (i, w) in all.iter().enumerate() {
+        if w.cut {
+            cut_since_last_kept = true;
+            continue;
+        }
+        let lo = if i > 0 && all[i - 1].cut { all[i - 1].end_ms.min(w.start_ms) } else { 0 };
+        let hi = match all.get(i + 1) {
+            Some(n) if n.cut => n.start_ms.max(w.end_ms),
+            _ => u64::MAX,
+        };
+        padded.push((
+            w.start_ms.saturating_sub(pad_ms).max(lo),
+            (w.end_ms + pad_ms).min(hi),
+            cut_since_last_kept,
+        ));
+        cut_since_last_kept = false;
+    }
+
     let mut segments: Vec<KeepSegment> = Vec::new();
-    for w in &uncut {
-        let ws = w.start_ms.saturating_sub(pad_ms);
-        let we = w.end_ms + pad_ms;
+    for (ws, we, after_cut) in padded {
         if let Some(last) = segments.last_mut() {
-            if ws <= last.end_ms + max_gap_ms {
+            // A cut word in between always forces a jump cut, however short the gap.
+            if !after_cut && ws <= last.end_ms + max_gap_ms {
                 last.end_ms = last.end_ms.max(we);
                 continue;
             }
@@ -408,6 +470,126 @@ async fn probe_duration_sec(media_path: &Path) -> f64 {
             .parse::<f64>()
             .unwrap_or(10.0),
         _ => 10.0,
+    }
+}
+
+/// Pick the 6 contact-sheet timestamps (ms, output timeline) so QA actually sees the risky moments:
+/// the hook, then the peak of the biggest zooms, then type cards / overlays once they have landed,
+/// then evenly spread frames to fill the gaps. Zoom tuples are `(start_ms, end_ms, scale)`.
+pub fn pick_contact_times(
+    dur_ms: u64,
+    zooms: &[(u64, u64, f64)],
+    overlays: &[(u64, u64)],
+) -> Vec<u64> {
+    const SLOTS: usize = 6;
+    const MIN_SPACING: u64 = 700;
+    if dur_ms < 1_500 {
+        return (0..SLOTS as u64).map(|i| dur_ms * (2 * i + 1) / (2 * SLOTS as u64)).collect();
+    }
+    let lo = 150u64;
+    let hi = dur_ms.saturating_sub(150).max(lo + 1);
+    let clamp = |t: u64| t.clamp(lo, hi);
+    let mut picked: Vec<u64> = Vec::new();
+    let try_push = |t: u64, picked: &mut Vec<u64>| {
+        let t = clamp(t);
+        if picked.len() < SLOTS && picked.iter().all(|p| p.abs_diff(t) >= MIN_SPACING) {
+            picked.push(t);
+        }
+    };
+
+    // 1. The hook.
+    try_push(dur_ms.min(1_000).min(dur_ms / 2), &mut picked);
+
+    // 2. Zoom peaks, biggest scale first (up to 3), at the middle of the hold.
+    let mut zs: Vec<&(u64, u64, f64)> = zooms.iter().filter(|z| z.1 > z.0 && z.2 > 1.02).collect();
+    zs.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    for z in zs.iter().take(3) {
+        try_push(z.0 + (z.1 - z.0) / 2, &mut picked);
+    }
+
+    // 3. Overlays / type cards after their entrance has landed, spread across the video.
+    let mut ov: Vec<&(u64, u64)> = overlays.iter().filter(|o| o.1 > o.0).collect();
+    ov.sort_by_key(|o| o.0);
+    let room = SLOTS.saturating_sub(picked.len()).saturating_sub(1).max(1);
+    if !ov.is_empty() {
+        let stride = (ov.len() as f64 / room as f64).max(1.0);
+        let mut k = 0.0f64;
+        while (k as usize) < ov.len() && picked.len() < SLOTS - 1 {
+            let o = ov[k as usize];
+            try_push(o.0 + (o.1 - o.0) * 3 / 5, &mut picked);
+            k += stride;
+        }
+    }
+
+    // 4. Fill the biggest remaining gaps evenly.
+    let mut guard = 0;
+    while picked.len() < SLOTS && guard < 24 {
+        guard += 1;
+        let mut pts = picked.clone();
+        pts.push(lo);
+        pts.push(hi);
+        pts.sort_unstable();
+        pts.dedup();
+        let (a, b) = pts
+            .windows(2)
+            .map(|w| (w[0], w[1]))
+            .max_by_key(|(a, b)| b - a)
+            .unwrap_or((lo, hi));
+        let before = picked.len();
+        try_push(a + (b - a) / 2, &mut picked);
+        if picked.len() == before {
+            break;
+        }
+    }
+    // Very short videos: relax spacing so we still get 6 frames.
+    while picked.len() < SLOTS {
+        let i = picked.len() as u64;
+        picked.push(clamp(dur_ms * (2 * i + 1) / (2 * SLOTS as u64)));
+    }
+    picked.sort_unstable();
+    picked
+}
+
+/// Contact sheet at chosen timestamps (ms). Falls back to evenly spaced frames on failure.
+pub async fn generate_qa_contact_sheet_at(
+    video_path: &Path,
+    out_png: &Path,
+    times_ms: &[u64],
+) -> Option<String> {
+    if times_ms.is_empty() {
+        return generate_qa_contact_sheet(video_path, out_png).await;
+    }
+    if let Some(parent) = out_png.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let expr = times_ms
+        .iter()
+        .map(|t| {
+            let s = *t as f64 / 1000.0;
+            format!("gte(t,{s:.3})*lt(prev_t,{s:.3})")
+        })
+        .collect::<Vec<_>>()
+        .join("+");
+    let vf = format!("select='{expr}',scale=360:-1,tile=3x2");
+    let out = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-i",
+            video_path.to_string_lossy().as_ref(),
+            "-vf",
+            &vf,
+            "-fps_mode",
+            "vfr",
+            "-frames:v",
+            "1",
+            out_png.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .await
+        .ok();
+    match out {
+        Some(o) if o.status.success() && out_png.exists() => Some(out_png.to_string_lossy().into_owned()),
+        _ => generate_qa_contact_sheet(video_path, out_png).await,
     }
 }
 
@@ -587,16 +769,12 @@ pub async fn render_master_mp4(
     let has_audio = probe_has_audio(&input).await;
     let has_video = probe_has_video(&input).await;
 
-    // 1. Compute tight rough-cut segments (excising cut words AND dead air > trim_silences_ms!)
+    // 1. Compute rough-cut segments (excising cut words AND dead air per `pacing` / trim_silences_ms)
     let (segments, effective_transcript) = match (req.trim_cuts, transcript) {
         (true, Some(t)) if !t.words.is_empty() => {
-            let gap = if req.trim_silences_ms > 0 {
-                req.trim_silences_ms
-            } else {
-                10_000
-            };
+            let (gap, pad) = req.silence_policy();
             let has_cuts = t.words.iter().any(|w| w.cut);
-            let (segs, remapped) = compute_keep_segments_and_remap(t, gap, 65);
+            let (segs, remapped) = compute_keep_segments_and_remap(t, gap, pad);
             if has_cuts || segs.len() > 1 {
                 (segs, Some(remapped))
             } else {
@@ -1289,7 +1467,14 @@ pub async fn render_master_mp4(
 
     // 7. Generate 6-frame Visual QA contact sheet for agent/user inspection
     let qa_png = project_dir.join("qa").join(format!("contact_{stem}_{aspect_slug}{variant}.png"));
-    let qa_sheet = generate_qa_contact_sheet(&out_path, &qa_png).await;
+    // Frames are picked at the hook, zoom peaks and landed type cards so QA sees the risky moments.
+    let out_dur_ms = (probe_duration_sec(&out_path).await * 1000.0) as u64;
+    let zoom_spans: Vec<(u64, u64, f64)> =
+        active_zooms.iter().map(|z| (z.start_ms, z.end_ms, z.scale)).collect();
+    let overlay_spans: Vec<(u64, u64)> =
+        req.motion_overlays.iter().map(|o| (o.start_ms, o.end_ms)).collect();
+    let qa_times = pick_contact_times(out_dur_ms, &zoom_spans, &overlay_spans);
+    let qa_sheet = generate_qa_contact_sheet_at(&out_path, &qa_png, &qa_times).await;
 
     Ok(MasterRenderResult {
         output_path: out_path.to_string_lossy().into_owned(),
@@ -1305,6 +1490,7 @@ pub async fn render_master_mp4(
         applied_zooms: active_zooms.len(),
         normalized_lufs: cfg.providers.audio.target_lufs,
         qa_contact_sheet: qa_sheet,
+        qa_contact_times_ms: qa_times,
     })
 }
 
@@ -1325,6 +1511,66 @@ mod tests {
         assert_eq!(remapped.words.len(), 4);
         assert!(remapped.words[0].text.contains("hello"));
         assert!(remapped.duration_ms < 5000);
+    }
+
+    #[test]
+    fn cut_word_always_forces_a_jump_cut_and_padding_never_leaks_into_it() {
+        // "so [um] then" with tiny gaps: even under a 1.2s natural threshold the um must go.
+        let mut t = Transcript::from_srt(
+            "1\n00:00:00,000 --> 00:00:01,500\nso um then\n",
+            "raw/a.mp4",
+        )
+        .unwrap();
+        t.words[1].cut = true;
+        let um = (t.words[1].start_ms, t.words[1].end_ms);
+        let (segs, remapped) = compute_keep_segments_and_remap(&t, 1200, 150);
+        assert_eq!(segs.len(), 2, "cut word must split the segment");
+        assert!(segs[0].end_ms <= um.0, "padding leaked into the cut word");
+        assert!(segs[1].start_ms >= um.1, "padding leaked into the cut word");
+        assert_eq!(remapped.words.len(), 2);
+    }
+
+    #[test]
+    fn natural_pacing_keeps_short_pauses() {
+        let req: MasterRenderRequest = serde_json::from_str(r#"{"source_file":"clip.mp4"}"#).unwrap();
+        assert_eq!(req.silence_policy(), (1200, 150));
+        let tight: MasterRenderRequest =
+            serde_json::from_str(r#"{"source_file":"clip.mp4","pacing":"tight"}"#).unwrap();
+        assert_eq!(tight.silence_policy(), (450, 90));
+        let legacy: MasterRenderRequest =
+            serde_json::from_str(r#"{"source_file":"clip.mp4","trim_silences_ms":550}"#).unwrap();
+        assert_eq!(legacy.silence_policy(), (550, 90));
+    }
+
+    #[test]
+    fn contact_sheet_lands_on_hook_zoom_peaks_and_cards() {
+        let times = pick_contact_times(90_000, &[(20_000, 24_000, 1.2), (50_000, 52_000, 1.15)], &[(30_000, 33_000), (70_000, 72_000)]);
+        assert_eq!(times.len(), 6);
+        assert!(times.windows(2).all(|w| w[0] < w[1]));
+        assert!(times.contains(&1_000), "hook frame");
+        assert!(times.contains(&22_000), "biggest zoom peak");
+        assert!(times.contains(&51_000), "second zoom peak");
+        assert!(times.iter().any(|t| (31_000..33_000).contains(t)), "landed card");
+        // Very short clip still yields 6 frames.
+        assert_eq!(pick_contact_times(3_000, &[], &[]).len(), 6);
+    }
+
+    #[test]
+    fn plan_review_flags_unmotivated_and_mismatched_sfx() {
+        let plan: MasterRenderRequest = serde_json::from_str(
+            r#"{"source_file":"aroll.mp4",
+                "effects":[{"kind":"flash","at_ms":5000,"duration_ms":120}],
+                "sfx_cues":[{"kind":"whoosh_real","at_ms":5050},{"kind":"pop_real","at_ms":12000}]}"#,
+        )
+        .unwrap();
+        let w = review_edit_plan(&plan, &[], Some(30_000));
+        assert!(w.iter().any(|m| m.contains("Heavy sounds on subtle visuals") && m.contains("whoosh_real")));
+        assert!(w.iter().any(|m| m.contains("nothing moving") && m.contains("pop_real")));
+        let clean: MasterRenderRequest = serde_json::from_str(
+            r#"{"source_file":"aroll.mp4","effects":[{"kind":"whip-zoom","at_ms":5000}],"sfx_cues":[{"kind":"whoosh_real","at_ms":5000}]}"#,
+        )
+        .unwrap();
+        assert!(review_edit_plan(&clean, &[], Some(30_000)).is_empty());
     }
 
     #[test]
@@ -1407,4 +1653,206 @@ mod tests {
         assert_eq!(trans.transition_out.as_deref(), Some("fade"));
         assert_eq!(trans.transition_ms, 400);
     }
+}
+
+/// How busy the edit is meant to be. Chosen from the user's request or the style
+/// (a calm documentary vs a meme edit), never assumed to be "tasteful".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Energy {
+    Calm,
+    Standard,
+    High,
+    /// Meme / chaos edits: maximal on purpose, so no density or matching warnings.
+    Max,
+}
+
+impl Energy {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("calm") | Some("low") | Some("minimal") => Self::Calm,
+            Some("high") | Some("hype") | Some("energetic") => Self::High,
+            Some("max") | Some("chaos") | Some("meme") | Some("maximal") => Self::Max,
+            _ => Self::Standard,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Calm => "calm",
+            Self::Standard => "standard",
+            Self::High => "high",
+            Self::Max => "max",
+        }
+    }
+    fn multiplier(self) -> f64 {
+        match self {
+            Self::Calm => 0.6,
+            Self::Standard => 1.0,
+            Self::High => 2.0,
+            Self::Max => f64::INFINITY,
+        }
+    }
+}
+
+/// Upper limits for a video of a given length and energy, shown to the director *before* it
+/// plans (`list_project_state.edit_budget`) and used by the save-time review. Generous on
+/// purpose: they mark "over-edited for this energy", not a target to fill. `None` = unlimited.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct EditBudget {
+    pub energy: Energy,
+    pub duration_s: f64,
+    /// Face (talking-head) zooms; screen-recording zooms are not counted.
+    pub max_face_zooms: Option<usize>,
+    pub max_face_zoom_scale: f64,
+    pub max_sfx: Option<usize>,
+    /// whoosh / boom / riser / glitch type sounds.
+    pub max_heavy_sfx: Option<usize>,
+    pub max_overlays: Option<usize>,
+}
+
+pub fn edit_budget(duration_ms: u64, energy: Energy) -> EditBudget {
+    let s = (duration_ms as f64 / 1000.0).max(5.0);
+    let m = energy.multiplier();
+    let lim = |base: f64, floor: usize| -> Option<usize> {
+        if m.is_finite() {
+            Some(((base * m).round() as usize).max(floor))
+        } else {
+            None
+        }
+    };
+    EditBudget {
+        energy,
+        duration_s: (s * 10.0).round() / 10.0,
+        max_face_zooms: lim(s / 12.0, 2),
+        max_face_zoom_scale: crate::zoom::ZoomSubject::Face.max_scale_for(energy),
+        max_sfx: lim(s / 7.5, 3),
+        max_heavy_sfx: lim((s / 20.0).clamp(1.0, 4.0), 1),
+        max_overlays: lim(s / 4.0, 3),
+    }
+}
+
+/// SFX names that read as big physical moves. On a subtle flicker or a fade they feel wrong.
+const HEAVY_SFX: &[&str] = &["whoosh", "swoosh", "boom", "impact", "riser", "glitch", "thud", "vine_boom", "slam"];
+/// Effects / layouts that are big enough moves to earn a heavy SFX.
+const BIG_MOVES: &[&str] = &["whip-zoom", "shake", "punch-cut", "wipe-reveal"];
+
+/// Cheap edit-plan review run when the plan is saved: flags over-editing before any render
+/// (SFX spam, SFX with nothing moving on screen, heavy whooshes on subtle effects, too many
+/// zooms or overlays). Returns plain-language warnings; never changes the plan.
+pub fn review_edit_plan(
+    plan: &MasterRenderRequest,
+    zooms: &[crate::zoom::ZoomKeyframe],
+    video_ms: Option<u64>,
+) -> Vec<String> {
+    let mut w = Vec::new();
+    let fmt = |ms: u64| format!("{:.1}s", ms as f64 / 1000.0);
+    let span = video_ms
+        .or_else(|| {
+            let mut m = 0u64;
+            for b in &plan.broll_clips { m = m.max(b.end_ms); }
+            for o in &plan.motion_overlays { m = m.max(o.end_ms); }
+            for s in &plan.sfx_cues { m = m.max(s.at_ms); }
+            for z in zooms { m = m.max(z.end_ms); }
+            (m > 0).then_some(m)
+        })
+        .unwrap_or(0)
+        .max(1);
+    let energy = Energy::parse(plan.energy.as_deref());
+    if energy == Energy::Max {
+        // Meme / chaos edit: maximal on purpose. Nothing to flag.
+        return w;
+    }
+    let budget = edit_budget(span, energy);
+    let over = |n: usize, lim: Option<usize>| lim.map(|l| n > l).unwrap_or(false);
+    let lim_s = |lim: Option<usize>| lim.map(|l| l.to_string()).unwrap_or_else(|| "none".into());
+
+    // Visual events a sound could be synced to: (time, is_big_move, description)
+    let mut events: Vec<(u64, bool, String)> = Vec::new();
+    for b in &plan.broll_clips {
+        let big = b.layout == "fullscreen" || BIG_MOVES.contains(&b.layout.as_str());
+        events.push((b.start_ms, big, format!("B-roll ({})", b.layout)));
+        events.push((b.end_ms, false, "B-roll end".into()));
+    }
+    for o in &plan.motion_overlays {
+        events.push((o.start_ms, false, "overlay entrance".into()));
+    }
+    for e in &plan.effects {
+        events.push((e.at_ms, BIG_MOVES.contains(&e.kind.as_str()), format!("{} effect", e.kind)));
+    }
+    for z in zooms {
+        events.push((z.start_ms, z.scale >= 1.3, "zoom".into()));
+    }
+
+    let n_sfx = plan.sfx_cues.len();
+    if over(n_sfx, budget.max_sfx) {
+        w.push(format!(
+            "{n_sfx} SFX in {:.0}s is over the {} budget of {}. Keep sounds for real visible moments, or raise `energy` if a busy edit is the goal.",
+            budget.duration_s, energy.as_str(), lim_s(budget.max_sfx)
+        ));
+    }
+    let mut unmotivated = Vec::new();
+    let mut mismatched = Vec::new();
+    let mut heavy = 0usize;
+    for s in &plan.sfx_cues {
+        let kind = s.kind.to_ascii_lowercase();
+        let is_heavy = HEAVY_SFX.iter().any(|h| kind.contains(h));
+        if is_heavy {
+            heavy += 1;
+        }
+        let near: Vec<&(u64, bool, String)> = events.iter().filter(|e| e.0.abs_diff(s.at_ms) <= 250).collect();
+        // A sound during an overlay may be synced to animation inside it (a tick, a pop-in),
+        // which this review can't see, so it is never called "unmotivated".
+        let inside_overlay = plan
+            .motion_overlays
+            .iter()
+            .any(|o| s.at_ms >= o.start_ms && s.at_ms <= o.end_ms);
+        if near.is_empty() {
+            if !inside_overlay {
+                unmotivated.push(format!("{} at {}", s.kind, fmt(s.at_ms)));
+            }
+            continue;
+        }
+        // Several events at once (bw-punch + shake): any big move earns a heavy sound.
+        let any_big = near.iter().any(|e| e.1);
+        // High-energy edits may hit subtle visuals hard on purpose.
+        if is_heavy && !any_big && energy != Energy::High {
+            let what = &near.iter().min_by_key(|e| e.0.abs_diff(s.at_ms)).unwrap().2;
+            mismatched.push(format!("{} at {} (on a {what})", s.kind, fmt(s.at_ms)));
+        }
+    }
+    if !unmotivated.is_empty() {
+        w.push(format!(
+            "SFX with nothing moving on screen within 0.25s: {}. Sync each sound to a visible event or remove it.",
+            unmotivated.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if !mismatched.is_empty() {
+        w.push(format!(
+            "Heavy sounds on subtle visuals: {}. Use a soft tick/pop, or nothing, for flickers, fades and card entrances.",
+            mismatched.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if over(heavy, budget.max_heavy_sfx) {
+        w.push(format!(
+            "{heavy} whoosh/boom-type sounds ({} budget {}); save them for the real transitions.",
+            energy.as_str(), lim_s(budget.max_heavy_sfx)
+        ));
+    }
+
+    let is_face = crate::zoom::ZoomSubject::resolve(None, &plan.source_file) == crate::zoom::ZoomSubject::Face;
+    let face_zooms = zooms.iter().filter(|z| z.scale > 1.02).count();
+    if is_face && over(face_zooms, budget.max_face_zooms) {
+        w.push(format!(
+            "{face_zooms} face zooms in {:.0}s ({} budget {}). Keep them for the key lines, or raise `energy`.",
+            budget.duration_s, energy.as_str(), lim_s(budget.max_face_zooms)
+        ));
+    }
+    let n_ov = plan.motion_overlays.len();
+    if over(n_ov, budget.max_overlays) {
+        w.push(format!(
+            "{n_ov} overlays in {:.0}s ({} budget {}). Illustrate the point being made, not each word, or raise `energy`.",
+            budget.duration_s, energy.as_str(), lim_s(budget.max_overlays)
+        ));
+    }
+    w
 }

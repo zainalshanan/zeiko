@@ -155,6 +155,21 @@ fn steps_from_events(events: &[AgentStreamEvent]) -> Vec<serde_json::Value> {
                     finalize_open_thought(&mut steps, ev.elapsed_ms);
                 }
             }
+            "progress" => {
+                // Live sub-step of a long op ("Rendering type card (3 of 10)"): pin it to the running tool step.
+                if let Some(last) = steps
+                    .iter_mut()
+                    .rev()
+                    .find(|s| s["status"] == "running" && s["kind"] == "tool")
+                {
+                    last["progress"] = if ev.label.is_empty() {
+                        serde_json::Value::Null
+                    } else {
+                        serde_json::json!(ev.label)
+                    };
+                    last["progress_ms"] = serde_json::json!(ev.elapsed_ms);
+                }
+            }
             "tool_start" => {
                 finalize_open_thought(&mut steps, ev.elapsed_ms);
                 steps.push(serde_json::json!({
@@ -884,6 +899,49 @@ async fn agent_prompt_stream(
         effort: req.effort.clone(),
     };
 
+    // Relay `.vh-progress.json` (written by long Cutroom ops) as `progress` events so a
+    // multi-minute step shows what it is doing instead of an unexplained spinner.
+    vh_core::progress::clear(&dir);
+    let (progress_stop_tx, mut progress_stop_rx) = tokio::sync::oneshot::channel::<()>();
+    {
+        let progress_tx = agent_tx.clone();
+        let progress_dir = dir.clone();
+        let run_started = std::time::Instant::now();
+        tokio::spawn(async move {
+            let mut last_seen: Option<u64> = None;
+            let mut ticker = tokio::time::interval(std::time::Duration::from_millis(1000));
+            loop {
+                tokio::select! {
+                    _ = &mut progress_stop_rx => break,
+                    _ = ticker.tick() => {}
+                }
+                let current = vh_core::progress::read(&progress_dir);
+                let stamp = current.as_ref().map(|p| p.updated_ms);
+                if stamp == last_seen {
+                    continue;
+                }
+                // Cleared after we showed something: an empty label tells the UI to drop the line.
+                let label = current.as_ref().map(vh_core::progress::describe).unwrap_or_default();
+                last_seen = stamp;
+                let ev = AgentStreamEvent {
+                    kind: "progress".into(),
+                    label,
+                    detail: current.as_ref().map(|p| p.op.clone()),
+                    tool_name: None,
+                    tool_id: None,
+                    elapsed_ms: run_started.elapsed().as_millis() as u64,
+                    output: None,
+                    ok: None,
+                    usage: None,
+                    resumed: None,
+                };
+                if progress_tx.send(ev).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
     tokio::spawn(async move {
         let res = stream_cli_agent_turn_resumable(
             &driver,
@@ -897,6 +955,8 @@ async fn agent_prompt_stream(
             cancel_rx,
         )
         .await;
+        let _ = progress_stop_tx.send(());
+        vh_core::progress::clear(&dir_bg);
 
         state_bg.active_agent_cancel.lock().await.remove(&project_name);
         sync_project_subtitles(&dir_bg);
@@ -3091,7 +3151,8 @@ async fn auto_produce_api(
     transcript.annotate_fillers_and_silences(700);
     let mut fillers_cut = 0usize;
     for w in &mut transcript.words {
-        if w.is_filler {
+        // Keep expressive "hmm"/"ah" in one-click produce; they often carry tone.
+        if w.is_filler && !vh_core::transcript::is_expressive_filler(&w.text) {
             w.cut = true;
             fillers_cut += 1;
         }
@@ -3135,7 +3196,9 @@ async fn auto_produce_api(
         source_file: req.source_file.clone(),
         aspect_ratio: req.aspect_ratio.clone(),
         trim_cuts: true,
-        trim_silences_ms: existing_plan.as_ref().map(|p| p.trim_silences_ms).unwrap_or(550),
+        trim_silences_ms: existing_plan.as_ref().map(|p| p.trim_silences_ms).unwrap_or(vh_core::compositor::DEFAULT_SILENCE_TRIM_MS),
+        pacing: existing_plan.as_ref().and_then(|p| p.pacing.clone()),
+        energy: existing_plan.as_ref().and_then(|p| p.energy.clone()),
         burn_subtitles: true,
         apply_zooms: true,
         flip_horizontal: existing_plan.as_ref().map(|p| p.flip_horizontal).unwrap_or(false),
@@ -3439,7 +3502,9 @@ async fn get_edit_plan_api(
         source_file: default_source,
         aspect_ratio: "9:16".into(),
         trim_cuts: true,
-        trim_silences_ms: 550,
+        trim_silences_ms: vh_core::compositor::DEFAULT_SILENCE_TRIM_MS,
+        pacing: None,
+        energy: None,
         burn_subtitles: true,
         apply_zooms: true,
         flip_horizontal: false,

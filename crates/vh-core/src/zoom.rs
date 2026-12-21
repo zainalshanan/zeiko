@@ -344,3 +344,176 @@ mod tests {
         assert_eq!(with_label.label.as_deref(), Some("Follow CTA"));
     }
 }
+
+/// What a zoom plan is framing. Faces need far gentler zooms than screen recordings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoomSubject {
+    /// Talking head / person on camera: emphasis punch-ins only.
+    Face,
+    /// Screen recording / website capture: zooming into UI detail is the point.
+    Screen,
+}
+
+impl ZoomSubject {
+    /// Parse `"face"` / `"screen"`; otherwise guess from the file name.
+    pub fn resolve(explicit: Option<&str>, source_file: &str) -> Self {
+        match explicit.map(|s| s.trim().to_ascii_lowercase()) {
+            Some(s) if s == "screen" || s == "ui" || s == "screen-recording" => return Self::Screen,
+            Some(s) if s == "face" || s == "talking-head" || s == "person" => return Self::Face,
+            _ => {}
+        }
+        let f = source_file.to_ascii_lowercase();
+        let screenish = ["capture", "screen", "record", "demo", "desktop", "site", "browser", "_9x16", "_16x9", "ui_"];
+        if screenish.iter().any(|k| f.contains(k)) {
+            Self::Screen
+        } else {
+            Self::Face
+        }
+    }
+
+    pub fn max_scale(self) -> f64 {
+        self.max_scale_for(crate::compositor::Energy::Standard)
+    }
+
+    /// Scale limit for this subject at a given edit energy (meme edits punch in hard on purpose).
+    pub fn max_scale_for(self, energy: crate::compositor::Energy) -> f64 {
+        use crate::compositor::Energy;
+        match (self, energy) {
+            (Self::Face, Energy::Calm) => 1.15,
+            (Self::Face, Energy::Standard) => 1.25,
+            (Self::Face, Energy::High) => 1.5,
+            (Self::Face, Energy::Max) => 3.0,
+            (Self::Screen, Energy::Max) => 3.5,
+            (Self::Screen, _) => 2.2,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Face => "face",
+            Self::Screen => "screen",
+        }
+    }
+}
+
+/// Minimum quiet time between two face zooms.
+pub const FACE_ZOOM_MIN_GAP_MS: u64 = 4_000;
+
+/// Apply guardrails to a zoom plan before it is saved: clamp scales to what suits the subject
+/// (unless `max_scale_override` is given) and return plain-language warnings about spacing and
+/// density so the director can fix them. Never drops keyframes; the director decides.
+pub fn review_zoom_plan(
+    plan: &mut ZoomPlan,
+    subject: ZoomSubject,
+    energy: crate::compositor::Energy,
+    max_scale_override: Option<f64>,
+    video_ms: Option<u64>,
+) -> Vec<String> {
+    use crate::compositor::Energy;
+    let mut warnings = Vec::new();
+    let cap = max_scale_override.unwrap_or(subject.max_scale_for(energy)).clamp(1.0, 3.5);
+    let mut clamped = 0usize;
+    for kf in &mut plan.keyframes {
+        if kf.scale > cap {
+            kf.scale = cap;
+            clamped += 1;
+        }
+        if kf.end_ms < kf.start_ms {
+            std::mem::swap(&mut kf.start_ms, &mut kf.end_ms);
+        }
+    }
+    if clamped > 0 {
+        warnings.push(format!(
+            "{clamped} zoom(s) were clamped to {cap:.2}x, the limit for a {} shot at {} energy. Pass max_scale (or raise edit_plan `energy`) to go further on purpose.",
+            subject.as_str(),
+            energy.as_str()
+        ));
+    }
+    if subject == ZoomSubject::Face && energy != Energy::Max {
+        let mut kfs: Vec<&ZoomKeyframe> = plan.keyframes.iter().filter(|k| k.scale > 1.02).collect();
+        kfs.sort_by_key(|k| k.start_ms);
+        let tight: Vec<String> = kfs
+            .windows(2)
+            .filter(|w| w[1].start_ms < w[0].end_ms + FACE_ZOOM_MIN_GAP_MS)
+            .map(|w| format!("{:.1}s", w[1].start_ms as f64 / 1000.0))
+            .collect();
+        if !tight.is_empty() && energy != Energy::High {
+            warnings.push(format!(
+                "Zooms start less than {}s after the previous one at {}. Back-to-back face zooms read as over-edited; keep zooms for the key lines.",
+                FACE_ZOOM_MIN_GAP_MS / 1000,
+                tight.join(", ")
+            ));
+        }
+        let span = video_ms
+            .or_else(|| plan.keyframes.iter().map(|k| k.end_ms).max())
+            .unwrap_or(0);
+        if span > 0 {
+            let budget = crate::compositor::edit_budget(span, energy).max_face_zooms.unwrap_or(usize::MAX);
+            if kfs.len() > budget {
+                warnings.push(format!(
+                    "{} face zooms in {:.0}s is a lot (budget {} for this length). Consider cutting the weakest.",
+                    kfs.len(),
+                    span as f64 / 1000.0,
+                    budget
+                ));
+            }
+        }
+        let long: Vec<String> = kfs
+            .iter()
+            .filter(|k| k.end_ms - k.start_ms > 6_000 && k.scale > 1.12)
+            .map(|k| format!("{:.1}s", k.start_ms as f64 / 1000.0))
+            .collect();
+        if !long.is_empty() {
+            warnings.push(format!(
+                "Zooms held over 6s at {} feel cramped on a face; shorten them or ease the scale.",
+                long.join(", ")
+            ));
+        }
+    }
+    warnings
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    fn kf(s: u64, e: u64, scale: f64) -> ZoomKeyframe {
+        ZoomKeyframe { start_ms: s, end_ms: e, cx: 0.5, cy: 0.4, scale, easing: "ease-in-out".into(), label: None }
+    }
+
+    #[test]
+    fn face_zooms_are_clamped_and_flagged() {
+        let mut plan = ZoomPlan {
+            source_file: "aroll.mp4".into(),
+            keyframes: vec![kf(1000, 3000, 1.65), kf(4000, 6000, 1.2), kf(6500, 8000, 1.1)],
+        };
+        let subject = ZoomSubject::resolve(None, "aroll.mp4");
+        assert_eq!(subject, ZoomSubject::Face);
+        let w = review_zoom_plan(&mut plan, subject, crate::compositor::Energy::Standard, None, Some(10_000));
+        assert!((plan.keyframes[0].scale - 1.25).abs() < 1e-9);
+        assert!(w.iter().any(|m| m.contains("clamped")));
+        assert!(w.iter().any(|m| m.contains("less than 4s")));
+        assert!(w.iter().any(|m| m.contains("is a lot")));
+    }
+
+    #[test]
+    fn screen_recordings_keep_deep_zooms() {
+        let mut plan = ZoomPlan { source_file: "capture_site_9x16.mp4".into(), keyframes: vec![kf(0, 2000, 1.8)] };
+        let subject = ZoomSubject::resolve(None, &plan.source_file.clone());
+        assert_eq!(subject, ZoomSubject::Screen);
+        let w = review_zoom_plan(&mut plan, subject, crate::compositor::Energy::Standard, None, None);
+        assert!((plan.keyframes[0].scale - 1.8).abs() < 1e-9);
+        assert!(w.is_empty());
+    }
+
+    #[test]
+    fn meme_energy_lifts_the_face_limits() {
+        let mut plan = ZoomPlan {
+            source_file: "aroll.mp4".into(),
+            keyframes: vec![kf(1000, 1600, 2.4), kf(1800, 2400, 2.0), kf(2600, 3000, 2.8)],
+        };
+        let w = review_zoom_plan(&mut plan, ZoomSubject::Face, crate::compositor::Energy::Max, None, Some(5_000));
+        assert!((plan.keyframes[2].scale - 2.8).abs() < 1e-9);
+        assert!(w.is_empty());
+    }
+}
