@@ -27,7 +27,7 @@
 Cutroom pairs a full video editor with an **AI director**: the coding agent you already pay for (**Claude Code**, **Antigravity** or **Codex**), running on your computer with Cutroom's editing tools. You describe the edit in plain words, and it does the work:
 
 - **Cuts the boring parts:** filler words, retakes and long pauses, from a word-level transcript.
-- **Adds captions:** animated, word-timed, in six styles, kept clear of the action.
+- **Adds captions:** animated, word-timed, in seven styles, kept clear of the action.
 - **Builds the visuals:** motion graphics, B-roll, website captures, zooms that follow the action, colour grades and effects.
 - **Mixes the sound:** music that ducks under your voice automatically, plus sound effects on the beats.
 - **Checks its own work:** it renders, looks at frames from the result, and fixes what's off before handing it back.
@@ -179,7 +179,7 @@ Every project has two workspaces, **Capture** and **Studio**, plus an **Export**
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/styles.png" alt="Styles gallery with finished looks such as Apple Keynote Demo, Papercut Kinetic Collage, Hormozi Viral Short and Documentary">
-      <p><strong>Start from a finished look.</strong> Eleven styles, from keynote-style product demos to documentary and beat-synced montages. Apply one, blend two, or save your own.</p>
+      <p><strong>Start from a finished look.</strong> Twelve styles, from keynote-style product demos and clean stacked editorial type to documentary and beat-synced montages. Apply one, blend two, or save your own.</p>
     </td>
   </tr>
   <tr>
