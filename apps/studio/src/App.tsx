@@ -4,6 +4,7 @@ import {
   Bot,
   Check,
   Download,
+  FolderOpen,
   Keyboard,
   Loader2,
   Minus,
@@ -21,6 +22,7 @@ import { ExportView } from "./ExportView";
 import { FilePreviewModal } from "./FilePreviewModal";
 import { HomeView } from "./HomeView";
 import { LoomRecorder, type RecMode } from "./LoomRecorder";
+import { MediaBin } from "./MediaBin";
 import { Onboarding } from "./Onboarding";
 import { SaveStyleDialog } from "./SaveStyleDialog";
 import { kindById, type ProjectKind } from "./projectKinds";
@@ -42,6 +44,7 @@ import {
   type EditPlan,
   type EditPlanVersion,
   type EnvTool,
+  type MediaRole,
   type ProjectFiles,
   type ProjectSnap,
   type ProjectSummary,
@@ -212,7 +215,7 @@ export const App: React.FC = () => {
   );
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("ai");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readPref("cutroom.sidebar", "open") === "collapsed");
-  const [rightTab, setRightTab] = useState<"director">("director");
+  const [rightTab, setRightTab] = useState<"director" | "media">("director");
   const [projectDetails, setProjectDetails] = useState<ProjectSummary[]>([]);
   const [requestedRecMode, setRequestedRecMode] = useState<RecMode | null>(null);
   const [runningProjects, setRunningProjects] = useState<string[]>([]);
@@ -466,9 +469,13 @@ export const App: React.FC = () => {
     zoomKeyframesRef.current = nextZooms;
     setZoomKeyframes(nextZooms);
 
+    // Pick the main clip: an A-roll take first, never a reference or B-roll file.
+    const mainCandidates = rf.filter((f) => f.role !== "reference" && f.role !== "b-roll");
     const firstVid =
-      rf.find((f) => /\.(mp4|mov|webm|mkv)$/i.test(f.name)) ??
-      rf.find((f) => isAudioFilename(f.name));
+      mainCandidates.find((f) => f.role === "a-roll" && /\.(mp4|mov|webm|mkv)$/i.test(f.name)) ??
+      mainCandidates.find((f) => f.role === "a-roll" && isAudioFilename(f.name)) ??
+      mainCandidates.find((f) => /\.(mp4|mov|webm|mkv)$/i.test(f.name)) ??
+      mainCandidates.find((f) => isAudioFilename(f.name));
     const normalizedPlan = normalizeEditPlan(planRes, firstVid?.name ?? "");
     setEditPlan(normalizedPlan);
     editPlanRef.current = normalizedPlan;
@@ -1408,7 +1415,7 @@ export const App: React.FC = () => {
     notify,
   };
 
-  const handleUploadFilesForChat = async (files: File[]): Promise<string[]> => {
+  const handleUploadFilesForChat = async (files: File[], role: MediaRole = "auto"): Promise<string[]> => {
     if (!activeName || !files.length) return [];
     const saved: string[] = [];
     setBusy(true);
@@ -1417,15 +1424,17 @@ export const App: React.FC = () => {
       for (const file of files) {
         const res = await fetch(`${API}/api/projects/${encodeURIComponent(activeName)}/upload`, {
           method: "POST",
-          headers: { "x-filename": file.name },
+          headers: { "x-filename": file.name, "x-media-role": role },
           body: file,
         });
         const data = await res.json();
         if (!res.ok) throw new Error(typeof data === "string" ? data : JSON.stringify(data));
         saved.push(data.filename);
         // If no main clip selected yet and this is a video or voice audio file, select it automatically
+        // (never a reference or B-roll file).
         if (
           !selectedSourceFile &&
+          (role === "auto" || role === "a-roll") &&
           (/\.(mp4|mov|webm|mkv|m4v)$/i.test(data.filename) || isAudioFilename(data.filename))
         ) {
           setSelectedSourceFile(data.filename);
@@ -1444,6 +1453,45 @@ export const App: React.FC = () => {
       setBusyLabel("");
     }
     return saved;
+  };
+
+  const handleSetMediaRole = async (file: string, role: MediaRole) => {
+    if (!activeName) return;
+    setRawFiles((prev) => prev.map((f) => (f.name === file ? { ...f, role } : f)));
+    try {
+      const res = await fetch(`${API}/api/projects/${encodeURIComponent(activeName)}/media-role`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ file, role }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      // A clip tagged as reference or B-roll can't stay the main clip.
+      if ((role === "reference" || role === "b-roll") && file === selectedSourceFile) {
+        const next = rawFiles.find(
+          (f) =>
+            f.name !== file &&
+            f.role !== "reference" &&
+            f.role !== "b-roll" &&
+            (/\.(mp4|mov|webm|mkv)$/i.test(f.name) || isAudioFilename(f.name))
+        );
+        if (next) {
+          setSelectedSourceFile(next.name);
+          setSelectedVideoUrl(next.url);
+          handleUpdateEditPlan({ source_file: next.name }, true);
+        }
+      }
+      if (role === "a-roll" && !selectedSourceFile) {
+        const f = rawFiles.find((x) => x.name === file);
+        if (f) {
+          setSelectedSourceFile(f.name);
+          setSelectedVideoUrl(f.url);
+          handleUpdateEditPlan({ source_file: f.name }, true);
+        }
+      }
+    } catch (e) {
+      notify(`Couldn't tag ${file}: ${e instanceof Error ? e.message : String(e)}`);
+      await loadProject(activeName);
+    }
   };
 
   const handleDropOnTimeline = async (files: File[], dropTimeMs: number) => {
@@ -2599,6 +2647,16 @@ export const App: React.FC = () => {
                   <Bot size={15} /> Director
                   {chatBusy && <span className="status-dot busy" />}
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rightTab === "media"}
+                  className={`panel-tab ${rightTab === "media" ? "active" : ""}`}
+                  onClick={() => setRightTab("media")}
+                  title="Your files, tagged as A-roll, B-roll or reference"
+                >
+                  <FolderOpen size={15} /> Media
+                </button>
                 <span className="spacer" />
                 {rightTab === "director" && messages.length > 0 && (
                   <button
@@ -2651,6 +2709,7 @@ export const App: React.FC = () => {
                   onCancelAgent={handleCancelAgent}
                   onSendPrompt={handleSendAgent}
                   onUploadFiles={handleUploadFilesForChat}
+                  onSetMediaRole={handleSetMediaRole}
                   onOpenStyles={() => setShowStyleGallery(true)}
                   onOpenAiSettings={() => openSettings("ai")}
                   onPreviewFile={(path, line) => setPreviewFile({ path, line })}
@@ -2660,6 +2719,27 @@ export const App: React.FC = () => {
                   focusComposerSeq={focusComposerSeq}
                 />
               </div>
+              {rightTab === "media" && (
+                <div className="right-panel-body">
+                  <MediaBin
+                    apiBase={API}
+                    files={rawFiles}
+                    selectedSource={selectedSourceFile}
+                    onSetRole={handleSetMediaRole}
+                    onUseAsMain={(f) => {
+                      setSelectedSourceFile(f.name);
+                      setSelectedVideoUrl(f.url);
+                      handleUpdateEditPlan({ source_file: f.name }, true);
+                    }}
+                    onUpload={(files, role) => handleUploadFilesForChat(files, role)}
+                    onAskDirector={(prompt) => {
+                      setRightTab("director");
+                      setChatInput(prompt);
+                      setFocusComposerSeq((n) => n + 1);
+                    }}
+                  />
+                </div>
+              )}
             </aside>
           </div>
         )}

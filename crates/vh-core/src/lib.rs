@@ -5,6 +5,7 @@ pub mod config;
 pub mod doctor;
 pub mod ffmpeg;
 pub mod integrations;
+pub mod media_roles;
 pub mod project;
 pub mod qa;
 pub mod recorder;

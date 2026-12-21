@@ -438,6 +438,7 @@ pub async fn run_server(projects_dir: PathBuf, port: u16) -> Result<()> {
         .route("/api/projects/{name}/file-preview", get(file_preview_api))
         .route("/api/projects/{name}/file-raw", get(serve_allowed_file_raw))
         .route("/api/projects/{name}/upload", post(upload_media))
+        .route("/api/projects/{name}/media-role", post(set_media_role_api))
         .route("/api/projects/{name}/capture-url", post(capture_url_api))
         .route("/api/projects/{name}/zoom", get(get_zoom_plan).post(add_zoom_api))
         .route("/api/projects/{name}/zoom/{idx}", delete(delete_zoom_api))
@@ -1564,6 +1565,7 @@ fn scan_project_media(project_dir: &Path, project_name: &str) -> ProjectMediaSca
         }
     }
     raw_entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let roles = vh_core::media_roles::load(project_dir);
     let mut raw_files = Vec::with_capacity(raw_entries.len());
     let mut audio_files = Vec::new();
     for (modified_ms, fname, size, ext) in raw_entries {
@@ -1572,7 +1574,8 @@ fn scan_project_media(project_dir: &Path, project_name: &str) -> ProjectMediaSca
             "name": fname,
             "size_bytes": size,
             "url": url,
-            "modified_ms": modified_ms
+            "modified_ms": modified_ms,
+            "role": vh_core::media_roles::role_of(&roles, &fname)
         }));
         if matches!(ext.as_str(), "wav" | "mp3" | "m4a" | "ogg" | "flac") {
             audio_files.push(serde_json::json!({
@@ -2222,6 +2225,7 @@ async fn delete_project_file(
     let render_target = state.projects_dir.join(&name).join("renders").join(&filename);
     if raw_target.exists() {
         fs::remove_file(&raw_target).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        vh_core::media_roles::forget(&state.projects_dir.join(&name), &filename);
     } else if render_target.exists() {
         fs::remove_file(&render_target).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     } else {
@@ -2254,6 +2258,14 @@ async fn upload_media(
     let dest = raw_dir.join(&safe_name);
     fs::write(&dest, &body).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+    // Optional tag for what this file is for (a-roll | b-roll | reference | auto).
+    let role = match headers.get("x-media-role").and_then(|v| v.to_str().ok()) {
+        Some(r) => vh_core::media_roles::set_role(&dir, &safe_name, r)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?,
+        None => vh_core::media_roles::role_of(&vh_core::media_roles::load(&dir), &safe_name),
+    };
+    let is_reference = role == "reference";
+
     // If audio file uploaded, also place in project audio/ & audio/sfx/ so SFX & BGM cues work instantly!
     let lower_name = safe_name.to_lowercase();
     let is_audio = lower_name.ends_with(".mp3")
@@ -2261,7 +2273,8 @@ async fn upload_media(
         || lower_name.ends_with(".m4a")
         || lower_name.ends_with(".ogg")
         || lower_name.ends_with(".flac");
-    if is_audio {
+    // A reference track is for study only; don't drop it into the SFX/music folders.
+    if is_audio && !is_reference {
         let audio_dir = dir.join("audio");
         let sfx_dir = audio_dir.join("sfx");
         let _ = fs::create_dir_all(&sfx_dir);
@@ -2271,7 +2284,7 @@ async fn upload_media(
 
     // If user dropped an .srt file, immediately build words.json + subtitles.ass!
     let mut auto_subtitled = false;
-    if safe_name.to_lowercase().ends_with(".srt") {
+    if !is_reference && safe_name.to_lowercase().ends_with(".srt") {
         if let Ok(text) = String::from_utf8(body.to_vec()) {
             if let Ok(snap) = load_project(&dir) {
                 if let Ok(t) = Transcript::from_srt(&text, format!("raw/{safe_name}")) {
@@ -2290,8 +2303,31 @@ async fn upload_media(
         "filename": safe_name,
         "size_bytes": body.len(),
         "url": format!("/media/{name}/raw/{safe_name}"),
-        "auto_subtitled": auto_subtitled
+        "auto_subtitled": auto_subtitled,
+        "role": role
     })))
+}
+
+#[derive(Deserialize)]
+struct MediaRoleReq {
+    file: String,
+    role: String,
+}
+
+/// Tag a file in `raw/` as a-roll, b-roll, reference or auto (the director decides).
+async fn set_media_role_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<MediaRoleReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let file = req.file.trim_start_matches("raw/");
+    if !dir.join("raw").join(file).is_file() {
+        return Err((StatusCode::NOT_FOUND, format!("raw/{file} not found")));
+    }
+    let role = vh_core::media_roles::set_role(&dir, file, &req.role)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true, "file": file, "role": role })))
 }
 
 async fn capture_url_api(

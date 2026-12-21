@@ -166,7 +166,7 @@ Every project has two workspaces, **Capture** and **Studio**, plus an **Export**
 | Step | What you do |
 |---|---|
 | **Capture** | Record your camera, screen or voice (with a built-in teleprompter), or drop in files you already have. |
-| **Studio** | Ask the director for what you want, such as *"cut the ums, add captions and music, record my website as B-roll"*. Watch it work, then refine it: ask again, pin a frame (**C**) to point at what's wrong, cut words in the transcript, or adjust music and captions on the timeline. |
+| **Studio** | Ask the director for what you want, such as *"cut the ums, add captions and music, record my website as B-roll"*. Watch it work, then refine it: ask again, pin a frame (**C**) to point at what's wrong, cut words in the transcript, or adjust music and captions on the timeline. In the **Media** tab, tag each file as **A-roll**, **B-roll** or **Reference**, or leave it on **Auto**. A reference is an edit you want yours to look like: the director studies it and matches the style, but never cuts it into your video. You can also attach a reference straight into the chat. |
 | **Export** | Get your renders for TikTok, Reels, Shorts or YouTube, plus ProRes, WebM, WAV or MP3 copies, an `.srt` subtitle file and an `.otio` timeline for DaVinci Resolve or Premiere. |
 
 ## A tour of the studio

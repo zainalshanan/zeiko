@@ -161,7 +161,7 @@ fn code_mode_tools() -> Value {
         },
         {
             "name": "cutroom_execute",
-            "description": "Execute a multi-step batch of Cutroom autonomous editing ops in ONE round-trip (list_project_state, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, audio_envelope, shot_sheets, subject_matte, fetch_wikimedia, fetch_stock, fetch_icon, analyze_reference, check_timeline, qa_guardrails, fetch_sfx, synth_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_storyboard, save_edit_plan, list_edit_versions, restore_edit_version, render_composite, add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
+            "description": "Optional shortcuts: run a batch of Cutroom editing ops in ONE round-trip. Mix freely with direct ffmpeg/scripts/file edits whenever those give a better result. Ops: (list_project_state, set_media_role, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, audio_envelope, shot_sheets, subject_matte, fetch_wikimedia, fetch_stock, fetch_icon, analyze_reference, check_timeline, qa_guardrails, fetch_sfx, synth_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_storyboard, save_edit_plan, list_edit_versions, restore_edit_version, render_composite, add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_dir", "actions"],
@@ -207,6 +207,7 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
                 "ops": [
                     "doctor",
                     "list_project_state",
+                    "set_media_role",
                     "list_skills",
                     "read_skill",
                     "read_brand_memory",
@@ -764,6 +765,12 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             out.insert("harness_root".into(), json!(strip_win_prefix(&harness_root)));
             if want("raw") || want("files") {
                 out.insert("raw".into(), json!(list_dir_files(&dir.join("raw"))));
+                // What the user tagged each file as: a-roll | b-roll | reference (study only) | auto.
+                let media: Vec<Value> = vh_core::media_roles::list_with_roles(&abs_dir)
+                    .into_iter()
+                    .map(|(file, role)| json!({ "file": format!("raw/{file}"), "role": role }))
+                    .collect();
+                out.insert("media_roles".into(), json!(media));
             }
             if want("renders") || want("files") {
                 out.insert("renders".into(), json!(list_dir_files(&dir.join("renders"))));
@@ -1949,6 +1956,19 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             let snap = load_project(dir)?;
             let r = audit_project(dir, &snap.config, snap.transcript.as_ref(), snap.storyboard.as_ref(), Some(&snap.timeline));
             Ok(json!({ "passed": r.passed, "summary": r.summary, "issue_count": r.issues.len() }))
+        }
+        "set_media_role" => {
+            let file = args
+                .get("file")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow::anyhow!("Missing 'file' for set_media_role"))?;
+            let role = args.get("role").and_then(|v| v.as_str()).unwrap_or("auto");
+            let file = file.trim_start_matches("raw/");
+            if !abs_dir.join("raw").join(file).is_file() {
+                anyhow::bail!("raw/{file} not found");
+            }
+            let canonical = vh_core::media_roles::set_role(&abs_dir, file, role)?;
+            Ok(json!({ "file": format!("raw/{file}"), "role": canonical }))
         }
         "export_otio" => {
             let snap = load_project(dir)?;

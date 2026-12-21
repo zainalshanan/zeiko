@@ -156,10 +156,26 @@ export interface Scene {
   rendered_clip?: string;
 }
 
+/** What a file in raw/ is for. "auto" lets the director decide. */
+export type MediaRole = "auto" | "a-roll" | "b-roll" | "reference";
+
+export const MEDIA_ROLES: { id: MediaRole; label: string; hint: string }[] = [
+  { id: "auto", label: "Auto", hint: "The director decides what this is for" },
+  { id: "a-roll", label: "A-roll", hint: "Main footage the edit is built on" },
+  { id: "b-roll", label: "B-roll", hint: "Cutaways and inserts over the A-roll" },
+  { id: "reference", label: "Reference", hint: "An edit to study and match. Never cut into the video" },
+];
+
+export function mediaRoleLabel(role?: MediaRole | string): string {
+  return MEDIA_ROLES.find((r) => r.id === role)?.label ?? "Auto";
+}
+
 export interface RawFile {
   name: string;
   size_bytes: number;
   url: string;
+  modified_ms?: number;
+  role?: MediaRole;
 }
 
 export interface RenderFile {
