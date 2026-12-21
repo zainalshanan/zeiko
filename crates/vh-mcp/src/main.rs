@@ -7,7 +7,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use vh_core::cache::{CacheEntry, ContentCache};
 use vh_core::compositor::{
-    compute_keep_segments_and_remap, render_master_mp4, MasterRenderRequest,
+    compute_keep_segments_and_remap, render_master_mp4, render_master_with, render_preview_frames,
+    MasterRenderRequest, RenderOpts,
 };
 use vh_core::config::HarnessConfig;
 use vh_core::doctor::inspect_environment;
@@ -173,7 +174,7 @@ fn code_mode_tools() -> Value {
         },
         {
             "name": "cutroom_execute",
-            "description": "Optional shortcuts: run a batch of Cutroom editing ops in ONE round-trip. Mix freely with direct ffmpeg/scripts/file edits whenever those give a better result. Ops: (list_project_state, set_media_role, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, audio_envelope, shot_sheets, subject_matte, fetch_wikimedia, fetch_stock, fetch_icon, analyze_reference, check_timeline, qa_guardrails, fetch_sfx, synth_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, stack_type, join_takes, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_storyboard, save_edit_plan, list_edit_versions, restore_edit_version, render_composite, add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
+            "description": "Optional shortcuts: run a batch of Cutroom editing ops in ONE round-trip. Mix freely with direct ffmpeg/scripts/file edits whenever those give a better result. Ops: (list_project_state, set_media_role, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, audio_envelope, shot_sheets, subject_matte, fetch_wikimedia, fetch_stock, fetch_icon, analyze_reference, check_timeline, qa_guardrails, fetch_sfx, synth_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, stack_type, join_takes, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_storyboard, save_edit_plan, list_edit_versions, restore_edit_version, preview_frames (cheap stills of the real composite at times_ms, no audio/MP4: check before rendering), render_composite (draft:true = fast 540p preview render), add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_dir", "actions"],
@@ -256,6 +257,7 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
                     "save_edit_plan",
                     "list_edit_versions",
                     "restore_edit_version",
+                    "preview_frames",
                     "render_composite",
                     "qa",
                     "export_otio"
@@ -399,7 +401,8 @@ impl Drop for ProgressGuard {
 /// Plain sentence for the Studio's progress line while an op runs.
 fn op_progress_label(op: &str) -> &'static str {
     match op {
-        "render_composite" | "render_master" => "Compositing the final video",
+        "render_composite" | "render_master" => "Compositing the video",
+        "preview_frames" => "Rendering preview frames",
         "stack_type" => "Rendering stacked type cards",
         "subject_matte" => "Cutting the speaker out of the frame",
         "join_takes" => "Joining takes into one A-roll",
@@ -2072,6 +2075,7 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                 .map(|raw| resolve_project_or_asset_path(&abs_dir, &harness_root, raw, &["renders", "raw"], false));
             let wants_matte = cards.iter().any(|c| c["behind_subject"].as_bool().unwrap_or(false));
             let mut matte_base_note: Option<String> = None;
+            let mut matte_offset_ms: u64 = 0;
             if wants_matte && matte_source.is_none() {
                 // Auto-render a clean base of the current edit (no burned captions, no overlays) to cut
                 // the speaker from, so suppressed captions/old overlays never leak back in via the matte.
@@ -2080,8 +2084,42 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                     base.burn_subtitles = false;
                     base.motion_overlays.clear();
                     base.output_name = Some("matte_base".into());
+                    base.draft = false;
                     let snap = load_project(dir)?;
-                    let res = render_master_mp4(dir, &snap.config, &snap.brand, snap.transcript.as_ref(), &base).await?;
+                    // Video-only, fast preset, and only as far as the last behind-subject card ends;
+                    // framing stays identical to the final composite (same resolution, same graph).
+                    let last_end = cards
+                        .iter()
+                        .filter(|c| c["behind_subject"].as_bool().unwrap_or(false))
+                        .filter_map(|c| c["end_ms"].as_u64().or_else(|| c["start_ms"].as_u64().map(|s| s + 2000)))
+                        .max();
+                    let first_start = cards
+                        .iter()
+                        .filter(|c| c["behind_subject"].as_bool().unwrap_or(false))
+                        .filter_map(|c| c["start_ms"].as_u64())
+                        .min();
+                    // The matte base only spans [first card - 400ms, last card end + 300ms]; its t=0
+                    // is `matte_offset_ms` on the edit timeline (frames themselves are unchanged).
+                    matte_offset_ms = first_start.map(|s| s.saturating_sub(400)).unwrap_or(0);
+                    let opts = RenderOpts {
+                        video_only: true,
+                        intermediate: true,
+                        limit_ms: last_end.map(|e| e + 300),
+                        start_ms: Some(matte_offset_ms),
+                        ..Default::default()
+                    };
+                    let t0 = std::time::Instant::now();
+                    let res = render_master_with(dir, &snap.config, &snap.brand, snap.transcript.as_ref(), &base, &opts).await?;
+                    vh_core::compositor::append_render_log(
+                        dir,
+                        "matte_base",
+                        false,
+                        t0.elapsed().as_millis() as u64,
+                        &Path::new(&res.output_path)
+                            .strip_prefix(dir)
+                            .map(|p| p.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_else(|_| res.output_path.clone()),
+                    );
                     matte_base_note = Some(res.output_path.clone());
                     matte_source = Some(PathBuf::from(res.output_path));
                 }
@@ -2169,7 +2207,7 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                                 "--fps".to_string(),
                                 fps.to_string(),
                                 "--start".to_string(),
-                                format!("{:.3}", start_ms as f64 / 1000.0),
+                                format!("{:.3}", start_ms.saturating_sub(matte_offset_ms) as f64 / 1000.0),
                                 "--max-sec".to_string(),
                                 format!("{:.3}", dur as f64 / 1000.0),
                             ];
@@ -2226,6 +2264,12 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                     plan.caption_suppress_ranges.extend(new_suppress);
                     let version = snapshot_edit_plan_version(&abs_dir, &plan, Some(&format!("stack_type {prefix}")))?;
                     plan.save_edit_plan(dir)?;
+                    let lock_snap = load_project(dir).ok();
+                    vh_core::compositor::record_picture_lock(
+                        dir,
+                        lock_snap.as_ref().and_then(|s| s.transcript.as_ref()),
+                        plan.silence_policy(),
+                    );
                     return Ok(json!({
                         "applied_to": "edit_plan.json",
                         "version": version,
@@ -2299,7 +2343,9 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                 .and_then(|v| v.as_str())
                 .map(String::from);
             let plan_val = args.get("edit_plan").cloned().unwrap_or(args);
-            let plan: MasterRenderRequest = serde_json::from_value(plan_val)?;
+            let mut plan: MasterRenderRequest = serde_json::from_value(plan_val)?;
+            plan.draft = false; // draft is a per-render switch, never part of the saved plan
+            let prev_fp = MasterRenderRequest::load_edit_plan(dir).map(|p| placement_fingerprint(&p));
             let version_id = snapshot_edit_plan_version(&abs_dir, &plan, note.as_deref())?;
             plan.save_edit_plan(dir)?;
             let zoom_plan = ZoomPlan::load(&dir.join("zoom_keyframes.json")).unwrap_or_default();
@@ -2309,7 +2355,20 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                 } else {
                     vec![]
                 };
-            let review = vh_core::compositor::review_edit_plan(&plan, &zooms_for_plan, None);
+            let mut review = vh_core::compositor::review_edit_plan(&plan, &zooms_for_plan, None);
+            // Picture lock: overlays/B-roll are timed to the cut timeline. Re-recorded when the
+            // director re-places them (placements changed) or none was recorded yet.
+            let lock_snap = load_project(dir).ok();
+            let lock_t = lock_snap.as_ref().and_then(|s| s.transcript.as_ref());
+            let lock_file = dir.join(vh_core::compositor::PICTURE_LOCK_FILE);
+            if !plan.motion_overlays.is_empty()
+                && (!lock_file.exists() || prev_fp.as_deref() != Some(placement_fingerprint(&plan).as_str()))
+            {
+                vh_core::compositor::record_picture_lock(dir, lock_t, plan.silence_policy());
+            }
+            if let Some(w) = vh_core::compositor::picture_lock_warning(dir, lock_t, &plan) {
+                review.push(w);
+            }
             Ok(json!({
                 "saved": "edit_plan.json",
                 "version": version_id,
@@ -2366,23 +2425,44 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                 "sfx_cues": plan.sfx_cues.len()
             }))
         }
+        "preview_frames" => {
+            let snap = load_project(dir)?;
+            let times: Vec<u64> = args
+                .get("times_ms")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|t| t.as_f64().map(|f| f.max(0.0) as u64)).collect())
+                .unwrap_or_default();
+            if times.is_empty() || times.len() > 9 {
+                anyhow::bail!("preview_frames needs 'times_ms': 1 to 9 output-timeline timestamps in ms");
+            }
+            let width = args.get("width").and_then(|v| v.as_u64()).unwrap_or(540) as u32;
+            let mut plan_override = args.get("edit_plan").cloned().unwrap_or_else(|| json!({}));
+            if let Some(o) = plan_override.as_object_mut() {
+                o.remove("draft");
+            }
+            let plan = merge_plan_with_saved(dir, &plan_override)?;
+            let res = render_preview_frames(dir, &snap.config, &snap.brand, snap.transcript.as_ref(), &plan, &times, width).await?;
+            let mut out = serde_json::to_value(res)?;
+            if let (Some(obj), Some(w)) = (
+                out.as_object_mut(),
+                vh_core::compositor::picture_lock_warning(dir, snap.transcript.as_ref(), &plan),
+            ) {
+                obj.insert("warnings".into(), json!([w]));
+            }
+            Ok(out)
+        }
         "render_composite" => {
             let snap = load_project(dir)?;
-            let plan: MasterRenderRequest = if let Some(existing) = MasterRenderRequest::load_edit_plan(dir) {
-                let mut merged = serde_json::to_value(existing)?;
-                if let (Some(base_obj), Some(override_obj)) = (merged.as_object_mut(), args.as_object()) {
-                    for (k, v) in override_obj {
-                        if !v.is_null() {
-                            base_obj.insert(k.clone(), v.clone());
-                        }
-                    }
-                }
-                serde_json::from_value(merged)?
-            } else {
-                serde_json::from_value::<MasterRenderRequest>(args.clone())?
-            };
+            let plan = merge_plan_with_saved(dir, &args)?;
             let res = render_master_mp4(dir, &snap.config, &snap.brand, snap.transcript.as_ref(), &plan).await?;
-            Ok(serde_json::to_value(res)?)
+            let mut out = serde_json::to_value(res)?;
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("draft".into(), json!(plan.draft));
+                if let Some(w) = vh_core::compositor::picture_lock_warning(dir, snap.transcript.as_ref(), &plan) {
+                    obj.insert("warnings".into(), json!([w]));
+                }
+            }
+            Ok(out)
         }
         "qa" => {
             let snap = load_project(dir)?;
@@ -2485,6 +2565,7 @@ async fn render_scene_video_cached(
         }
     }
 
+    let scene_started = std::time::Instant::now();
     let detected_encoder = if transparent {
         "png".to_string()
     } else {
@@ -2540,11 +2621,47 @@ async fn render_scene_video_cached(
         });
     }
 
+    vh_core::compositor::append_render_log(
+        abs_dir,
+        "scene",
+        false,
+        scene_started.elapsed().as_millis() as u64,
+        &expected_rel,
+    );
     let mut outputs = resp.outputs;
     if let Some(obj) = outputs.as_object_mut() {
         obj.insert("cached".into(), json!(false));
     }
     Ok(outputs)
+}
+
+/// Saved edit plan (if any) with `overrides` merged over it (null values ignored), like render_composite.
+fn merge_plan_with_saved(dir: &Path, overrides: &Value) -> Result<MasterRenderRequest> {
+    if let Some(existing) = MasterRenderRequest::load_edit_plan(dir) {
+        let mut merged = serde_json::to_value(existing)?;
+        if let (Some(base_obj), Some(override_obj)) = (merged.as_object_mut(), overrides.as_object()) {
+            for (k, v) in override_obj {
+                if !v.is_null() {
+                    base_obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        Ok(serde_json::from_value(merged)?)
+    } else {
+        Ok(serde_json::from_value::<MasterRenderRequest>(overrides.clone())?)
+    }
+}
+
+/// Fingerprint of overlay / B-roll placements, to tell whether the director re-timed them.
+fn placement_fingerprint(plan: &MasterRenderRequest) -> String {
+    let mut s = String::new();
+    for o in &plan.motion_overlays {
+        s.push_str(&format!("o|{}|{}|{};", o.clip_path, o.start_ms, o.end_ms));
+    }
+    for b in &plan.broll_clips {
+        s.push_str(&format!("b|{}|{}|{};", b.file, b.start_ms, b.end_ms));
+    }
+    s
 }
 
 /// Persist a non-destructive snapshot of `edit_plan.json` into `<project>/versions/edit_plan_vN.json`.

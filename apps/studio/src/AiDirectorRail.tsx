@@ -28,7 +28,7 @@ import {
   Zap,
 } from "lucide-react";
 import { ChatMarkdown } from "./ChatMarkdown";
-import type { AgentActivityStep, AgentUsage, ChatMsg, CliAgent, DirectorContextPin, MediaRole } from "./types";
+import type { AgentActivityStep, AgentUsage, ChatMsg, RunMetrics, CliAgent, DirectorContextPin, MediaRole } from "./types";
 import { formatTimecode, MEDIA_ROLES, mediaRoleLabel } from "./types";
 import { referencePrompt } from "./MediaBin";
 import { Menu } from "./ui";
@@ -103,6 +103,46 @@ function formatUsageSummary(usage?: AgentUsage): { label: string; title: string 
     cacheWrite ? `Cache write: ${cacheWrite.toLocaleString()}` : null,
     output ? `Output: ${output.toLocaleString()}` : null,
     typeof usage.total_cost_usd === "number" ? `Cost: $${usage.total_cost_usd.toFixed(4)}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return { label: parts.join(" · "), title };
+}
+
+function formatRunDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  if (total < 60) return `${total}s`;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m`;
+  return `${m}m ${String(s).padStart(2, "0")}s`;
+}
+
+/** "1 full render · 1 draft · 4 previews · rendering 3m 12s of 6m 40s" (zero parts omitted). */
+function formatRunMetrics(m?: RunMetrics): { label: string; title: string } | null {
+  if (!m?.renders) return null;
+  const r = m.renders;
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const parts: string[] = [];
+  if (r.full.count) parts.push(plural(r.full.count, "full render", "full renders"));
+  if (r.draft.count) parts.push(plural(r.draft.count, "draft", "drafts"));
+  if (r.preview.count) parts.push(plural(r.preview.count, "preview", "previews"));
+  if (r.matte_base.count) parts.push(plural(r.matte_base.count, "matte", "mattes"));
+  if (r.scene.count) parts.push(plural(r.scene.count, "scene", "scenes"));
+  if (m.render_ms_total > 0) {
+    parts.push(`rendering ${formatRunDuration(m.render_ms_total)} of ${formatRunDuration(m.duration_ms)}`);
+  } else if (m.duration_ms > 0 && parts.length > 0) {
+    parts.push(`${formatRunDuration(m.duration_ms)} total`);
+  }
+  if (parts.length === 0) return null;
+  const title = [
+    `Full: ${r.full.count} (${formatRunDuration(r.full.ms)})`,
+    `Draft: ${r.draft.count} (${formatRunDuration(r.draft.ms)})`,
+    `Preview: ${r.preview.count} (${formatRunDuration(r.preview.ms)})`,
+    `Matte: ${r.matte_base.count} (${formatRunDuration(r.matte_base.ms)})`,
+    `Scene: ${r.scene.count} (${formatRunDuration(r.scene.ms)})`,
+    m.model ? `Model: ${m.model}` : null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -626,8 +666,9 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
             const isExpanded = Boolean(expandedSteps[i]);
             return (
               <div key={i} className={`msg ${m.role}`}>
-                {m.role === "assistant" && (m.driver || m.duration_ms || m.usage || m.checkpoint_id) && (() => {
+                {m.role === "assistant" && (m.driver || m.duration_ms || m.usage || m.metrics || m.checkpoint_id) && (() => {
                   const usageInfo = formatUsageSummary(m.usage);
+                  const metricsInfo = formatRunMetrics(m.metrics);
                   return (
                     <div className="msg-meta">
                       <Bot size={12} />
@@ -641,6 +682,11 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                       {usageInfo && (
                         <span className="msg-usage" title={usageInfo.title}>
                           · {usageInfo.label}
+                        </span>
+                      )}
+                      {metricsInfo && (
+                        <span className="msg-usage msg-metrics" title={metricsInfo.title}>
+                          · {metricsInfo.label}
                         </span>
                       )}
                       <span className="spacer" />

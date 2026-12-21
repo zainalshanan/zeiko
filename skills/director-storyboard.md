@@ -38,7 +38,7 @@ Use Guided Mode whenever:
      ```
      | Beat | Time | Best Take Line | Visual / HyperFrames Motion Scene | Matching SFX |
      ```
-   - Ask for a single **"Go"** (or quick tweaks) before rendering heavy scenes and running `render_composite`.
+   - Save it as `edit_sheet.md` (format in section 1b) and ask for a single **"Go"** (or quick tweaks) before rendering heavy scenes and running `render_composite`.
 
 ---
 
@@ -46,6 +46,23 @@ Use Guided Mode whenever:
 Skip the interview and execute autonomously from start to finish whenever:
 - The user clicked a **1-Click Style Chip** (*Apple Keynote Auto*, *Hormozi Viral*, *Iman Gadzhi Doc*, *Smooth Desktop Pan*, *Fix Subs & Retakes*), OR
 - The user says **`Auto`**, **`Go`**, **`Approved`**, **`Just cook`**, or gives a concrete targeted instruction (*"cut the retakes and render"*, *"add a zoom at 14s"*, *"swap caption style to minimal-clean"*).
+
+---
+
+## 1b. Output Format: `edit_sheet.md`
+
+The plan is always written to `edit_sheet.md` in the project root, in every mode (Guided shows it for approval; Fast-Lane just writes it and builds). One line per beat: output-time range, the spoken line, what happens (cut / zoom / card / B-roll / SFX / nothing) and why. Read `list_project_state` first (`edit_budget`, `pacing`, remapped timings), pick `energy`, then re-read the sheet and strike anything a human editor would not do (a speaker saying "recording" does not need a REC overlay). Keep it short; "nothing" is a valid action.
+
+Example, 30s talking-head short, `standard` energy:
+```
+0:00-0:03  "I wasted two years on the wrong offer."  zoom 1.15x on "wrong offer" + type card "2 YEARS"  hook, strongest line
+0:03-0:08  "Then I changed one thing."                nothing  clean talking head, let it breathe
+0:08-0:13  "I stopped selling hours."                 B-roll: calendar screen capture (fullscreen, j-cut 200ms)  shows the idea
+0:13-0:19  "Started selling outcomes."                zoom 1.2x slow push  rising point; soft pop SFX on card
+0:19-0:25  "Revenue tripled in 90 days."              stat card "3x" + boom SFX (once)  the payoff
+0:25-0:30  "Link below if you want the template."     nothing, CTA caption only  keep the ending clean
+```
+Build it in passes (cut & lock, structure, graphics, sound, final) and check each with `preview_frames` or the transcript instead of a full render; see the `cutroom` skill.
 
 ---
 
@@ -72,8 +89,8 @@ Whenever the video showcases a website, app, booking flow, SaaS workflow, or cli
 
 ## 4. Non-Negotiable Studio Quality & Restraint Bar
 
-Every rendered edit MUST pass these 4 checks before handoff:
+Every edit MUST pass these 4 checks before handoff:
 1. **Transcript & Retake Cleanup (`words.json`):** Fix all ASR brand/domain mishearings (domains, product and client names), remove fillers/stutters, and cut duplicate retakes keeping only the cleanest, most natural delivery.
 2. **Anti-Slop Visual FX Cap:** Max **3–5 intentional timed FX per minute** (gentle `1.08×–1.16×` zooms, at most 1 tasteful `bw-punch` on a story turning point). Never spam `rgb-split`, `shake`, or chained `whip-zoom` passes in clean/Apple/founder edits.
 3. **Foley-Matched Sound Design:** Every SFX must match a real on-screen motion (`pop_real` for UI tap, `message_pop`/`imessage_ding_real` for SMS banner, `swoosh_transition` for clean card slide, `boom_impact_real` max 1× on an emotional reveal). Keep BGM cleanly ducked (`0.10–0.13`). When in doubt, silence beats noisy SFX spam.
-4. **Mandatory 6-Frame Visual QA:** Inspect `qa/contact_*.png` (and any newly rendered hero HyperFrames scene) before declaring done. Verify framing (`focus_x`, `frame_scale`, `frame_fit`), caption legibility/safe-zones, zero overlapping graphics, and crisp contrast. Fix and re-render if anything looks amateur.
+4. **Visual QA, cheaply:** Check framing (`focus_x`, `frame_scale`, `frame_fit`), caption legibility/safe-zones, overlapping graphics and contrast with `preview_frames` at zoom peaks, B-roll entrances and landed overlays (one tiled PNG, no encode) while building. Then do one full `render_composite` and read `qa/contact_*.png` once. Fix problems in the affected pass and re-check with `preview_frames`; avoid repeated full renders (soft cap: 2 per turn).

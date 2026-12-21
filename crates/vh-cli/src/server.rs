@@ -311,6 +311,183 @@ struct AgentHistoryItem {
     resumed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checkpoint_id: Option<String>,
+    /// Per-run measurement (renders, time, tokens) shown under the assistant message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metrics: Option<RunMetrics>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct OpStat {
+    count: u32,
+    ms: u64,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct RenderStats {
+    /// `render_composite` with `draft: false`.
+    full: OpStat,
+    /// `render_composite` with `draft: true`.
+    draft: OpStat,
+    /// `preview_frames`.
+    preview: OpStat,
+    matte_base: OpStat,
+    scene: OpStat,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct RunTokens {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache_read: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache_write: Option<u64>,
+}
+
+/// One director run, measured: how long it took, what it rendered, what it cost.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct RunMetrics {
+    started_ms: u64,
+    finished_ms: u64,
+    duration_ms: u64,
+    driver: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    ok: bool,
+    cancelled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tokens: Option<RunTokens>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cost_usd: Option<f64>,
+    renders: RenderStats,
+    /// Sum of `elapsed_ms` over every counted render-log line.
+    render_ms_total: u64,
+}
+
+/// Pure aggregation: `render_log` is the text of `logs/render_log.jsonl`. Lines that are
+/// malformed (including a half-written last line) or outside
+/// `[started_ms, finished_ms + 2000]` are skipped.
+fn compute_run_metrics(
+    render_log: &str,
+    started_ms: u64,
+    finished_ms: u64,
+    driver: &str,
+    model: Option<&str>,
+    usage: Option<&AgentUsage>,
+    ok: bool,
+    cancelled: bool,
+) -> RunMetrics {
+    let mut renders = RenderStats::default();
+    let mut total = 0u64;
+    let upper = finished_ms.saturating_add(2000);
+    for line in render_log.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let Some(ts) = v.get("ts_ms").and_then(|x| x.as_u64()) else {
+            continue;
+        };
+        if ts < started_ms || ts > upper {
+            continue;
+        }
+        let elapsed = v.get("elapsed_ms").and_then(|x| x.as_u64()).unwrap_or(0);
+        let draft = v.get("draft").and_then(|x| x.as_bool()).unwrap_or(false);
+        let stat = match v.get("op").and_then(|x| x.as_str()) {
+            Some("render_composite") if draft => &mut renders.draft,
+            Some("render_composite") => &mut renders.full,
+            Some("preview_frames") => &mut renders.preview,
+            Some("matte_base") => &mut renders.matte_base,
+            Some("scene") => &mut renders.scene,
+            _ => continue,
+        };
+        stat.count += 1;
+        stat.ms = stat.ms.saturating_add(elapsed);
+        total = total.saturating_add(elapsed);
+    }
+    let tokens = usage.and_then(|u| {
+        if u.input_tokens.is_none()
+            && u.output_tokens.is_none()
+            && u.cache_read_tokens.is_none()
+            && u.cache_write_tokens.is_none()
+        {
+            None
+        } else {
+            Some(RunTokens {
+                input: u.input_tokens,
+                output: u.output_tokens,
+                cache_read: u.cache_read_tokens,
+                cache_write: u.cache_write_tokens,
+            })
+        }
+    });
+    RunMetrics {
+        started_ms,
+        finished_ms,
+        duration_ms: finished_ms.saturating_sub(started_ms),
+        driver: driver.to_string(),
+        model: model.map(|m| m.to_string()),
+        ok,
+        cancelled,
+        tokens,
+        cost_usd: usage.and_then(|u| u.total_cost_usd),
+        renders,
+        render_ms_total: total,
+    }
+}
+
+/// Reads the render log (missing file is fine), aggregates, and appends to `logs/run_metrics.jsonl`.
+fn record_run_metrics(
+    project_dir: &Path,
+    started_ms: u64,
+    finished_ms: u64,
+    driver: &str,
+    model: Option<&str>,
+    usage: Option<&AgentUsage>,
+    ok: bool,
+    cancelled: bool,
+) -> RunMetrics {
+    let log = fs::read(project_dir.join("logs").join("render_log.jsonl"))
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let m = compute_run_metrics(&log, started_ms, finished_ms, driver, model, usage, ok, cancelled);
+    if let Ok(line) = serde_json::to_string(&m) {
+        let logs = project_dir.join("logs");
+        let _ = fs::create_dir_all(&logs);
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(logs.join("run_metrics.jsonl"))
+        {
+            use std::io::Write;
+            let _ = writeln!(f, "{line}");
+        }
+    }
+    m
+}
+
+/// Last 50 recorded director runs, for trend inspection.
+async fn get_run_metrics_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Json<serde_json::Value> {
+    let path = state.projects_dir.join(&name).join("logs").join("run_metrics.jsonl");
+    let text = fs::read(path)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let mut runs: Vec<serde_json::Value> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l.trim()).ok())
+        .collect();
+    if runs.len() > 50 {
+        runs.drain(..runs.len() - 50);
+    }
+    Json(serde_json::json!({ "runs": runs }))
 }
 
 #[derive(Deserialize)]
@@ -440,6 +617,7 @@ pub async fn run_server(projects_dir: PathBuf, port: u16) -> Result<()> {
         .route("/api/projects/{name}/agent/stream", post(agent_prompt_stream))
         .route("/api/projects/{name}/agent/cancel", post(agent_cancel_api))
         .route("/api/projects/{name}/agent/run", get(get_agent_run_api))
+        .route("/api/projects/{name}/run-metrics", get(get_run_metrics_api))
         .route("/api/projects/{name}/save-style", post(save_style_api))
         .route(
             "/api/projects/{name}/asset-review",
@@ -813,6 +991,7 @@ async fn agent_prompt(
         usage: None,
         resumed: None,
         checkpoint_id: None,
+        metrics: None,
     });
     persisted.push(AgentHistoryItem {
         role: "assistant".into(),
@@ -823,6 +1002,7 @@ async fn agent_prompt(
         usage: result.usage.clone(),
         resumed: Some(result.resumed),
         checkpoint_id: None,
+        metrics: None,
     });
     save_chat_history(&dir, &persisted);
 
@@ -894,6 +1074,8 @@ async fn agent_prompt_stream(
     let driver = req.driver.clone();
     let user_prompt_raw = req.prompt.clone();
     let perm_mode = req.permission_mode.clone();
+    let run_model = req.model.clone();
+    let run_started_ms = epoch_ms();
     let run_options = AgentRunOptions {
         model: req.model.clone(),
         effort: req.effort.clone(),
@@ -965,6 +1147,34 @@ async fn agent_prompt_stream(
             let runs = state_bg.agent_runs.lock().await;
             runs.get(&project_name).map(|r| steps_from_events(&r.events))
         };
+        let (m_ok, m_cancelled, m_usage) = match &res {
+            Ok(t) => (t.ok, !t.ok && t.stderr == "Cancelled by user", t.usage.clone()),
+            Err(_) => (false, false, None),
+        };
+        let run_metrics = record_run_metrics(
+            &dir_bg,
+            run_started_ms,
+            epoch_ms(),
+            &driver,
+            run_model.as_deref(),
+            m_usage.as_ref(),
+            m_ok,
+            m_cancelled,
+        );
+        let _ = agent_tx
+            .send(AgentStreamEvent {
+                kind: "metrics".into(),
+                label: "Run metrics".into(),
+                detail: None,
+                tool_name: None,
+                tool_id: None,
+                elapsed_ms: run_metrics.duration_ms,
+                output: serde_json::to_string(&run_metrics).ok(),
+                ok: Some(m_ok),
+                usage: None,
+                resumed: None,
+            })
+            .await;
         match res {
             Ok(turn) => {
                 let was_cancelled = !turn.ok && turn.stderr == "Cancelled by user";
@@ -988,6 +1198,7 @@ async fn agent_prompt_stream(
                         usage: None,
                         resumed: None,
                         checkpoint_id: None,
+                        metrics: None,
                     });
                     persisted.push(AgentHistoryItem {
                         role: "assistant".into(),
@@ -998,6 +1209,7 @@ async fn agent_prompt_stream(
                         usage: turn.usage,
                         resumed: Some(turn.resumed),
                         checkpoint_id,
+                        metrics: Some(run_metrics),
                     });
                     save_chat_history(&dir_bg, &persisted);
                 }
@@ -4361,6 +4573,47 @@ async fn restore_word_cuts_api(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn run_metrics_aggregates_window_and_skips_bad_lines() {
+        let log = [
+            r#"{"ts_ms":500,"op":"render_composite","draft":false,"elapsed_ms":9000,"output":"renders/old.mp4"}"#,
+            r#"{"ts_ms":1000,"op":"render_composite","draft":false,"elapsed_ms":120000,"output":"renders/a.mp4"}"#,
+            r#"{"ts_ms":2000,"op":"render_composite","draft":true,"elapsed_ms":30000,"output":"renders/d.mp4"}"#,
+            "not json at all",
+            r#"{"ts_ms":2500,"op":"preview_frames","draft":true,"elapsed_ms":1500}"#,
+            r#"{"ts_ms":2600,"op":"preview_frames","elapsed_ms":2500}"#,
+            r#"{"ts_ms":2700,"op":"matte_base","elapsed_ms":4000}"#,
+            r#"{"ts_ms":2800,"op":"scene","elapsed_ms":700}"#,
+            r#"{"ts_ms":2900,"op":"mystery","elapsed_ms":99}"#,
+            r#"{"op":"scene","elapsed_ms":5}"#,
+            r#"{"ts_ms":5900,"op":"scene","elapsed_ms":300}"#,
+            r#"{"ts_ms":6001,"op":"scene","elapsed_ms":1}"#,
+            r#"{"ts_ms":3000,"op":"render_comp"#,
+        ]
+        .join("\n");
+        let usage = AgentUsage {
+            input_tokens: Some(1000),
+            output_tokens: Some(200),
+            cache_read_tokens: None,
+            cache_write_tokens: Some(50),
+            total_cost_usd: Some(0.42),
+        };
+        let m = compute_run_metrics(&log, 1000, 4000, "claude", Some("opus"), Some(&usage), true, false);
+        assert_eq!(m.duration_ms, 3000);
+        assert_eq!((m.renders.full.count, m.renders.full.ms), (1, 120000));
+        assert_eq!((m.renders.draft.count, m.renders.draft.ms), (1, 30000));
+        assert_eq!((m.renders.preview.count, m.renders.preview.ms), (2, 4000));
+        assert_eq!((m.renders.matte_base.count, m.renders.matte_base.ms), (1, 4000));
+        assert_eq!((m.renders.scene.count, m.renders.scene.ms), (2, 1000));
+        assert_eq!(m.render_ms_total, 159000);
+        assert_eq!(m.cost_usd, Some(0.42));
+        let t = m.tokens.unwrap();
+        assert_eq!((t.input, t.output, t.cache_read, t.cache_write), (Some(1000), Some(200), None, Some(50)));
+        let empty = compute_run_metrics("", 0, 10, "codex", None, None, false, true);
+        assert!(empty.tokens.is_none() && empty.cost_usd.is_none() && empty.cancelled);
+        assert_eq!(empty.render_ms_total, 0);
+    }
     use super::*;
     use axum::body::to_bytes;
 

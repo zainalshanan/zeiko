@@ -356,8 +356,27 @@ export interface AgentUsage {
   total_cost_usd?: number;
 }
 
+export interface RunOpStat {
+  count: number;
+  ms: number;
+}
+
+export interface RunMetrics {
+  started_ms: number;
+  finished_ms: number;
+  duration_ms: number;
+  driver: string;
+  model?: string;
+  ok: boolean;
+  cancelled: boolean;
+  tokens?: { input?: number; output?: number; cache_read?: number; cache_write?: number };
+  cost_usd?: number;
+  renders: { full: RunOpStat; draft: RunOpStat; preview: RunOpStat; matte_base: RunOpStat; scene: RunOpStat };
+  render_ms_total: number;
+}
+
 export interface AgentStreamEvent {
-  kind: "status" | "thinking" | "tool_start" | "tool_done" | "text" | "refresh" | "progress" | "done" | "error";
+  kind: "status" | "thinking" | "tool_start" | "tool_done" | "text" | "refresh" | "progress" | "metrics" | "done" | "error";
   label: string;
   detail?: string;
   tool_name?: string;
@@ -376,6 +395,7 @@ export interface ChatMsg {
   duration_ms?: number;
   steps?: AgentActivityStep[];
   usage?: AgentUsage;
+  metrics?: RunMetrics;
   resumed?: boolean;
   checkpoint_id?: string;
 }

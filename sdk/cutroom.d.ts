@@ -106,6 +106,31 @@ export interface EditPlan {
   effects?: VisualEffectPlacement[];
 }
 
+/**
+ * `preview_frames`: renders stills of the REAL composite (cuts, zooms, B-roll, overlays, captions,
+ * FX, grade) at output-timeline times into one tiled PNG `qa/preview_<unix_ms>.png` (3 columns).
+ * No audio, no MP4, never touches renders/. Far cheaper than a render: check before rendering.
+ * Result: `{ sheet, times_ms, width, elapsed_ms, note, warnings? }`.
+ */
+export interface PreviewFramesArgs {
+  /** 1..=9 output-timeline timestamps in ms. */
+  times_ms: number[];
+  /** Frame width in px (default 540). */
+  width?: number;
+  /** Optional inline plan fields merged over the saved edit_plan.json (same merge as render_composite). */
+  edit_plan?: Partial<EditPlan>;
+}
+
+/**
+ * `render_composite` args are an inline edit-plan override (merged over edit_plan.json) plus:
+ * `draft: true` renders a fast 540-wide preview (veryfast x264, crf 28) to
+ * `renders/final_<clip>_<aspect>_draft.mp4` (+ `qa/contact_*_draft.png`) without touching the final.
+ * Result includes `draft` and, when overlays/B-roll are stale after cut changes, `warnings`.
+ */
+export interface RenderCompositeArgs extends Partial<EditPlan> {
+  draft?: boolean;
+}
+
 /** One line of a `stack_type` card (sizes are px at 1080 wide). */
 export interface StackTypeLine {
   text: string;
@@ -184,7 +209,8 @@ export interface CutroomAction {
     | "save_edit_plan"
     | "list_edit_versions"
     | "restore_edit_version"
-    | "render_composite"
+    | "preview_frames" // PreviewFramesArgs: cheap stills of the real composite, no audio/MP4
+    | "render_composite" // RenderCompositeArgs: { draft: true } = fast 540p preview render
     | "qa"
     | "export_otio";
   args?: Record<string, unknown>;

@@ -17,7 +17,8 @@ Cutroom (`VideoHarness`) is a Rust-core multi-track AI video editor with a 2-too
    - `subject_matte` — Cut the speaker out of a clip window (`start_ms`, `duration_ms`, `model`: `u2net_human_seg` | `birefnet-portrait`) to an alpha `.mov`.
    - `set_zooms` / `add_zoom` — Save `zoom_keyframes.json` for smooth camera zoom and multi-point pan/follow. Face zooms are capped by `energy` (1.25x at standard; `subject: "screen"` allows deep UI zooms; `max_scale` overrides) and return `warnings`.
    - `save_edit_plan` — Save the full multi-track recipe to `edit_plan.json`. Returns `review` warnings (SFX with nothing moving on screen, heavy whooshes on subtle visuals, over-budget zooms/SFX/overlays) before you spend a render.
-   - `render_composite` — Composite A-roll, B-roll, alpha overlays, captions, SFX, auto-ducked BGM, FX, color grade, and zooms into final MP4 + 6-frame `qa/contact_*.png`.
+   - `preview_frames` — `{ times_ms: [...], width?: 540 }` → one tiled PNG of the real composite at those times, no video encode (seconds, not minutes). Use it for checks instead of rendering.
+   - `render_composite` — (`draft: true` = fast 540p `*_draft.mp4` for judging motion/timing.) Composite A-roll, B-roll, alpha overlays, captions, SFX, auto-ducked BGM, FX, color grade, and zooms into final MP4 + 6-frame `qa/contact_*.png`.
    - `qa` / `export_otio` / `switch_provider` / `doctor`
 
 ## Creative Palette (`edit_plan.json`)
@@ -33,13 +34,18 @@ Cutroom (`VideoHarness`) is a Rust-core multi-track AI video editor with a 2-too
 - **Real SFX (`assets/sfx/`)**: `message_pop`, `imessage_ding_real`, `whoosh_real`, `swoosh_transition`, `camera_shutter_real`, `boom_impact_real`, `pop_real`, `cash_register`, `bell_ding`, `typing_click`, `glitch_cut`, `tension_riser` (or download any new sound via `fetch_sfx`)
 - **Auto-Ducked BGM (`assets/music/`)**: `lofi_founder_beat.mp3`, `tech_minimal_bed.mp3` (auto-sidechain-ducks under speech; control base gain via `music_volume`, default `0.16`)
 
-## Standard Autonomous Workflow + Self-QA Loop
+## Workflow: Edit Sheet, Then Passes
 
-1. Run `list_project_state` to inspect clips, assets, and **remapped** post-trim word timings.
-2. Cut filler words / mistakes in `words.json` if needed.
-3. Capture live web B-roll (`capture_url`), fetch custom SFX/music (`fetch_sfx`), create alpha motion overlays (`write_overlay_scene`), and author smooth camera pan/zoom paths (`set_zooms`).
-4. Save `edit_plan.json` (`save_edit_plan`) and render (`render_composite`).
-5. **Self-QA Loop**: Open and visually inspect `qa/contact_*.png` (frames sit on the hook, zoom peaks and type cards; `qa_contact_times_ms` lists them). Check subject framing, caption safe zones, overlay readability, and B-roll layout. Fix any issue and re-render until clean.
+Skip passes that do not apply (faceless, carousel). Check each pass with the cheapest tool that can show the problem; do not render to find out.
+
+0. **Edit sheet.** Run `list_project_state` (it includes `edit_budget` and `pacing`), decide `energy` and style, then write `edit_sheet.md` in the project root: one line per beat with output-time range, the spoken line, and what happens (cut/zoom/card/B-roll/SFX/nothing) plus why. Re-read it and strike anything a human editor would not do (a speaker saying "recording" does not need a REC overlay). Keep it short.
+1. **Cut & picture lock.** Cuts, restarts, fillers (`cut_fillers`), pacing. Check by reading the remapped transcript; no render. If cuts change later, re-time overlays (the engine warns "picture lock broken").
+2. **Structure.** B-roll, zooms, transitions/FX. Check with `preview_frames` at zoom peaks and B-roll entrances.
+3. **Graphics.** Overlays and type cards. Put all `write_overlay_scene` / `render_scene_video` calls in ONE `cutroom_execute` so they render in parallel. Check each scene's preview still, then `preview_frames` at the moments they land.
+4. **Sound.** SFX and music last, synced to visuals that now exist. Fix the `review` warnings from `save_edit_plan`; check levels with `volumedetect` if needed.
+5. **Final.** One `render_composite`, read its contact sheet once. Use `draft: true` (540p, fast) only when motion or timing must be watched in motion. At most 2 full-quality renders per turn unless asked; prefer `preview_frames`.
+
+Put independent ops in one `cutroom_execute` call, avoid re-reading big state, and view one tiled sheet instead of many frames. For a revision to an existing edit, change only the affected pass, check it with `preview_frames` at the affected times, then render once.
 
 ## Key Paths
 

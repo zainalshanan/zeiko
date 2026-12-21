@@ -106,4 +106,4 @@ The app shows this next to each version in Export with copy buttons.
 - Music and sound must be royalty-free (the built-in library or `fetch_sfx`). Don't use commercial songs.
 - Captions always on; most short-form ads are watched muted.
 - Keep text and faces out of the bottom 20% and the right 15% of 9:16 (platform buttons sit there).
-- Check every render's `qa/contact_*.png` and run `qa_guardrails` before finishing. Finish with a short table: version, structure, opening, length, file.
+- Check the final render's `qa/contact_*.png` once and run `qa_guardrails` before finishing; use `preview_frames` for interim checks. Finish with a short table: version, structure, opening, length, file.
