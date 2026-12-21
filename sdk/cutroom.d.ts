@@ -9,7 +9,8 @@ export type CaptionStyle =
   | "box-pill"
   | "viral-bounce"
   | "minimal-clean"
-  | "editorial-sub";
+  | "editorial-sub"
+  | "editorial-thin";
 
 export type VisualEffectKind =
   | "flash"
@@ -100,6 +101,43 @@ export interface EditPlan {
   effects?: VisualEffectPlacement[];
 }
 
+/** One line of a `stack_type` card (sizes are px at 1080 wide). */
+export interface StackTypeLine {
+  text: string;
+  font?: "thin" | "light" | "light-italic" | "medium" | "semibold" | "black" | "black-italic" | "serif" | "serif-italic" | "geo" | "geo-semibold";
+  size?: number;
+  color?: string;
+  gradient?: string[];
+  gradient_angle?: number;
+  tracking?: number;
+  upper?: boolean;
+  dx?: number;
+  dy?: number;
+  /** Overlap with the previous line as a fraction of this line's size (default -0.1). */
+  gap?: number;
+  enter?: "blur" | "rise" | "drop" | "scale" | "track" | "letters" | "slide-left" | "slide-right" | "none";
+  delay_ms?: number;
+  enter_ms?: number;
+  opacity?: number;
+  shadow?: boolean;
+  /** Allow the word to run past the frame edges on purpose. */
+  bleed?: boolean;
+}
+
+/** A stacked editorial type card for the `stack_type` op. */
+export interface StackTypeCard {
+  start_ms: number;
+  end_ms: number;
+  x?: number;
+  y?: number;
+  align?: "center" | "left" | "right";
+  /** Cut a subject matte so the card sits behind the speaker. */
+  behind_subject?: boolean;
+  exit?: "blur" | "fade" | "none";
+  exit_ms?: number;
+  lines: StackTypeLine[];
+}
+
 export interface CutroomAction {
   op:
     | "doctor"
@@ -117,6 +155,8 @@ export interface CutroomAction {
     | "preview_scene"
     | "write_overlay_scene"
     | "render_scene_video"
+    | "stack_type"
+    | "join_takes"
     | "render_slides"
     | "tts_kokoro"
     | "beat_detect"

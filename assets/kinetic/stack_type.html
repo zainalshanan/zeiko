@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Stacked editorial type</title>
+<!--
+  Cutroom "stack_type" card renderer (stacked-editorial style).
+  The `stack_type` op injects a JSON spec below and copies assets/fonts/stack into ./fonts.
+  Deterministic: everything is a pure function of the frame passed to window.__VH_SEEK__(frame).
+
+  spec = {
+    width, height, fps, duration_ms,
+    card: {
+      x: 0.5, y: 0.22,                 // block centre (fractions of the frame)
+      align: "center" | "left" | "right",
+      exit: "blur" | "fade" | "none", exit_ms: 260,
+      lines: [{
+        text, font, size,              // size in px at 1080 wide
+        color, gradient: [c1, c2, ...], gradient_angle: 90,
+        tracking: -0.03, upper: false, dx: 0, dy: 0, gap: null,
+        enter: "blur" | "rise" | "drop" | "track" | "slide-left" | "slide-right" | "scale" | "letters" | "none",
+        delay_ms: 0, enter_ms: 420, shadow: true, bleed: false, opacity: 1
+      }]
+    }
+  }
+-->
+<style>
+  @font-face { font-family: "IDThin"; src: url("fonts/InterDisplay-Thin.ttf"); }
+  @font-face { font-family: "IDLight"; src: url("fonts/InterDisplay-Light.ttf"); }
+  @font-face { font-family: "IDLightItalic"; src: url("fonts/InterDisplay-LightItalic.ttf"); }
+  @font-face { font-family: "IDMedium"; src: url("fonts/InterDisplay-Medium.ttf"); }
+  @font-face { font-family: "IDSemiBold"; src: url("fonts/InterDisplay-SemiBold.ttf"); }
+  @font-face { font-family: "IDBlack"; src: url("fonts/InterDisplay-Black.ttf"); }
+  @font-face { font-family: "IDBlackItalic"; src: url("fonts/InterDisplay-BlackItalic.ttf"); }
+  @font-face { font-family: "ISerif"; src: url("fonts/InstrumentSerif-Regular.ttf"); }
+  @font-face { font-family: "ISerifItalic"; src: url("fonts/InstrumentSerif-Italic.ttf"); }
+  @font-face { font-family: "GeoBold"; src: url("fonts/Poppins-ExtraBold.ttf"); }
+  @font-face { font-family: "GeoSemi"; src: url("fonts/Poppins-SemiBold.ttf"); }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: transparent; overflow: hidden; }
+  #stage { position: relative; overflow: hidden; }
+  #block { position: absolute; display: flex; flex-direction: column; will-change: transform, filter, opacity; }
+  .line { display: block; white-space: nowrap; line-height: 0.92; will-change: transform, filter, opacity; }
+  .line .ch { display: inline-block; white-space: pre; }
+  .grad { -webkit-background-clip: text; background-clip: text; color: transparent !important; }
+</style>
+</head>
+<body>
+<div id="stage"><div id="block"></div></div>
+<svg width="0" height="0" style="position:absolute">
+  <defs id="defs"></defs>
+</svg>
+<script>
+const SPEC = /*__STACK_SPEC__*/null;
+
+const DEMO = {
+  width: 1080, height: 1920, fps: 30, duration_ms: 2600,
+  card: {
+    x: 0.5, y: 0.2, align: "center", exit: "blur",
+    lines: [
+      { text: "but the", font: "light", size: 64, enter: "blur" },
+      { text: "location", font: "black", size: 150, tracking: -0.045, enter: "rise", delay_ms: 120 }
+    ]
+  }
+};
+
+const S = SPEC || DEMO;
+const W = S.width || 1080, H = S.height || 1920, FPS = S.fps || 30;
+const DUR = Math.max(200, S.duration_ms || 2500);
+const K = W / 1080;
+const card = S.card || {};
+
+const FONTS = {
+  "thin": { fam: "IDThin", track: -0.02 },
+  "light": { fam: "IDLight", track: -0.02 },
+  "light-italic": { fam: "IDLightItalic", track: -0.02 },
+  "medium": { fam: "IDMedium", track: -0.03 },
+  "semibold": { fam: "IDSemiBold", track: -0.035 },
+  "black": { fam: "IDBlack", track: -0.045 },
+  "black-italic": { fam: "IDBlackItalic", track: -0.05 },
+  "serif": { fam: "ISerif", track: -0.01 },
+  "serif-italic": { fam: "ISerifItalic", track: -0.01 },
+  "geo": { fam: "GeoBold", track: -0.03 },
+  "geo-semibold": { fam: "GeoSemi", track: -0.02 }
+};
+
+const stage = document.getElementById("stage");
+const block = document.getElementById("block");
+const defs = document.getElementById("defs");
+stage.style.width = W + "px";
+stage.style.height = H + "px";
+document.body.style.width = W + "px";
+document.body.style.height = H + "px";
+
+const align = card.align || "center";
+block.style.alignItems = align === "left" ? "flex-start" : align === "right" ? "flex-end" : "center";
+block.style.textAlign = align;
+
+const lines = (card.lines || []).map((ln, i) => {
+  const f = FONTS[ln.font] || FONTS["medium"];
+  const el = document.createElement("div");
+  el.className = "line";
+  const text = ln.upper ? String(ln.text || "").toUpperCase() : String(ln.text || "");
+  const size = (ln.size || 90) * K;
+  el.style.fontFamily = `"${f.fam}", "Inter", "Helvetica Neue", Arial, sans-serif`;
+  el.style.fontSize = size + "px";
+  el.style.letterSpacing = (ln.tracking ?? f.track) + "em";
+  const isSerif = /serif/.test(ln.font || "");
+  el.style.lineHeight = isSerif ? "0.95" : "0.9";
+  if (ln.gradient && ln.gradient.length >= 2) {
+    el.classList.add("grad");
+    el.style.backgroundImage = `linear-gradient(${ln.gradient_angle ?? 90}deg, ${ln.gradient.join(", ")})`;
+  } else {
+    el.style.color = ln.color || "#FFFFFF";
+  }
+  // Tight stacking: lines overlap slightly like the reference edits (small lead-in kissing the hero word)
+  if (i > 0) {
+    const gap = ln.gap ?? -0.1;
+    el.style.marginTop = (gap * size) + "px";
+  }
+  const enter = ln.enter || "blur";
+  if (enter === "letters") {
+    for (const c of text) {
+      const s = document.createElement("span");
+      s.className = "ch";
+      s.textContent = c;
+      if (ln.gradient && ln.gradient.length >= 2) {
+        s.classList.add("grad");
+        s.style.backgroundImage = el.style.backgroundImage;
+      }
+      el.appendChild(s);
+    }
+  } else {
+    el.textContent = text;
+  }
+  // Horizontal motion blur filter (for slide entrances)
+  const fid = "mb" + i;
+  const filt = document.createElementNS("http://www.w3.org/2000/svg", "filter");
+  filt.setAttribute("id", fid);
+  filt.setAttribute("x", "-50%"); filt.setAttribute("y", "-50%");
+  filt.setAttribute("width", "200%"); filt.setAttribute("height", "200%");
+  const gb = document.createElementNS("http://www.w3.org/2000/svg", "feGaussianBlur");
+  gb.setAttribute("stdDeviation", "0 0");
+  filt.appendChild(gb);
+  defs.appendChild(filt);
+  block.appendChild(el);
+  return { ln, el, gb, fid, size, enter, baseTrack: (ln.tracking ?? f.track) };
+});
+
+// Position block: centre at (x, y); fit inside 92% width unless bleed
+let fitted = false;
+function layout() {
+  const maxW = W * 0.92;
+  if (!fitted && document.fonts && document.fonts.status === "loaded") {
+    for (const L of lines) {
+      if (L.ln.bleed) continue;
+      const w = L.el.scrollWidth;
+      if (w > maxW) {
+        const k = maxW / w;
+        L.size *= k;
+        L.el.style.fontSize = L.size + "px";
+      }
+    }
+    fitted = true;
+  }
+  const bw = block.offsetWidth, bh = block.offsetHeight;
+  const cx = (card.x ?? 0.5) * W, cy = (card.y ?? 0.22) * H;
+  let left = cx - bw / 2;
+  if (align === "left") left = (card.x ?? 0.08) * W;
+  if (align === "right") left = (card.x ?? 0.92) * W - bw;
+  block.style.left = left + "px";
+  block.style.top = (cy - bh / 2) + "px";
+}
+
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const expoOut = (t) => (t >= 1 ? 1 : 1 - Math.pow(2, -10 * t));
+const quartOut = (t) => 1 - Math.pow(1 - t, 4);
+const lerp = (a, b, t) => a + (b - a) * t;
+
+function shadowFor(L) {
+  if (L.ln.shadow === false) return "";
+  return ` drop-shadow(0 ${3 * K}px ${14 * K}px rgba(0,0,0,0.28))`;
+}
+
+function paint(ms) {
+  layout();
+  const exitMs = card.exit_ms ?? 260;
+  const exitKind = card.exit || "blur";
+  const eT = exitKind === "none" ? 0 : clamp((ms - (DUR - exitMs)) / exitMs);
+  const e = eT * eT;
+  // Whole-block exit
+  if (exitKind === "blur") {
+    block.style.filter = e > 0 ? `blur(${lerp(0, 18 * K, e)}px)` : "none";
+    block.style.opacity = String(1 - e);
+    block.style.transform = `scale(${lerp(1, 1.05, e)})`;
+  } else if (exitKind === "fade") {
+    block.style.filter = "none";
+    block.style.opacity = String(1 - e);
+    block.style.transform = "none";
+  }
+
+  for (const L of lines) {
+    const { ln, el, gb, enter } = L;
+    const dur = ln.enter_ms ?? 420;
+    const raw = clamp((ms - (ln.delay_ms ?? 0)) / dur);
+    const p = expoOut(raw);
+    const baseOp = ln.opacity ?? 1;
+    const dx = (ln.dx ?? 0) * K, dy = (ln.dy ?? 0) * K;
+    let tx = dx, ty = dy, sc = 1, blur = 0, op = baseOp, filt = "";
+    gb.setAttribute("stdDeviation", "0 0");
+
+    switch (enter) {
+      case "none":
+        break;
+      case "rise":
+        ty += lerp(46 * K, 0, p); blur = lerp(10 * K, 0, p); op = baseOp * clamp(raw * 2.2); break;
+      case "drop":
+        ty += lerp(-46 * K, 0, p); blur = lerp(10 * K, 0, p); op = baseOp * clamp(raw * 2.2); break;
+      case "scale":
+        sc = lerp(1.35, 1, p); blur = lerp(16 * K, 0, p); op = baseOp * clamp(raw * 2); break;
+      case "track":
+        el.style.letterSpacing = lerp(L.baseTrack + 0.22, L.baseTrack, p) + "em";
+        blur = lerp(12 * K, 0, p); op = baseOp * clamp(raw * 2); break;
+      case "slide-left":
+      case "slide-right": {
+        const dir = enter === "slide-left" ? 1 : -1;
+        tx += dir * lerp(260 * K, 0, p);
+        const mb = lerp(38 * K, 0, quartOut(raw));
+        gb.setAttribute("stdDeviation", `${mb} 0`);
+        filt = mb > 0.3 ? ` url(#${L.fid})` : "";
+        op = baseOp * clamp(raw * 3); break;
+      }
+      case "letters": {
+        const chs = el.querySelectorAll(".ch");
+        const n = Math.max(1, chs.length);
+        const stagger = Math.min(55, (dur * 0.6) / n);
+        chs.forEach((c, j) => {
+          const r = clamp((ms - (ln.delay_ms ?? 0) - j * stagger) / (dur * 0.55));
+          const q = expoOut(r);
+          c.style.opacity = String(clamp(r * 2));
+          c.style.filter = q < 1 ? `blur(${lerp(9 * K, 0, q)}px)` : "none";
+          c.style.transform = `translateY(${lerp(18 * K, 0, q)}px)`;
+        });
+        break;
+      }
+      case "blur":
+      default:
+        sc = lerp(1.08, 1, p); blur = lerp(16 * K, 0, p); op = baseOp * clamp(raw * 2.2); break;
+    }
+
+    el.style.opacity = String(op);
+    el.style.transform = `translate(${tx}px, ${ty}px) scale(${sc})`;
+    const blurPart = blur > 0.05 ? `blur(${blur}px)` : "";
+    const f = (blurPart + filt + shadowFor(L)).trim();
+    el.style.filter = f || "none";
+  }
+}
+
+window.__VH_SEEK__ = (frame) => paint((frame / FPS) * 1000);
+
+// Preview loop when opened directly in a browser
+if (!window.__VH_HEADLESS__) {
+  document.body.style.background = "#5d6b78";
+  const t0 = performance.now();
+  const loop = () => {
+    const ms = (performance.now() - t0) % (DUR + 600);
+    paint(Math.min(ms, DUR));
+    requestAnimationFrame(loop);
+  };
+  (document.fonts ? document.fonts.ready : Promise.resolve()).then(loop);
+} else {
+  paint(0);
+}
+</script>
+</body>
+</html>

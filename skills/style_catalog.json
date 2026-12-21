@@ -61,6 +61,18 @@
       "prompt_hint": "Use the persa-shorts skill: 9:16 full-bleed talking head, clean fixed-line one-word captions, subject_matte magazine-cover display words behind the head, and head-breaking-card-edge PiP over real apps."
     },
     {
+      "id": "stacked-editorial",
+      "name": "Stacked Editorial",
+      "tagline": "Thin one-word captions, stacked lead-in + hero-word type behind the head, soft blur-in motion",
+      "skill": "stacked-editorial",
+      "category": "talking-head",
+      "formats": ["9:16"],
+      "palette": ["#FFFFFF", "#F6C453", "#2563EB", "#7C3AED"],
+      "preview_image": "/assets/style-previews/stacked-editorial.png",
+      "badge": "Clean",
+      "prompt_hint": "Use the stacked-editorial skill: editorial-thin captions, stack_type cards (thin/serif lead-in + big black/geo/serif hero word, one soft gradient accent) on 1-2 key phrases per sentence, behind_subject on cards that cross the head, blur-in and motion-blur slide entrances, whip/blur-focus location cuts."
+    },
+    {
       "id": "screenshare-longform",
       "name": "Screenshare Longform",
       "tagline": "16:9 YouTube traveling-camera 12-frame glide & scripted interactive UI demos",

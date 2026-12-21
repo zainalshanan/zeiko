@@ -592,7 +592,7 @@ fn build_harness_prompt(project_dir: &Path, harness_root: &Path, user_prompt: &s
          - One style named -> load its skill via `read_skill` and follow it. Multiple styles / \"variants\" -> render one version per style (`output_name: \"<style-id>\"`, settings in `variants/<style-id>.json`). None specified -> choose or blend the best fit and state why in one line. Styles guide, never cage.\n\n\
          CUTROOM TOOLS (load only what this task needs):\n\
          - `cutroom_search`: inspect ops, presets & providers on demand.\n\
-         - `cutroom_execute`: batch ops (`list_project_state`, `list_skills`, `read_skill`, `read_brand_memory`, `save_brand_memory`, `cut_fillers`, `fix_subtitles`, `tts_kokoro`, `beat_detect`, `shot_sheets`, `subject_matte`, `analyze_reference`, `fetch_wikimedia`, `fetch_sfx`, `capture_url`, `preview_scene`, `write_overlay_scene`, `render_scene_video`, `render_slides`, `set_zooms`, `save_edit_plan`, `render_composite`, `qa_guardrails`, `export_otio`).\n\
+         - `cutroom_execute`: batch ops (`list_project_state`, `list_skills`, `read_skill`, `read_brand_memory`, `save_brand_memory`, `cut_fillers`, `fix_subtitles`, `tts_kokoro`, `beat_detect`, `shot_sheets`, `subject_matte`, `analyze_reference`, `fetch_wikimedia`, `fetch_sfx`, `capture_url`, `preview_scene`, `write_overlay_scene`, `render_scene_video`, `stack_type`, `join_takes`, `render_slides`, `set_zooms`, `save_edit_plan`, `render_composite`, `qa_guardrails`, `export_otio`).\n\
          - Skills on demand via `read_skill`: `'motion-craft'` for motion graphics, `'director-storyboard'` for planning, or any style skill.\n\n\
          GOOD HABITS:\n\
          1. Inspect first (`list_project_state` or just list the folder). Respect the media tags the user set (A-roll, B-roll, reference). Ask up to 3 quick questions only when a critical decision is missing; otherwise execute end-to-end.\n\
@@ -830,6 +830,10 @@ fn describe_cutroom_op(action: &serde_json::Value) -> (String, Option<String>) {
         "render_scene_video" => {
             let scene_id = arg_str(&["scene_id", "id"]).unwrap_or_else(|| "scene".to_string());
             (format!("Rendering motion scene ({scene_id})"), None)
+        }
+        "stack_type" => {
+            let n = args.get("cards").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+            (format!("Rendering stacked editorial type ({n} cards)"), None)
         }
         "preview_scene" => {
             let scene_id = arg_str(&["scene_id", "id"]).unwrap_or_else(|| "scene".to_string());

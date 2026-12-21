@@ -21,6 +21,9 @@ Users tag each file in `raw/` as `a-roll` (main footage), `b-roll` (cutaways), `
    - `capture_url` — Record any live website into `raw/` (`{ url, preset: "mobile-9x16"|"desktop-16x9", duration_sec }`).
    - `write_overlay_scene` — Write transparent HTML/CSS/GSAP to `scenes/<scene_id>/index.html` and render it to an alpha `.mov` in ONE step (`background: transparent`, expose `window.__VH_SEEK__(frame)`).
    - `render_scene_video` — Render an existing `scenes/<scene_id>/index.html` to alpha `.mov`.
+   - `stack_type` — Render stacked editorial type cards (thin/serif lead-in + big hero word, blur-in/motion-blur entrances) to alpha `.mov`s; `behind_subject: true` cuts a speaker matte so the word sits behind the head. Writes its overlays + caption suppress ranges straight into `edit_plan.json` (see the `stacked-editorial` skill).
+   - `join_takes` — Join several takes/locations (`files: ["a.mp4", {file, start_ms, end_ms}]`) into one normalized `raw/aroll.mp4` A-roll, with take boundaries.
+   - `subject_matte` — Cut the speaker out of a clip window (`start_ms`, `duration_ms`, `model`: `u2net_human_seg` | `birefnet-portrait`) to an alpha `.mov`.
    - `set_zooms` / `add_zoom` — Save `zoom_keyframes.json` for smooth camera zoom and multi-point pan/follow.
    - `save_edit_plan` — Save the full multi-track recipe to `edit_plan.json`.
    - `render_composite` — Composite A-roll, B-roll, alpha overlays, captions, SFX, auto-ducked BGM, FX, color grade, and zooms into final MP4 + 6-frame `qa/contact_*.png`.
@@ -28,7 +31,7 @@ Users tag each file in `raw/` as `a-roll` (main footage), `b-roll` (cutaways), `
 
 ## Creative Palette (`edit_plan.json`)
 
-- **Caption Presets (`caption_style`)**: `hormozi-pop` | `karaoke-read` | `box-pill` | `viral-bounce` | `minimal-clean`
+- **Caption Presets (`caption_style`)**: `hormozi-pop` | `karaoke-read` | `box-pill` | `viral-bounce` | `minimal-clean` | `editorial-sub` | `editorial-thin`
 - **Color Grades (`color_grade`)**: `cinematic` | `moody` | `vibrant` | `warm`
 - **Visual FX (`effects`)**: `flash` | `bw-punch` | `shake` | `whip-zoom` | `vignette` (`{ kind, at_ms, duration_ms }`)
 - **B-Roll Layouts (`broll_clips`)**: `fullscreen` | `split-top` | `pip-corner` | `card-top`, plus `j_cut_ms` & `l_cut_ms`

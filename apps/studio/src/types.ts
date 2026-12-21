@@ -16,7 +16,8 @@ export type CaptionPreset =
   | "box-pill"
   | "viral-bounce"
   | "minimal-clean"
-  | "editorial-sub";
+  | "editorial-sub"
+  | "editorial-thin";
 
 export type ColorGrade = "none" | "cinematic" | "moody" | "vibrant" | "warm";
 
@@ -405,6 +406,8 @@ export function normalizeEditPlan(raw: unknown, fallbackSource = ""): EditPlan {
     "box-pill",
     "viral-bounce",
     "minimal-clean",
+    "editorial-sub",
+    "editorial-thin",
   ];
   const rawCap = typeof obj.caption_style === "string" ? (obj.caption_style as CaptionPreset) : "hormozi-pop";
   const caption_style = validCaptions.includes(rawCap) ? rawCap : "hormozi-pop";

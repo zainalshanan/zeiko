@@ -161,7 +161,7 @@ fn code_mode_tools() -> Value {
         },
         {
             "name": "cutroom_execute",
-            "description": "Optional shortcuts: run a batch of Cutroom editing ops in ONE round-trip. Mix freely with direct ffmpeg/scripts/file edits whenever those give a better result. Ops: (list_project_state, set_media_role, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, audio_envelope, shot_sheets, subject_matte, fetch_wikimedia, fetch_stock, fetch_icon, analyze_reference, check_timeline, qa_guardrails, fetch_sfx, synth_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_storyboard, save_edit_plan, list_edit_versions, restore_edit_version, render_composite, add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
+            "description": "Optional shortcuts: run a batch of Cutroom editing ops in ONE round-trip. Mix freely with direct ffmpeg/scripts/file edits whenever those give a better result. Ops: (list_project_state, set_media_role, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, audio_envelope, shot_sheets, subject_matte, fetch_wikimedia, fetch_stock, fetch_icon, analyze_reference, check_timeline, qa_guardrails, fetch_sfx, synth_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, stack_type, join_takes, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_storyboard, save_edit_plan, list_edit_versions, restore_edit_version, render_composite, add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_dir", "actions"],
@@ -220,6 +220,8 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
                     "preview_scene",
                     "write_overlay_scene",
                     "render_scene_video",
+                    "stack_type",
+                    "join_takes",
                     "render_slides",
                     "tts_kokoro",
                     "beat_detect",
@@ -247,7 +249,7 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
                     "export_otio"
                 ],
                 "presets": {
-                    "caption_styles": ["hormozi-pop", "karaoke-read", "box-pill", "viral-bounce", "minimal-clean", "editorial-sub"],
+                    "caption_styles": ["hormozi-pop", "karaoke-read", "box-pill", "viral-bounce", "minimal-clean", "editorial-sub", "editorial-thin"],
                     "visual_effects": ["flash", "bw-punch", "shake", "whip-zoom", "vignette", "film-grain", "rgb-split", "blur-focus", "letterbox", "punch-cut"],
                     "color_grades": ["cinematic", "moody", "vibrant", "warm"],
                     "broll_layouts": ["fullscreen", "split-top", "pip-corner", "card-top"],
@@ -1153,6 +1155,21 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             if let Some(max_sec) = args.get("max_sec").and_then(|v| v.as_f64()) {
                 py_args.push("--max-sec".into());
                 py_args.push(format!("{max_sec}"));
+            } else if let Some(d) = args.get("duration_ms").and_then(|v| v.as_f64()) {
+                py_args.push("--max-sec".into());
+                py_args.push(format!("{:.3}", d / 1000.0));
+            }
+            if let Some(st) = args.get("start_ms").and_then(|v| v.as_f64()) {
+                py_args.push("--start".into());
+                py_args.push(format!("{:.3}", st / 1000.0));
+            }
+            if let Some(m) = args.get("model").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                py_args.push("--model".into());
+                py_args.push(m.trim().to_string());
+            }
+            if let Some(sm) = args.get("smooth").and_then(|v| v.as_f64()) {
+                py_args.push("--smooth".into());
+                py_args.push(format!("{sm}"));
             }
 
             let parsed =
@@ -1821,6 +1838,303 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                 "scene_id": scene_id,
                 "html_path": format!("scenes/{scene_id}/index.html"),
                 "render": render_out
+            }))
+        }
+        "join_takes" => {
+            // Join several recorded takes (different locations/cameras) into ONE normalized A-roll file
+            // so the rest of the pipeline (transcribe, cut_fillers, edit plan) works on a single source.
+            let takes = args
+                .get("files")
+                .and_then(|v| v.as_array())
+                .filter(|a| !a.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("join_takes needs 'files': [\"take1.mp4\", {{\"file\": \"take2.mp4\", \"start_ms\": 500, \"end_ms\": 9000}}]"))?
+                .clone();
+            let width = args["width"].as_u64().unwrap_or(1080);
+            let height = args["height"].as_u64().unwrap_or(1920);
+            let fps = args["fps"].as_u64().unwrap_or(30);
+            let out_name = args["out"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("aroll.mp4");
+            let out_abs = abs_dir.join("raw").join(out_name);
+            fs::create_dir_all(abs_dir.join("raw"))?;
+
+            let mut ff: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
+            let mut filters: Vec<String> = Vec::new();
+            let mut concat_in = String::new();
+            let mut boundaries: Vec<Value> = Vec::new();
+            let mut cursor_ms: f64 = 0.0;
+            for (i, t) in takes.iter().enumerate() {
+                let (name, st, en) = match t {
+                    Value::String(sv) => (sv.clone(), None, None),
+                    _ => (
+                        t["file"].as_str().unwrap_or_default().to_string(),
+                        t["start_ms"].as_u64(),
+                        t["end_ms"].as_u64(),
+                    ),
+                };
+                let src = resolve_project_or_asset_path(&abs_dir, &harness_root, &name, &["raw"], false);
+                if !src.exists() {
+                    anyhow::bail!("join_takes: take not found: {name}");
+                }
+                if let Some(s0) = st {
+                    ff.push("-ss".into());
+                    ff.push(format!("{:.3}", s0 as f64 / 1000.0));
+                }
+                if let (Some(e0), s0) = (en, st.unwrap_or(0)) {
+                    ff.push("-t".into());
+                    ff.push(format!("{:.3}", e0.saturating_sub(s0) as f64 / 1000.0));
+                }
+                ff.push("-i".into());
+                ff.push(strip_win_prefix(&src));
+                // Probe the (trimmed) duration for take boundaries
+                let probe = std::process::Command::new("ffprobe")
+                    .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
+                    .arg(strip_win_prefix(&src))
+                    .output()
+                    .ok()
+                    .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().ok())
+                    .unwrap_or(0.0)
+                    * 1000.0;
+                let s0 = st.unwrap_or(0) as f64;
+                let dur = en.map(|e| e as f64).unwrap_or(probe).min(probe.max(1.0)) - s0;
+                boundaries.push(json!({ "take": name, "start_ms": cursor_ms.round() as u64, "end_ms": (cursor_ms + dur.max(0.0)).round() as u64 }));
+                cursor_ms += dur.max(0.0);
+                filters.push(format!(
+                    "[{i}:v]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height},fps={fps},setsar=1,format=yuv420p[v{i}]"
+                ));
+                let has_audio = std::process::Command::new("ffprobe")
+                    .args(["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0"])
+                    .arg(strip_win_prefix(&src))
+                    .output()
+                    .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+                    .unwrap_or(false);
+                if has_audio {
+                    filters.push(format!("[{i}:a]aresample=48000,aformat=channel_layouts=stereo[a{i}]"));
+                } else {
+                    // Silent take (e.g. a screen recording): pad with silence so the concat stays in sync
+                    filters.push(format!(
+                        "anullsrc=r=48000:cl=stereo,atrim=duration={:.3}[a{i}]",
+                        dur.max(0.04) / 1000.0
+                    ));
+                }
+                concat_in.push_str(&format!("[v{i}][a{i}]"));
+            }
+            filters.push(format!("{concat_in}concat=n={}:v=1:a=1[v][a]", takes.len()));
+            ff.push("-filter_complex".into());
+            ff.push(filters.join(";"));
+            for a in ["-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"] {
+                ff.push(a.into());
+            }
+            ff.push(strip_win_prefix(&out_abs));
+            let out = tokio::process::Command::new("ffmpeg").args(&ff).output().await?;
+            if !out.status.success() {
+                anyhow::bail!("join_takes ffmpeg failed: {}", String::from_utf8_lossy(&out.stderr).chars().rev().take(600).collect::<String>().chars().rev().collect::<String>());
+            }
+            Ok(json!({
+                "out": format!("raw/{out_name}"),
+                "takes": boundaries,
+                "next": "Transcribe raw/<out> (Studio auto-transcribe or `cutroom subtitles`), then use it as source_file."
+            }))
+        }
+        "stack_type" => {
+            // Stacked editorial kinetic type cards (lead-in + hero word), one alpha .mov per card.
+            // Cards with `behind_subject: true` also get a subject matte cut from `matte_source`
+            // (a render of the same edit) so the hero word sits behind the speaker.
+            let prefix_raw = args
+                .get("scene_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("stack");
+            let prefix: String = prefix_raw
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                .collect();
+            let cards = args
+                .get("cards")
+                .and_then(|v| v.as_array())
+                .filter(|a| !a.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("stack_type needs a non-empty 'cards' array"))?
+                .clone();
+            let width = args["width"].as_u64().unwrap_or(1080);
+            let height = args["height"].as_u64().unwrap_or(1920);
+            let fps = args["fps"].as_u64().unwrap_or(30);
+            let force = args["force"].as_bool().unwrap_or(false);
+            let mut matte_source = args
+                .get("matte_source")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|raw| resolve_project_or_asset_path(&abs_dir, &harness_root, raw, &["renders", "raw"], false));
+            let wants_matte = cards.iter().any(|c| c["behind_subject"].as_bool().unwrap_or(false));
+            let mut matte_base_note: Option<String> = None;
+            if wants_matte && matte_source.is_none() {
+                // Auto-render a clean base of the current edit (no burned captions, no overlays) to cut
+                // the speaker from, so suppressed captions/old overlays never leak back in via the matte.
+                if let Some(mut base) = MasterRenderRequest::load_edit_plan(dir) {
+                    base.burn_subtitles = false;
+                    base.motion_overlays.clear();
+                    base.output_name = Some("matte_base".into());
+                    let snap = load_project(dir)?;
+                    let res = render_master_mp4(dir, &snap.config, &snap.brand, snap.transcript.as_ref(), &base).await?;
+                    matte_base_note = Some(res.output_path.clone());
+                    matte_source = Some(PathBuf::from(res.output_path));
+                }
+            }
+            let matte_model = args
+                .get("matte_model")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+
+            let template_path = harness_root.join("assets").join("kinetic").join("stack_type.html");
+            let template = fs::read_to_string(&template_path).map_err(|e| {
+                anyhow::anyhow!("Missing stack_type template '{}': {e}", template_path.display())
+            })?;
+            let fonts_src = harness_root.join("assets").join("fonts").join("stack");
+
+            let mut overlays: Vec<Value> = Vec::new();
+            let mut suppress: Vec<Value> = Vec::new();
+            let mut cards_out: Vec<Value> = Vec::new();
+            let mut notes: Vec<String> = Vec::new();
+
+            for (i, card) in cards.iter().enumerate() {
+                let start_ms = card["start_ms"].as_u64().unwrap_or(0);
+                let end_ms = card["end_ms"].as_u64().unwrap_or(start_ms + 2000);
+                if end_ms <= start_ms + 100 {
+                    notes.push(format!("card {} skipped: end_ms must be > start_ms", i + 1));
+                    continue;
+                }
+                let dur = end_ms - start_ms;
+                let scene_id = format!("{prefix}_{}", i + 1);
+                let scene_dir = abs_dir.join("scenes").join(&scene_id);
+                let fonts_dst = scene_dir.join("fonts");
+                fs::create_dir_all(&fonts_dst)?;
+                if let Ok(rd) = fs::read_dir(&fonts_src) {
+                    for ent in rd.flatten() {
+                        let src = ent.path();
+                        if src.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("ttf")) == Some(true) {
+                            let dst = fonts_dst.join(ent.file_name());
+                            if !dst.exists() {
+                                let _ = fs::copy(&src, &dst);
+                            }
+                        }
+                    }
+                }
+
+                let spec = json!({
+                    "width": width,
+                    "height": height,
+                    "fps": fps,
+                    "duration_ms": dur,
+                    "card": card
+                });
+                // Escape `</` so card text can never close the <script> tag
+                let spec_js = serde_json::to_string(&spec)?.replace("</", "<\\/");
+                let html = template.replace("/*__STACK_SPEC__*/null", &spec_js);
+                let html_abs = scene_dir.join("index.html");
+                fs::write(&html_abs, &html)?;
+
+                let render = render_scene_video_cached(
+                    &abs_dir, &harness_root, &scene_id, &html_abs, &html, width, height, fps, dur, true, force,
+                )
+                .await?;
+                let text_rel = render["artifact_path"]
+                    .as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("scenes/{scene_id}_rendered.mov"));
+                overlays.push(json!({ "clip_path": text_rel, "start_ms": start_ms, "end_ms": end_ms }));
+                suppress.push(json!({ "start_ms": start_ms, "end_ms": end_ms }));
+
+                let mut matte_rel: Option<String> = None;
+                if card["behind_subject"].as_bool().unwrap_or(false) {
+                    match &matte_source {
+                        Some(src) if src.exists() => {
+                            let rel = format!("scenes/{scene_id}_matte.mov");
+                            let out_abs = abs_dir.join(&rel);
+                            let mut py_args = vec![
+                                "--input".to_string(),
+                                strip_win_prefix(src),
+                                "--out".to_string(),
+                                strip_win_prefix(&out_abs),
+                                "--mode".to_string(),
+                                "video".to_string(),
+                                "--fps".to_string(),
+                                fps.to_string(),
+                                "--start".to_string(),
+                                format!("{:.3}", start_ms as f64 / 1000.0),
+                                "--max-sec".to_string(),
+                                format!("{:.3}", dur as f64 / 1000.0),
+                            ];
+                            if let Some(m) = &matte_model {
+                                py_args.push("--model".into());
+                                py_args.push(m.clone());
+                            }
+                            let res = run_python_json_script(&harness_root, "subject_matte.py", &py_args, Some(&abs_dir)).await?;
+                            if res["ok"].as_bool().unwrap_or(false) {
+                                overlays.push(json!({ "clip_path": rel, "start_ms": start_ms, "end_ms": end_ms }));
+                                matte_rel = Some(rel);
+                            } else {
+                                notes.push(format!(
+                                    "card {}: matte failed ({}); text will sit in front of the speaker",
+                                    i + 1,
+                                    res["message"].as_str().unwrap_or("unknown error")
+                                ));
+                            }
+                        }
+                        _ => notes.push(format!(
+                            "card {}: behind_subject needs edit_plan.json saved first (or pass `matte_source`, a caption-free render of the same edit)",
+                            i + 1
+                        )),
+                    }
+                }
+                let _ = render;
+                cards_out.push(json!({
+                    "scene_id": scene_id,
+                    "start_ms": start_ms,
+                    "end_ms": end_ms,
+                    "matte": matte_rel.is_some()
+                }));
+            }
+
+            // By default write the cards straight into edit_plan.json (replacing this prefix's earlier
+            // cards) so the agent never has to resend the whole plan. `apply: false` returns them instead.
+            let apply = args["apply"].as_bool().unwrap_or(true);
+            if apply {
+                if let Some(mut plan) = MasterRenderRequest::load_edit_plan(dir) {
+                    let own = format!("scenes/{prefix}_");
+                    let old_windows: Vec<(u64, u64)> = plan
+                        .motion_overlays
+                        .iter()
+                        .filter(|o| o.clip_path.starts_with(&own))
+                        .map(|o| (o.start_ms, o.end_ms))
+                        .collect();
+                    plan.motion_overlays.retain(|o| !o.clip_path.starts_with(&own));
+                    plan.caption_suppress_ranges
+                        .retain(|r| !old_windows.contains(&(r.start_ms, r.end_ms)));
+                    let new_overlays: Vec<vh_core::compositor::MotionOverlayPlacement> = serde_json::from_value(json!(overlays))?;
+                    let new_suppress: Vec<vh_core::compositor::CaptionSuppressRange> = serde_json::from_value(json!(suppress))?;
+                    plan.motion_overlays.extend(new_overlays);
+                    plan.caption_suppress_ranges.extend(new_suppress);
+                    let version = snapshot_edit_plan_version(&abs_dir, &plan, Some(&format!("stack_type {prefix}")))?;
+                    plan.save_edit_plan(dir)?;
+                    return Ok(json!({
+                        "applied_to": "edit_plan.json",
+                        "version": version,
+                        "cards": cards_out,
+                        "notes": notes,
+                        "next": "render_composite"
+                    }));
+                }
+                notes.push("no edit_plan.json yet: returning overlays instead of applying them".into());
+            }
+
+            Ok(json!({
+                "cards": cards_out,
+                "motion_overlays": overlays,
+                "caption_suppress_ranges": suppress,
+                "notes": notes,
+                "matte_base": matte_base_note,
+                "next": "Append `motion_overlays` (keep their order: text before its matte) and `caption_suppress_ranges` to edit_plan.json, then render_composite."
             }))
         }
         "render_scene_video" => {
