@@ -11,3 +11,7 @@ soundfile>=0.13.0
 
 # Future TTS extension:
 # kokoro>=0.9.0
+
+# Subject matte (text behind the speaker, cut-outs) via rembg + ONNX Runtime.
+# Models download on first use to ~/.rembg/models (u2net_human_seg ~170 MB).
+rembg[cpu]>=2.0.67

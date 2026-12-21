@@ -37,6 +37,26 @@
   .notif .ic { width: 40px; height: 40px; border-radius: 10px; background: linear-gradient(#5bf675, #0fbd2c); flex: none; }
   .notif b { font-size: 15px; } .notif p { font-size: 14px; line-height: 1.3; color: #333; margin-top: 2px; }
 
+  /* Stacked editorial (thin lead-in + hero word, depth behind subject) */
+  @font-face { font-family: "IDThin"; src: url("../../fonts/stack/InterDisplay-Thin.ttf"); }
+  @font-face { font-family: "IDLight"; src: url("../../fonts/stack/InterDisplay-Light.ttf"); }
+  @font-face { font-family: "IDBlack"; src: url("../../fonts/stack/InterDisplay-Black.ttf"); }
+  @font-face { font-family: "ISerif"; src: url("../../fonts/stack/InstrumentSerif-Regular.ttf"); }
+  @font-face { font-family: "ISerifItalic"; src: url("../../fonts/stack/InstrumentSerif-Italic.ttf"); }
+  @font-face { font-family: "GeoBold"; src: url("../../fonts/stack/Poppins-ExtraBold.ttf"); }
+  #stacked-editorial { background: #0d0f12; }
+  #stacked-editorial .ph { position: absolute; top: 56px; width: 360px; height: 640px; border-radius: 28px; overflow: hidden;
+    box-shadow: 0 40px 90px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.06) inset; }
+  #stacked-editorial .ph .bg { position: absolute; inset: 0; }
+  #stacked-editorial .ph .t { position: absolute; left: 0; right: 0; text-align: center; white-space: nowrap; line-height: .9;
+    filter: drop-shadow(0 3px 12px rgba(0,0,0,.25)); }
+  #stacked-editorial .ph img { position: absolute; left: 50%; bottom: 0; height: 470px; transform: translateX(-50%);
+    filter: brightness(0) invert(.22) sepia(.2); }
+  #stacked-editorial .lbl { position: absolute; top: 722px; width: 360px; text-align: center; color: #8b93a1; font-size: 16px; letter-spacing: .14em; font-weight: 600; }
+  .se-grad-gold { background: linear-gradient(90deg,#F6C453,#E08A2E); -webkit-background-clip: text; color: transparent; }
+  .se-grad-blue { background: linear-gradient(90deg,#2563EB,#22D3EE); -webkit-background-clip: text; color: transparent; }
+  .se-grad-violet { background: linear-gradient(90deg,#B49CFB,#7C3AED); -webkit-background-clip: text; color: transparent; }
+
   /* 2. Canvas minimal */
   #canvas-minimal { background: #F7F5EF; color: #18191D; }
   #canvas-minimal .eyebrow { left: 90px; top: 92px; font-size: 18px; letter-spacing: .18em; color: #1D4ED8; font-weight: 600; }
@@ -279,6 +299,32 @@
     <div class="n">08 / 08</div><h2>Want this for your business?</h2><p>Comment SYSTEM and I'll send you the checklist.</p>
     <div class="foot"><span>@yourbrand</span><span>Save ↓</span></div>
   </div>
+</section>
+
+<section class="card" id="stacked-editorial">
+  <div class="ph" style="left:58px">
+    <div class="bg" style="background:linear-gradient(180deg,#5aa9de 0%,#9fd0ee 46%,#7fae55 47%,#4f7f33 100%)"></div>
+    <div class="t" style="top:150px; font-family:IDThin; font-size:64px; color:#fff; letter-spacing:-.02em">I'm not</div>
+    <div class="t se-grad-gold" style="top:200px; font-family:IDBlack; font-size:150px; letter-spacing:-.05em">AI.</div>
+    <img src="../../art/people/bust1.webp" style="height:330px"/>
+  </div>
+  <div class="ph" style="left:460px">
+    <div class="bg" style="background:linear-gradient(90deg,#c9d3c4 0 22%,#e9ece4 22% 26%,#b9c6b2 26% 74%,#e9ece4 74% 78%,#c9d3c4 78%)"></div>
+    <div class="t" style="top:150px; font-family:ISerif; font-size:68px; color:#fff">AND THIS</div>
+    <div class="t" style="top:206px; font-family:ISerifItalic; font-size:150px" ><span class="se-grad-violet">is it.</span></div>
+    <img src="../../art/people/bust2.webp" style="height:300px"/>
+    <div class="t" style="top:520px; font-family:IDLight; font-size:30px; color:#fff">than the rest.</div>
+  </div>
+  <div class="ph" style="left:862px">
+    <div class="bg" style="background:radial-gradient(260px 200px at 30% 30%,#fff7e8,transparent 70%),linear-gradient(180deg,#efe7dc,#cdbfae)"></div>
+    <div class="t" style="top:176px; font-family:IDLight; font-size:44px; color:#fff">if you're on</div>
+    <div class="t se-grad-blue" style="top:214px; font-family:GeoBold; font-size:62px; letter-spacing:-.03em">Instagram</div>
+    <img src="../../art/people/bust4.webp" style="height:420px"/>
+    <div class="t" style="top:520px; font-family:IDLight; font-size:30px; color:#fff">every single week</div>
+  </div>
+  <div class="lbl" style="left:58px">THIN + BLACK</div>
+  <div class="lbl" style="left:460px">CONDENSED SERIF</div>
+  <div class="lbl" style="left:862px">GEO + GRADIENT</div>
 </section>
 
 <section class="card" id="thumbnail-cover">

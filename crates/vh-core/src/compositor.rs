@@ -103,7 +103,7 @@ pub struct MasterRenderRequest {
     /// Mirror / flip the camera horizontally (hflip) — fixes webcam selfie-mirror feel!
     #[serde(default)]
     pub flip_horizontal: bool,
-    /// CapCut-style caption preset: "hormozi-pop" | "karaoke-read" | "box-pill" | "viral-bounce" | "minimal-clean" | "editorial-sub"
+    /// CapCut-style caption preset: "hormozi-pop" | "karaoke-read" | "box-pill" | "viral-bounce" | "minimal-clean" | "editorial-sub" | "editorial-thin"
     #[serde(default)]
     pub caption_style: Option<String>,
     /// Optional `[start_ms, end_ms]` windows where burned captions are muted (prevents doubling up over kinetic typography or title cards!)
@@ -301,6 +301,21 @@ fn resolve_sfx_file(project_dir: &Path, kind: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Locate the bundled caption font folder (`assets/fonts/stack`) in the workspace.
+fn resolve_caption_fonts_dir(project_dir: &Path) -> Option<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(p) = project_dir.parent().and_then(|p| p.parent()) {
+        roots.push(p.to_path_buf());
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+    roots
+        .into_iter()
+        .map(|r| r.join("assets").join("fonts").join("stack"))
+        .find(|d| d.is_dir())
 }
 
 /// Locate a real .mp3 or .wav BGM track in `project/audio/` or workspace `assets/music/`.
@@ -1107,7 +1122,18 @@ pub async fn render_master_mp4(
             .to_string_lossy()
             .replace('\\', "/")
             .replace(':', "\\:");
-        filter_parts.push(format!("{cur_v}ass='{escaped}',format=yuv420p[vout]"));
+        // Point libass at the bundled caption fonts (e.g. Inter Display Light for "editorial-thin")
+        let fonts_opt = resolve_caption_fonts_dir(project_dir)
+            .map(|d| {
+                let raw = d.to_string_lossy();
+                let esc = raw
+                    .trim_start_matches(r"\\?\")
+                    .replace('\\', "/")
+                    .replace(':', "\\:");
+                format!(":fontsdir='{esc}'")
+            })
+            .unwrap_or_default();
+        filter_parts.push(format!("{cur_v}ass='{escaped}'{fonts_opt},format=yuv420p[vout]"));
     } else {
         filter_parts.push(format!("{cur_v}format=yuv420p[vout]"));
     }

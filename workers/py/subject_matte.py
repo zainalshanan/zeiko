@@ -22,7 +22,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-INSTALL_HINT = "pip install rembg onnxruntime"
+INSTALL_HINT = "pip install \"rembg[cpu]\"  (or rerun Cutroom setup: it is in workers/py/requirements.txt)"
+# Fast, clean human matte (~0.2 s/frame on CPU). `birefnet-portrait` is finer on hair but ~40x slower.
+DEFAULT_MODEL = "u2net_human_seg"
 
 
 def strip_win_prefix(p: str) -> str:
@@ -48,14 +50,17 @@ def log(msg: str) -> None:
     print(f"[subject_matte] {msg}", file=sys.stderr)
 
 
+_IMAGE_MODEL = [DEFAULT_MODEL]
+
+
 def matte_image_rembg(in_path: Path, out_path: Path) -> bool:
     try:
-        from rembg import remove  # type: ignore
+        from rembg import new_session, remove  # type: ignore
     except Exception:
         return False
 
     raw = in_path.read_bytes()
-    result = remove(raw)
+    result = remove(raw, session=new_session(_IMAGE_MODEL[0]))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(result)
     return out_path.exists() and out_path.stat().st_size > 100
@@ -118,7 +123,15 @@ def matte_image_cv2_grabcut(in_path: Path, out_path: Path) -> bool:
         return False
 
 
-def matte_video_frames(in_path: Path, out_path: Path, fps: int, max_sec: float) -> tuple[bool, str, int]:
+def matte_video_frames(
+    in_path: Path,
+    out_path: Path,
+    fps: int,
+    max_sec: float,
+    start_sec: float = 0.0,
+    model: str = DEFAULT_MODEL,
+    smooth: float = 0.35,
+) -> tuple[bool, str, int]:
     engine = ""
     rembg_remove = None
     rembg_session = None
@@ -128,8 +141,8 @@ def matte_video_frames(in_path: Path, out_path: Path, fps: int, max_sec: float) 
         from rembg import new_session, remove  # type: ignore
 
         rembg_remove = remove
-        rembg_session = new_session()
-        engine = "rembg"
+        rembg_session = new_session(model or DEFAULT_MODEL)
+        engine = f"rembg:{model or DEFAULT_MODEL}"
     except Exception:
         try:
             import mediapipe as mp  # type: ignore
@@ -153,6 +166,8 @@ def matte_video_frames(in_path: Path, out_path: Path, fps: int, max_sec: float) 
             "-y",
             "-v",
             "error",
+            "-ss",
+            f"{max(0.0, start_sec):.3f}",
             "-i",
             str(in_path),
             "-t",
@@ -170,10 +185,22 @@ def matte_video_frames(in_path: Path, out_path: Path, fps: int, max_sec: float) 
         if not frames:
             raise RuntimeError("No video frames extracted from input.")
 
-        if engine == "rembg" and rembg_remove is not None:
+        if engine.startswith("rembg") and rembg_remove is not None:
+            import numpy as np
+            from PIL import Image  # type: ignore
+
+            prev = None
+            k = max(0.0, min(0.8, smooth))
             for f in frames:
-                matted = rembg_remove(f.read_bytes(), session=rembg_session)
-                (out_dir / f.name).write_bytes(matted)
+                rgb_img = Image.open(f).convert("RGB")
+                mask_img = rembg_remove(rgb_img, session=rembg_session, only_mask=True)
+                alpha = np.asarray(mask_img.convert("L"), dtype=np.float32)
+                # Temporal smoothing kills per-frame edge shimmer without lagging real motion much
+                if prev is not None and k > 0:
+                    alpha = alpha * (1.0 - k) + prev * k
+                prev = alpha
+                rgba = np.dstack([np.asarray(rgb_img), np.clip(alpha, 0, 255).astype(np.uint8)])
+                Image.fromarray(rgba, mode="RGBA").save(str(out_dir / f.name), format="PNG")
         elif engine == "mediapipe" and mp_mod is not None:
             import numpy as np
             from PIL import Image  # type: ignore
@@ -245,6 +272,9 @@ def main() -> None:
     parser.add_argument("--mode", choices=["image", "video"], default="image", help="Processing mode.")
     parser.add_argument("--fps", type=int, default=30, help="Frame rate for video matting (default: 30).")
     parser.add_argument("--max-sec", type=float, default=10.0, help="Max duration in seconds for video mode.")
+    parser.add_argument("--start", type=float, default=0.0, help="Start offset in seconds for video mode.")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="rembg model (u2net_human_seg | birefnet-portrait | isnet-general-use).")
+    parser.add_argument("--smooth", type=float, default=0.35, help="Temporal alpha smoothing 0..0.8 (video mode).")
     args = parser.parse_args()
 
     try:
@@ -254,6 +284,7 @@ def main() -> None:
             raise FileNotFoundError(f"Input file not found: {in_path}")
 
         if args.mode == "image":
+            _IMAGE_MODEL[0] = str(args.model or DEFAULT_MODEL)
             engine = ""
             if matte_image_rembg(in_path, out_path):
                 engine = "rembg"
@@ -293,7 +324,15 @@ def main() -> None:
             return
 
         # Video mode
-        ok, engine, frame_count = matte_video_frames(in_path, out_path, int(args.fps), float(args.max_sec))
+        ok, engine, frame_count = matte_video_frames(
+            in_path,
+            out_path,
+            int(args.fps),
+            float(args.max_sec),
+            float(args.start),
+            str(args.model),
+            float(args.smooth),
+        )
         if not ok:
             sys.stdout.write(
                 json.dumps(

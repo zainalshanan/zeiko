@@ -173,6 +173,7 @@ impl Transcript {
     /// - "viral-bounce"  : High-energy 1–2 word punchy bounce-in captions
     /// - "minimal-clean" : Refined Apple/documentary subtitle look
     /// - "editorial-sub" : Subtle cinema/editorial lower-third subtitle bar (6 words, clean readability)
+    /// - "editorial-thin": One small thin word at a time (Inter Display Light) at chest height, soft halo, blur-free pop
     /// Always auto-fits long words/URLs inside safe margins and bridges micro-gaps so captions never disappear!
     pub fn to_ass_styled(
         &self,
@@ -256,6 +257,16 @@ impl Transcript {
                     0.84_f64,
                     "#E2E8F0",
                 ),
+                "editorial-thin" | "thin" | "stacked-editorial" => (
+                    1usize,
+                    54.0_f64,
+                    false,
+                    1u32,
+                    2u32,
+                    0u32,
+                    0.60_f64,
+                    "#FFFFFF",
+                ),
                 "editorial-sub" | "editorial" | "cinema" => (
                     6usize,
                     46.0_f64,
@@ -307,7 +318,11 @@ impl Transcript {
         let base_fs = (base_fs_1080 * scale).round() as u32;
         let primary_ass = hex_to_ass_bgr(&brand.captions.base_color);
         let accent_ass = hex_to_ass_bgr(accent_hex);
-        let outline_ass = if border_style == 3 {
+        let is_thin = matches!(preset.as_str(), "editorial-thin" | "thin" | "stacked-editorial");
+        let outline_ass = if is_thin {
+            // Barely-there dark halo (blurred) so thin type stays readable on bright skies
+            "&HC8000000".to_string()
+        } else if border_style == 3 {
             "&H550A0E17".to_string()
         } else {
             hex_to_ass_bgr(&brand.captions.outline_color)
@@ -320,13 +335,21 @@ impl Transcript {
         let margin_x = ((width as f64) * 0.075).round() as u32; // generous safe left/right margins
         let safe_width = (width as f64) - (margin_x as f64 * 2.0);
         let margin_v = ((1.0 - pos_y_ratio) * height as f64).round() as u32;
-        let font_name = if uppercase { "Arial Black" } else { "Segoe UI" };
+        let font_name = if is_thin {
+            // Shipped in assets/fonts/stack (compositor passes it to libass via fontsdir)
+            "Inter Display Light"
+        } else if uppercase {
+            "Arial Black"
+        } else {
+            "Segoe UI"
+        };
+        let bold_flag = if is_thin { 0 } else { -1 };
 
         let mut out = format!(
             "[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n\
              [V4+ Styles]\n\
              Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
-             Style: Default,{font_name},{base_fs},{primary_ass},{accent_ass},{outline_ass},{back_ass},-1,0,0,0,100,100,0,0,{border_style},{outline_w},{shadow_d},2,{margin_x},{margin_x},{margin_v},1\n\n\
+             Style: Default,{font_name},{base_fs},{primary_ass},{accent_ass},{outline_ass},{back_ass},{bold_flag},0,0,0,100,100,0,0,{border_style},{outline_w},{shadow_d},2,{margin_x},{margin_x},{margin_v},1\n\n\
              [Events]\n\
              Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
         );
@@ -365,6 +388,17 @@ impl Transcript {
             } else {
                 String::new()
             };
+
+            if is_thin {
+                // One thin word, soft halo, gentle settle-in (no box, no stroke)
+                out.push_str(&format!(
+                    "Dialogue: 0,{},{},Default,,0,0,0,,{{{fs_tag}\\blur4\\fscx94\\fscy94\\t(0,160,\\fscx100\\fscy100)\\fad(90,60)}}{}\n",
+                    format_ass_time(cue.start_ms),
+                    format_ass_time(cue.end_ms),
+                    disp_texts.join(" ")
+                ));
+                continue;
+            }
 
             if is_minimal {
                 // Clean single line per cue with soft fade-in
