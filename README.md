@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/editor.png" alt="The Cutroom editor: a vertical video preview with captions in the centre, the AI director's chat on the right showing the steps it took, and a timeline underneath" width="100%">
+  <img src="docs/images/editor.png" alt="The Cutroom editor: a vertical video preview with captions in the centre, the AI director's chat beside it showing the steps it took, and a timeline underneath" width="100%">
 </p>
 
 ## What it does
@@ -33,7 +33,7 @@ Cutroom pairs a full video editor with an **AI director**: the coding agent you 
 - **Mixes the sound:** music that ducks under your voice automatically, plus sound effects on the beats.
 - **Checks its own work:** it renders, looks at frames from the result, and fixes what's off before handing it back.
 
-You stay in control: changes show on the timeline, you can point at any frame and tell the director what to fix, and edits can be undone.
+You stay in control: changes show on the timeline, you can point at any frame and tell the director what to fix, and edits can be undone. With Claude Code you can also send a message while it works: it reads it at its next step and adjusts without starting over.
 
 **No API keys, no uploads, no subscription.** Your footage never leaves your computer. Cutroom uses the AI plan you have, and rendering, transcription and effects all run locally.
 
@@ -167,7 +167,7 @@ Every project has two workspaces, **Capture** and **Studio**, plus an **Export**
 | Step | What you do |
 |---|---|
 | **Capture** | Record your camera, screen or voice (with a built-in teleprompter), or drop in files you already have. |
-| **Studio** | Ask the director for what you want, such as *"cut the ums, add captions and music, record my website as B-roll"*. Watch it work, then refine it: ask again, pin a frame (**C**) to point at what's wrong, cut words in the transcript, or adjust music and captions on the timeline. In the **Media** tab, tag each file as **A-roll**, **B-roll** or **Reference**, or leave it on **Auto**. A reference is an edit you want yours to look like: the director studies it and matches the style, but never cuts it into your video. You can also attach a reference straight into the chat. |
+| **Studio** | Ask the director for what you want, such as *"cut the ums, add captions and music, record my website as B-roll"*. The director has its own column beside the video (drag to resize, or move it to the other side); a new project shows just the director until you add footage. Watch it work, then refine it: ask again, pin a frame (**C**) to point at what's wrong, cut words in the transcript, or adjust music and captions on the timeline. Open **Media** at the top to tag each file as **A-roll**, **B-roll** or **Reference**, or leave it on **Auto**. A reference is an edit you want yours to look like: the director studies it and matches the style, but never cuts it into your video. You can also attach a reference straight into the chat. |
 | **Export** | Get your renders for TikTok, Reels, Shorts or YouTube, plus ProRes, WebM, WAV or MP3 copies, an `.srt` subtitle file and an `.otio` timeline for DaVinci Resolve or Premiere. |
 
 ## A tour of the studio
@@ -195,7 +195,7 @@ Every project has two workspaces, **Capture** and **Studio**, plus an **Export**
   </tr>
 </table>
 
-**Also built in:** your **brand kit** (colours, fonts, social handle and notes the director follows), a **royalty-free library** of music and sound effects (the director can fetch more on request), **OpenTimelineIO export** (in the Export window) to finish an edit in DaVinci Resolve or Premiere, and **integrations** with your own MCP servers.
+**Also built in:** your **brand kit** (colours, fonts, social handle and notes the director follows), a **royalty-free library** of music and sound effects (the director can fetch more on request), **OpenTimelineIO export** (in the Export window) to finish an edit in DaVinci Resolve or Premiere, **integrations** with your own MCP servers, and **any file or folder** in the chat: attach documents or a folder, or link a folder on your computer (such as a website's code) so the director can work from it in place.
 
 ## Updating and uninstalling
 
