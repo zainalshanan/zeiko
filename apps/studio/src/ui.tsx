@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, Copy, X } from "lucide-react";
 
 /** Dropdown menu anchored to its trigger; closes on outside click and Escape. */
@@ -31,11 +31,24 @@ export const Menu: React.FC<{
   }, [open]);
 
   const [vertical, horizontal] = placement.split("-");
+  // Slide a left-aligned menu back so it never runs past the window's right edge.
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [shift, setShift] = useState(0);
+  useLayoutEffect(() => {
+    if (!open || horizontal !== "left" || !ref.current || !menuRef.current) return;
+    const right = ref.current.getBoundingClientRect().left + menuRef.current.offsetWidth;
+    setShift(Math.min(0, window.innerWidth - 8 - right));
+  }, [open, horizontal]);
   return (
     <div className="menu-anchor" ref={ref}>
       {trigger({ open, toggle: () => setOpen((v) => !v) })}
       {open && (
-        <div className={`menu ${vertical} ${horizontal}`} role="menu" style={width ? { width } : undefined}>
+        <div
+          ref={menuRef}
+          className={`menu ${vertical} ${horizontal}`}
+          role="menu"
+          style={{ width, ...(horizontal === "left" ? { left: shift } : {}) }}
+        >
           {children(() => setOpen(false))}
         </div>
       )}
