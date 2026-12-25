@@ -535,21 +535,41 @@ struct WorkspaceSettingsFile {
     /// Off by default: the brand kit (brand.json, NOTES.md, blacklist.md) reaches the AI only if the user opts in.
     #[serde(default)]
     share_brand_kit: bool,
+    /// Off by default: the director gets Cutroom, its integrations and the tools editing needs, not every
+    /// connector and plugin the user has in Claude Code. Those cost tokens on each step of a run.
+    #[serde(default)]
+    all_claude_tools: bool,
+}
+
+fn workspace_settings(harness_root: &Path) -> WorkspaceSettingsFile {
+    fs::read_to_string(harness_root.join("cutroom_settings.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_workspace_settings(harness_root: &Path, settings: &WorkspaceSettingsFile) -> VhResult<()> {
+    let pretty = serde_json::to_string_pretty(settings)?;
+    fs::write(harness_root.join("cutroom_settings.json"), format!("{pretty}\n"))?;
+    Ok(())
+}
+
+/// Whether the director also gets the user's own Claude Code connectors, plugins and full tool set.
+pub fn all_claude_tools(harness_root: &Path) -> bool {
+    workspace_settings(harness_root).all_claude_tools
+}
+
+pub fn set_all_claude_tools(harness_root: &Path, on: bool) -> VhResult<()> {
+    save_workspace_settings(harness_root, &WorkspaceSettingsFile { all_claude_tools: on, ..workspace_settings(harness_root) })
 }
 
 /// Whether the user lets the director see their brand kit and rules.
 pub fn brand_kit_shared(harness_root: &Path) -> bool {
-    fs::read_to_string(harness_root.join("cutroom_settings.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<WorkspaceSettingsFile>(&s).ok())
-        .map(|f| f.share_brand_kit)
-        .unwrap_or(false)
+    workspace_settings(harness_root).share_brand_kit
 }
 
 pub fn set_brand_kit_shared(harness_root: &Path, shared: bool) -> VhResult<()> {
-    let pretty = serde_json::to_string_pretty(&WorkspaceSettingsFile { share_brand_kit: shared })?;
-    fs::write(harness_root.join("cutroom_settings.json"), format!("{pretty}\n"))?;
-    Ok(())
+    save_workspace_settings(harness_root, &WorkspaceSettingsFile { share_brand_kit: shared, ..workspace_settings(harness_root) })
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

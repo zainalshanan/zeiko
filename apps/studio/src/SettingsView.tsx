@@ -111,7 +111,7 @@ interface SettingsViewProps {
   onOpenBrandKit: () => void;
 }
 
-type WorkspaceSettings = { share_brand_kit: boolean; folders: string[] };
+type WorkspaceSettings = { share_brand_kit: boolean; all_claude_tools: boolean; folders: string[] };
 
 /** Workspace-wide settings stored next to the Cutroom folder (`cutroom_settings.json`, `workspace_folders.json`). */
 function useWorkspaceSettings(apiBase: string, onNotify: (m: string) => void) {
@@ -479,6 +479,8 @@ type IntegrationsData = { managed: McpIntegrationSummary[]; detected: DetectedMc
 const IntegrationsSection: React.FC<{ apiBase: string; onNotify: (m: string) => void }> = ({ apiBase, onNotify }) => {
   const [data, setData] = useState<IntegrationsData>({ managed: [], detected: [] });
   const [loading, setLoading] = useState(true);
+  const { settings, save: saveSettings } = useWorkspaceSettings(apiBase, onNotify);
+  const allTools = settings?.all_claude_tools ?? false;
   const [dialog, setDialog] = useState<null | "nanobanana" | "higgsfield" | "custom">(null);
 
   const load = async () => {
@@ -565,6 +567,27 @@ const IntegrationsSection: React.FC<{ apiBase: string; onNotify: (m: string) => 
         </p>
       </div>
 
+      <div className="list-card">
+        <div className="list-row">
+          <div className="row-main">
+            <div className="row-title">Use all my Claude Code tools</div>
+            <div className="row-sub">
+              {allTools
+                ? "On. The director also gets every connector, plugin and tool from your Claude Code setup. Runs use more tokens."
+                : "Off. The director gets Cutroom, the integrations below and the tools it needs for editing. Runs use fewer tokens."}
+            </div>
+          </div>
+          <div className="row-actions">
+            <Switch
+              checked={allTools}
+              label="Use all my Claude Code tools"
+              disabled={!settings}
+              onChange={(next) => void saveSettings({ all_claude_tools: next })}
+            />
+          </div>
+        </div>
+      </div>
+
       <div className="settings-group">
         <div className="insp-head">
           <div className="settings-group-title">Connected</div>
@@ -604,7 +627,11 @@ const IntegrationsSection: React.FC<{ apiBase: string; onNotify: (m: string) => 
                 </div>
                 <div className="row-sub">From {d.source}. Manage it there.</div>
               </div>
-              <span className="badge ok"><CheckCircle2 size={12} /> Available</span>
+              {allTools || d.source === "Antigravity CLI" || /higgsfield|banana/i.test(d.name) ? (
+                <span className="badge ok"><CheckCircle2 size={12} /> Available</span>
+              ) : (
+                <span className="badge">Not used</span>
+              )}
             </div>
           ))}
           {!loading && data.managed.length === 0 && data.detected.length === 0 && (

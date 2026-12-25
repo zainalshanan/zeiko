@@ -4443,12 +4443,15 @@ struct WorkspaceSettingsReq {
     #[serde(default)]
     share_brand_kit: Option<bool>,
     #[serde(default)]
+    all_claude_tools: Option<bool>,
+    #[serde(default)]
     folders: Option<Vec<String>>,
 }
 
 fn workspace_settings_json(root: &Path) -> serde_json::Value {
     serde_json::json!({
         "share_brand_kit": vh_core::workspace::brand_kit_shared(root),
+        "all_claude_tools": vh_core::workspace::all_claude_tools(root),
         "folders": vh_core::workspace::read_workspace_folders(root),
     })
 }
@@ -4463,6 +4466,10 @@ async fn save_workspace_settings_api(
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     if let Some(shared) = req.share_brand_kit {
         vh_core::workspace::set_brand_kit_shared(&state.harness_root, shared)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    if let Some(on) = req.all_claude_tools {
+        vh_core::workspace::set_all_claude_tools(&state.harness_root, on)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
     if let Some(folders) = req.folders {

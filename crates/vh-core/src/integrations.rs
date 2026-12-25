@@ -213,6 +213,30 @@ fn read_json(path: &Path) -> Option<Value> {
 }
 
 /// MCP servers configured in the user's Claude Code and Antigravity CLI settings (names only).
+/// The image and video generators Cutroom's Integrations page has people add to Claude Code itself.
+/// The director always gets these, even without the rest of the user's Claude tools.
+pub fn is_media_generator(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.contains("higgsfield") || name.contains("banana")
+}
+
+fn pick_media_generators(claude_config: &Value) -> serde_json::Map<String, Value> {
+    let servers = claude_config.get("mcpServers").and_then(Value::as_object).cloned().unwrap_or_default();
+    servers.into_iter().filter(|(name, _)| is_media_generator(name)).collect()
+}
+
+/// Every server for the director's run besides Cutroom's own: the ones added in Settings, plus
+/// media generators signed in through Claude Code.
+pub fn director_mcp_servers(harness_root: &Path) -> serde_json::Map<String, Value> {
+    let mut servers = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .and_then(|h| read_json(&PathBuf::from(h).join(".claude.json")))
+        .map(|cfg| pick_media_generators(&cfg))
+        .unwrap_or_default();
+    servers.extend(managed_mcp_servers(harness_root));
+    servers
+}
+
 pub fn detect_external_mcp_servers(harness_root: &Path) -> Vec<DetectedMcpServer> {
     let mut out = Vec::new();
     let home = std::env::var_os("USERPROFILE")
@@ -258,6 +282,16 @@ fn normalize_path(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_media_generators_come_along_from_claude_code() {
+        let cfg = serde_json::json!({ "mcpServers": {
+            "higgsfield": { "type": "http", "url": "https://mcp.higgsfield.ai/mcp" },
+            "rea": { "command": "rea" }
+        }});
+        let picked = pick_media_generators(&cfg);
+        assert_eq!(picked.keys().collect::<Vec<_>>(), ["higgsfield"]);
+    }
 
     fn tmp_root(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("vh-integrations-{tag}-{}", std::process::id()));

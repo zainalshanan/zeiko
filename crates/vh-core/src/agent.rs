@@ -691,7 +691,7 @@ fn prepare_mcp_and_paths(project_dir: &Path, harness_root: &Path) -> (String, St
         .trim_start_matches(r"\\?\")
         .to_string();
     // Integrations connected in Settings (image/video generators etc.) ride along with cutroom.
-    let mut servers = crate::integrations::managed_mcp_servers(harness_root);
+    let mut servers = crate::integrations::director_mcp_servers(harness_root);
     servers.insert(
         "cutroom".into(),
         serde_json::json!({ "command": clean_mcp_bin, "args": [] }),
@@ -711,6 +711,42 @@ fn prepare_mcp_and_paths(project_dir: &Path, harness_root: &Path) -> (String, St
         .to_string();
 
     (clean_dir, clean_root, mcp_cfg_arg)
+}
+
+/// The built-in Claude Code tools video work uses. Left out: scheduling, remote triggers, artifacts,
+/// worktrees and the like, whose descriptions alone are ~17k tokens re-read on every step.
+const DIRECTOR_TOOLS: &str = "Bash,PowerShell,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,Skill,Agent,TaskStop";
+
+/// Flags that keep a run to Cutroom, the integrations added in Settings and [`DIRECTOR_TOOLS`].
+/// Empty when the user lets the director use everything they have in Claude Code.
+fn focused_claude_args(project_dir: &Path, harness_root: &Path) -> Vec<String> {
+    if crate::workspace::all_claude_tools(harness_root) {
+        return Vec::new();
+    }
+    // Integrations can bring many tools; ToolSearch lets Claude load those only when needed.
+    let tools = if crate::integrations::director_mcp_servers(harness_root).is_empty() {
+        DIRECTOR_TOOLS.to_string()
+    } else {
+        format!("{DIRECTOR_TOOLS},ToolSearch")
+    };
+    let mut args = vec!["--strict-mcp-config".to_string(), "--tools".into(), tools];
+    let plugins: serde_json::Map<String, serde_json::Value> = user_home_dir()
+        .and_then(|h| std::fs::read_to_string(h.join(".claude").join("settings.json")).ok())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["enabledPlugins"].as_object().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, _)| (name, false.into()))
+        .collect();
+    if !plugins.is_empty() {
+        // Only for this run: the user's own settings file is not touched.
+        let path = project_dir.join(".vh-cache").join("claude-settings.json");
+        if std::fs::write(&path, serde_json::json!({ "enabledPlugins": plugins }).to_string()).is_ok() {
+            args.push("--settings".into());
+            args.push(path.to_string_lossy().trim_start_matches(r"\\?\").to_string());
+        }
+    }
+    args
 }
 
 fn build_cli_command(bin: &str) -> Command {
@@ -1233,6 +1269,7 @@ pub async fn run_cli_agent_turn(
         "claude" => {
             let mut c = build_cli_command("claude");
             c.args(["--mcp-config", &mcp_cfg_arg]);
+            c.args(focused_claude_args(project_dir, harness_root));
             for d in workspace_dirs(&clean_root, harness_root) {
                 c.args(["--add-dir", &d]);
             }
@@ -3039,6 +3076,7 @@ async fn run_stream_once(
                 c.args(["--effort", ef]);
             }
             c.args(["--mcp-config", &mcp_cfg_arg]);
+            c.args(focused_claude_args(project_dir, harness_root));
             for d in workspace_dirs(&clean_root, harness_root) {
                 c.args(["--add-dir", &d]);
             }
@@ -3675,6 +3713,22 @@ mod tests {
         assert!(prompt.contains("tts_kokoro"));
         assert!(prompt.contains("save_brand_memory"));
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn director_gets_only_editing_tools_unless_the_user_opts_in() {
+        let tmp = std::env::temp_dir().join(format!("vh_focus_{}", std::process::id()));
+        let proj = tmp.join("projects").join("demo");
+        std::fs::create_dir_all(proj.join(".vh-cache")).unwrap();
+        crate::workspace::set_brand_kit_shared(&tmp, true).unwrap();
+        let args = focused_claude_args(&proj, &tmp);
+        assert_eq!(args[..2], ["--strict-mcp-config", "--tools"]);
+        assert!(args[2].contains("Bash") && !args[2].contains("Cron"));
+        crate::workspace::set_all_claude_tools(&tmp, true).unwrap();
+        assert!(focused_claude_args(&proj, &tmp).is_empty());
+        // One switch must not reset the other.
+        assert!(crate::workspace::brand_kit_shared(&tmp));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
