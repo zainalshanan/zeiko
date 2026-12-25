@@ -28,7 +28,7 @@ import {
   Zap,
 } from "lucide-react";
 import { ChatMarkdown } from "./ChatMarkdown";
-import type { AgentActivityStep, AgentUsage, ChatMsg, RunMetrics, CliAgent, DirectorContextPin, MediaRole } from "./types";
+import type { AgentActivityStep, AgentUsage, ChatMsg, RunMetrics, CliAgent, DirectorContextPin, MediaRole, ProjectStyle } from "./types";
 import { formatTimecode, MEDIA_ROLES, mediaRoleLabel } from "./types";
 import { referencePrompt } from "./MediaBin";
 import { Menu } from "./ui";
@@ -59,6 +59,15 @@ interface AiDirectorRailProps {
   onRestoreCheckpoint?: (checkpointId: string) => void;
   onCancelAgent?: () => void;
   onSendPrompt: (text: string) => void;
+  /** Style attached to this project; sent along with each message. */
+  projectStyle: ProjectStyle;
+  onChangeProjectStyle: (style: ProjectStyle) => void;
+  /** The project has something to edit: footage, audio, images or a transcript (references don't count). */
+  hasMaterial: boolean;
+  /** Files are still uploading, from any panel. */
+  mediaUploading?: boolean;
+  onNotify: (msg: string) => void;
+  onOpenMedia: () => void;
   onUploadFiles?: (files: File[], role?: MediaRole) => Promise<string[]>;
   /** Re-tag a file already in raw/ (A-roll, B-roll, reference or auto). */
   onSetMediaRole?: (file: string, role: MediaRole) => Promise<void> | void;
@@ -159,7 +168,7 @@ function formatStepMs(ms?: number): string | null {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-const PLAN_PROMPT =
+export const PLAN_PROMPT =
   "Load the 'director-storyboard' skill via cutroom_execute read_skill and inspect list_project_state. Do NOT render yet. First audit my footage, retakes, and transcript silently; then propose 2–3 tailored Style Directions (marking your top pick [Recommended]) and ask me at most 3 sharp questions (Goal/CTA, any local repo/URL to pull real UI/brand assets from for motion graphics, and Style choice—or let me reply 'Auto'). Once I answer, show a tight 5–7 beat Storyboard Table and wait for 'Go' before rendering.";
 
 const AUTO_PROMPT =
@@ -171,33 +180,53 @@ const CLEANUP_PROMPT =
 const SCRIPT_PROMPT =
   "Load the 'viral-script-coach' and 'director-storyboard' skills via read_skill, read this project's existing script.md or words.json, and write a 1-line-per-beat cue-card script (6–7 short beats paired with planned motion-graphic cutaways + 3 alternate hooks) into script.md.";
 
-const SUGGESTIONS: Array<{ title: string; sub: string; icon: React.ReactNode; prompt: string }> = [
+interface PresetRules {
+  /** Edits existing material, so it must not start in a project that has none. */
+  needsMedia?: boolean;
+  /** Names its own look, so the project's chosen style is left out. */
+  ownStyle?: boolean;
+}
+
+/** Message put in the composer when a style is picked, for the user to edit and send. */
+export const STYLE_START_TEXT = "Make this project in the selected style.";
+
+/** Fill-in-the-blank parts of a starter message, e.g. "<topic>". */
+const PLACEHOLDER_RE = /<(?:topic|what you sell)[^>]*>/i;
+
+const SUGGESTIONS: Array<PresetRules & { title: string; sub: string; icon: React.ReactNode; prompt: string }> = [
   { title: "Plan the edit with me", sub: "Asks a few questions and shows a storyboard before rendering.", icon: <MessageSquareText size={15} />, prompt: PLAN_PROMPT },
-  { title: "Edit it for me", sub: "Picks a style and produces a finished cut in one go.", icon: <Wand2 size={15} />, prompt: AUTO_PROMPT },
-  { title: "Clean up retakes & captions", sub: "Fixes misheard words and cuts fillers and repeated takes.", icon: <Scissors size={15} />, prompt: CLEANUP_PROMPT },
+  { title: "Edit it for me", sub: "Picks a style and produces a finished cut in one go.", icon: <Wand2 size={15} />, prompt: AUTO_PROMPT, needsMedia: true },
+  { title: "Clean up retakes & captions", sub: "Fixes misheard words and cuts fillers and repeated takes.", icon: <Scissors size={15} />, prompt: CLEANUP_PROMPT, needsMedia: true },
   { title: "Write a script", sub: "A short beat-by-beat script you can read one line at a time.", icon: <FileText size={15} />, prompt: SCRIPT_PROMPT },
 ];
 
-const PRESETS: Array<{ label: string; prompt: string }> = [
+const PRESETS: Array<PresetRules & { label: string; prompt: string }> = [
   { label: "Plan with me first", prompt: PLAN_PROMPT },
   {
     label: "Make ads from my files",
+    needsMedia: true,
     prompt:
       "Load the 'ad-maker' skill via read_skill and follow it: review every file in this project (write ads/asset_review.json), pick the best ad structures for what I sell, and make 3 vertical 15s versions with different openings, an end card and ads/copy.json. Ask me first only if you can't tell what I'm selling or what the offer is.",
   },
-  { label: "Auto edit", prompt: AUTO_PROMPT },
+  { label: "Auto edit", prompt: AUTO_PROMPT, needsMedia: true },
   {
     label: "Apple-style product demo",
+    needsMedia: true,
+    ownStyle: true,
     prompt:
       "Load the 'apple-product-demo', 'remotion-hyperframes', and 'director-storyboard' skills via read_skill, inspect list_project_state, and execute end-to-end in Auto fast-lane: fix subtitle brand/domain spellings and cut fillers/retakes in words.json, extract real brand colors/assets from any project assets or repo to build HyperFrames 3D device/UI product motion graphics (transparent: false for full-screen hero demo + 2–4 clean glass overlays), enforce strict FX/SFX restraint (max 3–5 FX/min, foley-matched SFX, ducked BGM 0.11), render_composite, and visually verify qa/contact_*.png.",
   },
   {
     label: "High-retention short (Hormozi)",
+    needsMedia: true,
+    ownStyle: true,
     prompt:
       "Load the 'hormozi-viral' and 'director-storyboard' skills via cutroom_execute read_skill, inspect list_project_state, fix subtitle mishearings & cut duplicate retakes in words.json, and apply a clean high-retention edit (hormozi-pop captions, tight silence trim, intentional punch-ins without FX clutter, crisp HyperFrames stat callouts, matched SFX), render_composite, and visually verify qa/contact_*.png.",
   },
   {
     label: "Cinematic documentary",
+    needsMedia: true,
+    ownStyle: true,
     prompt:
       "Load the 'iman-gadzhi-cinematic' and 'director-storyboard' skills via read_skill, inspect list_project_state, fix subtitle mishearings & retakes, and apply a restrained dark documentary aesthetic (moody grade, subtle vignette/grain, deliberate pacing, clean dark-glass HyperFrames callouts, foley-matched SFX + tech_minimal_bed.mp3 at 0.11), render_composite, and verify qa/contact_*.png.",
   },
@@ -208,10 +237,11 @@ const PRESETS: Array<{ label: string; prompt: string }> = [
   },
   {
     label: "Smooth screen zooms",
+    needsMedia: true,
     prompt:
       "Inspect the active source recording and create smooth Screen-Studio-style multi-point camera pan & zoom keyframes in zoom_keyframes.json (connected ease-in-out moves at 1.65x following what I'm explaining), then render_composite and verify qa/contact_*.png.",
   },
-  { label: "Clean up retakes & captions", prompt: CLEANUP_PROMPT },
+  { label: "Clean up retakes & captions", prompt: CLEANUP_PROMPT, needsMedia: true },
   { label: "Write a script", prompt: SCRIPT_PROMPT },
 ];
 
@@ -378,6 +408,8 @@ const WORKFLOW_SKILLS = new Set([
 
 /** Split a leading "[Style pack(s) selected: ...]" directive off a user message for display. */
 function splitStyleDirective(text: string): { styles: string | null; body: string } {
+  const recipe = text.match(/^\[Style recipe: ([^|\]]*)\|[^\]]*\]\s*/);
+  if (recipe) return { styles: recipe[1].trim(), body: text.slice(recipe[0].length) };
   const m = text.match(/^\[Style packs? selected: ([^\]]*)\]\s*/);
   if (!m) return { styles: null, body: text };
   const names = m[1]
@@ -420,6 +452,12 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   onRestoreCheckpoint,
   onCancelAgent,
   onSendPrompt,
+  projectStyle,
+  onChangeProjectStyle,
+  hasMaterial,
+  mediaUploading = false,
+  onNotify,
+  onOpenMedia,
   onUploadFiles,
   onSetMediaRole,
   onOpenStyles,
@@ -463,11 +501,15 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
     setConfirmStop(false);
     onCancelAgent();
   };
-  const [uploading, setUploading] = useState(false);
+  const [attachUploading, setUploading] = useState(false);
+  const uploading = attachUploading || mediaUploading;
   const [attachedFiles, setAttachedFiles] = useState<{ name: string; role: MediaRole }[]>([]);
   const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({});
   const [styleOptions, setStyleOptions] = useState<StyleOption[]>([]);
-  const [selectedStyles, setSelectedStyles] = useState<string[]>([]);
+  const selectedStyles = projectStyle.packs;
+  const styleRecipe = projectStyle.recipe;
+  // Ticking packs replaces a gallery recipe, and the other way round.
+  const setSelectedStyles = (packs: string[]) => onChangeProjectStyle({ packs, recipe: null });
 
   useEffect(() => {
     let active = true;
@@ -491,8 +533,9 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   }, [apiBase]);
 
   const chosenStyles = styleOptions.filter((st) => selectedStyles.includes(st.id));
-  const styleLabel =
-    chosenStyles.length === 0 ? "Auto style" : chosenStyles.length === 1 ? chosenStyles[0].name : `${chosenStyles.length} styles`;
+  const styleLabel = styleRecipe
+    ? styleRecipe.label
+    : chosenStyles.length === 0 ? "Auto style" : chosenStyles.length === 1 ? chosenStyles[0].name : `${chosenStyles.length} styles`;
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -547,9 +590,23 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
     textareaRef.current?.focus();
   }, [focusComposerSeq]);
 
-  const submit = (rawText: string) => {
+  const submit = (rawText: string, opts: PresetRules & { fromComposer?: boolean } = {}) => {
     const trimmed = rawText.trim();
     if (!trimmed && attachedFiles.length === 0) return;
+    if (uploading) {
+      onNotify("Your files are still uploading. Send this once they're in.");
+      return;
+    }
+    if (opts.fromComposer && PLACEHOLDER_RE.test(trimmed)) {
+      onNotify("Fill in the part in <angle brackets> first.");
+      textareaRef.current?.focus();
+      return;
+    }
+    if (opts.needsMedia && !hasMaterial) {
+      onNotify("Add your footage first. References only show the look you want.");
+      onOpenMedia();
+      return;
+    }
     const attachNote =
       attachedFiles.length > 0
         ? `[Attached files in raw/: ${attachedFiles
@@ -563,7 +620,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
             .join(", ")}]\n\n`
         : "";
     const onlyReferences = attachedFiles.length > 0 && attachedFiles.every((f) => f.role === "reference");
-    const fallbackPrompt = onlyReferences ? referencePrompt(attachedFiles.map((f) => f.name)) : UPLOAD_PROMPT;
+    const fallbackPrompt = onlyReferences ? referencePrompt(attachedFiles.map((f) => f.name), hasMaterial) : UPLOAD_PROMPT;
     let pinNote = "";
     if (directorPin) {
       const tc = formatTimecode(directorPin.timeMs);
@@ -579,17 +636,27 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
       const detailBit = directorPin.detail ? ` · ${directorPin.detail}` : "";
       pinNote = `[Pinned ${directorPin.kind} @ ${tc}${range}${coords}${fileBit}${detailBit}]\n`;
     }
-    const composed = `${stylePrefix(chosenStyles)}${pinNote}${attachNote}${trimmed || fallbackPrompt}`;
+    const styleNote = opts.ownStyle ? "" : styleRecipe ? styleRecipe.directive : stylePrefix(chosenStyles);
+    const composed = `${styleNote}${pinNote}${attachNote}${trimmed || fallbackPrompt}`;
     setAttachedFiles([]);
     onClearDirectorPin?.();
+    // Presets leave whatever is being typed alone.
+    if (opts.fromComposer) onChangeChatInput("");
     if (chatBusy) {
-      if (onQueuePrompt) {
-        onQueuePrompt(composed);
-        onChangeChatInput("");
-      }
+      onQueuePrompt?.(composed);
       return;
     }
     onSendPrompt(composed);
+  };
+
+  const submitComposer = () => {
+    // The untouched style message says nothing about the content, so there must be files to work from.
+    if (!uploading && !hasMaterial && chatInput.trim() === STYLE_START_TEXT) {
+      onNotify("Add your files first, or say what this should be about.");
+      textareaRef.current?.focus();
+      return;
+    }
+    submit(chatInput, { fromComposer: true });
   };
 
   return (
@@ -640,7 +707,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
             </div>
             <div className="suggestion-list">
               {SUGGESTIONS.map((s) => (
-                <button key={s.title} type="button" className="suggestion" onClick={() => submit(s.prompt)}>
+                <button key={s.title} type="button" className="suggestion" onClick={() => submit(s.prompt, s)}>
                   <span className="sugg-icon">{s.icon}</span>
                   <span>
                     <span className="sugg-title">{s.title}</span>
@@ -653,7 +720,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                   <span className="sugg-icon"><Sparkles size={15} /></span>
                   <span>
                     <span className="sugg-title">Browse styles</span>
-                    <span className="sugg-sub" style={{ display: "block" }}>See finished looks and apply one to this project.</span>
+                    <span className="sugg-sub" style={{ display: "block" }}>Pick a look for this project. Nothing starts until you send.</span>
                   </span>
                 </button>
               )}
@@ -819,7 +886,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
         className="composer"
         onSubmit={(e) => {
           e.preventDefault();
-          submit(chatInput);
+          submitComposer();
         }}
       >
         <div className="composer-box">
@@ -844,7 +911,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
               ))}
             </div>
           )}
-          {(directorPin || attachedFiles.length > 0 || uploading) && (
+          {(directorPin || styleRecipe || attachedFiles.length > 0 || uploading) && (
             <div className="composer-attachments">
               {directorPin && (
                 <span className="pin-context-chip" title="Attached stage/timeline target for your next instruction">
@@ -865,6 +932,25 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                       <X size={11} />
                     </button>
                   )}
+                </span>
+              )}
+              {styleRecipe && (
+                <span className="insp-chip" style={{ height: 24 }} title="Used for every message in this project until you remove it">
+                  <Palette size={12} />
+                  Style: {styleRecipe.label}
+                  <button
+                    type="button"
+                    className="chip-x"
+                    aria-label={`Remove style ${styleRecipe.label}`}
+                    onClick={() => setSelectedStyles([])}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              )}
+              {styleRecipe && !hasMaterial && !uploading && (
+                <span className="field-hint" style={{ alignSelf: "center" }}>
+                  Next: add your files (and a reference if you have one) or say what it's about, then send.
                 </span>
               )}
               {uploading && <span className="badge"><Loader2 size={11} className="spin" /> Uploading…</span>}
@@ -910,7 +996,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                submit(chatInput);
+                submitComposer();
               }
             }}
           />
@@ -1134,7 +1220,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
               trigger={({ toggle }) => (
                 <button
                   type="button"
-                  className={`composer-pill ${chosenStyles.length ? "is-set" : ""}`}
+                  className={`composer-pill ${styleRecipe || chosenStyles.length ? "is-set" : ""}`}
                   onClick={toggle}
                   title="Which style the director should use"
                 >
@@ -1152,7 +1238,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                       Auto
                       <span className="menu-sub">The director picks, mixes or invents a look</span>
                     </span>
-                    {chosenStyles.length === 0 && <Check size={14} className="menu-check" />}
+                    {!styleRecipe && chosenStyles.length === 0 && <Check size={14} className="menu-check" />}
                   </button>
                   <div className="menu-sep" />
                   <div className="menu-label">Pick one to use only that style, or several for one version each</div>
@@ -1167,7 +1253,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                           role="menuitemcheckbox"
                           aria-checked={on}
                           onClick={() =>
-                            setSelectedStyles((cur) => (on ? cur.filter((x) => x !== st.id) : [...cur, st.id]))
+                            setSelectedStyles(on ? selectedStyles.filter((x) => x !== st.id) : [...selectedStyles, st.id])
                           }
                         >
                           <span className={`menu-checkbox ${on ? "on" : ""}`}>{on && <Check size={11} />}</span>
@@ -1200,7 +1286,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                       className="menu-item"
                       onClick={() => {
                         close();
-                        submit(p.prompt);
+                        submit(p.prompt, p);
                       }}
                     >
                       {p.label}

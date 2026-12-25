@@ -179,7 +179,7 @@ Every project has two workspaces, **Capture** and **Studio**, plus an **Export**
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/styles.png" alt="Styles gallery with finished looks such as Apple Keynote Demo, Papercut Kinetic Collage, Hormozi Viral Short and Documentary">
-      <p><strong>Start from a finished look.</strong> Twelve styles, from keynote-style product demos and clean stacked editorial type to documentary and beat-synced montages. Apply one, blend two, or save your own.</p>
+      <p><strong>Start from a finished look.</strong> Twelve styles, from keynote-style product demos and clean stacked editorial type to documentary and beat-synced montages. Pick one, blend two, or save your own. Your pick is attached to the project, and nothing starts until you add your files and send.</p>
     </td>
   </tr>
   <tr>

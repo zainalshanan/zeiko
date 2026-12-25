@@ -16,7 +16,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { AiDirectorRail } from "./AiDirectorRail";
+import { AiDirectorRail, PLAN_PROMPT, STYLE_START_TEXT } from "./AiDirectorRail";
 import { BrandMemoryModal } from "./BrandMemoryModal";
 import { ExportView } from "./ExportView";
 import { FilePreviewModal } from "./FilePreviewModal";
@@ -34,6 +34,7 @@ import { TimelineStrip } from "./TimelineStrip";
 import { ConfirmHost, confirmDialog, Dialog, readPref, writePref } from "./ui";
 import {
   DEFAULT_EDIT_PLAN,
+  NO_STYLE,
   isAudioFilename,
   normalizeEditPlan,
   type AgentActivityStep,
@@ -57,7 +58,9 @@ import {
   type SeekTarget,
   type SelectedTimelineItem,
   type SlideAsset,
+  type ProjectStyle,
   type StageMode,
+  type StyleRecipe,
   type WorkspaceMode,
   type ZoomKeyframe,
 } from "./types";
@@ -70,6 +73,18 @@ const getTauriWindow = () => (window as any).__TAURI__?.window?.getCurrentWindow
 
 function stripExt(filename: string): string {
   return filename.replace(/\.[^.]+$/, "");
+}
+
+const stylePrefKey = (project: string) => `cutroom.style.${project}`;
+
+function readProjectStyle(project: string): ProjectStyle {
+  try {
+    const v = JSON.parse(readPref(stylePrefKey(project), "null")) as ProjectStyle | null;
+    if (v && Array.isArray(v.packs)) return { packs: v.packs, recipe: v.recipe ?? null };
+  } catch {
+    // Unreadable preference: treat as no style.
+  }
+  return NO_STYLE;
 }
 
 function isWebcamClip(filename: string): boolean {
@@ -281,7 +296,24 @@ export const App: React.FC = () => {
   const zoomPointDragStartRef = useRef<ZoomKeyframe[] | null>(null);
 
   // AI Director
-  const [chatInput, setChatInput] = useState("");
+  const [chatInput, setChatInputState] = useState("");
+  /** Unsent message per project, so a draft never follows you into another project. */
+  const draftsRef = useRef<Record<string, string>>({});
+  const setChatInput = (text: string) => {
+    draftsRef.current[activeNameRef.current] = text;
+    setChatInputState(text);
+  };
+  /** Suggest a message without throwing away one the user is already writing. */
+  const suggestMessage = (text: string) => {
+    const cur = (draftsRef.current[activeNameRef.current] ?? "").trim();
+    if (!cur) setChatInput(text);
+    else if (!cur.includes(text)) setChatInput(`${cur}\n\n${text}`);
+    setFocusComposerSeq((s) => s + 1);
+  };
+  const [projectStyle, setProjectStyleState] = useState<ProjectStyle>(NO_STYLE);
+  /** Style picked with no project open; given to the next project created. */
+  const [pendingStyle, setPendingStyle] = useState<StyleRecipe | null>(null);
+  const [mediaUploading, setMediaUploading] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
   const [liveSteps, setLiveSteps] = useState<AgentActivityStep[]>([]);
   const [liveStatus, setLiveStatus] = useState("");
@@ -437,6 +469,8 @@ export const App: React.FC = () => {
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
     ]);
+    // The user moved to another project while this was loading.
+    if (activeNameRef.current && activeNameRef.current !== name) return;
 
     setProject(snap);
     setQa(qaRes);
@@ -912,6 +946,12 @@ export const App: React.FC = () => {
       }
       setChatBusy(false);
       setQueuedPrompts([]);
+      setChatInputState(draftsRef.current[activeName] ?? "");
+      setProjectStyleState(readProjectStyle(activeName));
+      setDirectorPin(null);
+      setMessages([]);
+      setRawFiles([]);
+      setProject(null);
       setLiveSteps([]);
       liveStepsRef.current = [];
       setLiveStatus("");
@@ -942,6 +982,7 @@ export const App: React.FC = () => {
       fetch(`${API}/api/projects/${encodeURIComponent(activeName)}/agent/history`)
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
+          if (activeNameRef.current !== activeName) return;
           const hist = Array.isArray(data?.messages) ? (data.messages as ChatMsg[]) : [];
           setMessages(hist);
           void attachToRun(activeName);
@@ -1024,7 +1065,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleUploadFile = async (file: File) => {
+  const handleUploadFile = async (file: File, makeMain: boolean) => {
     if (!activeName) return;
     setBusy(true);
     setBusyLabel(`Uploading ${file.name}…`);
@@ -1037,9 +1078,9 @@ export const App: React.FC = () => {
       const data = await res.json();
       if (!res.ok) throw new Error(String(data));
       await loadProject(activeName);
-      setSelectedSourceFile(data.filename);
-      setSelectedVideoUrl(data.url);
-      if (/\.(mp4|mov|webm|mkv)$/i.test(data.filename) || isAudioFilename(data.filename)) {
+      if (makeMain) {
+        setSelectedSourceFile(data.filename);
+        setSelectedVideoUrl(data.url);
         handleUpdateEditPlan({ source_file: data.filename }, true);
       }
       setWorkspace("edit");
@@ -1419,6 +1460,8 @@ export const App: React.FC = () => {
   const handleUploadFilesForChat = async (files: File[], role: MediaRole = "auto"): Promise<string[]> => {
     if (!activeName || !files.length) return [];
     const saved: string[] = [];
+    let hasMain = Boolean(selectedSourceFile);
+    setMediaUploading(true);
     setBusy(true);
     setBusyLabel(files.length === 1 ? `Uploading ${files[0].name}…` : "Uploading media…");
     try {
@@ -1431,13 +1474,15 @@ export const App: React.FC = () => {
         const data = await res.json();
         if (!res.ok) throw new Error(typeof data === "string" ? data : JSON.stringify(data));
         saved.push(data.filename);
+        if (activeNameRef.current !== activeName) continue;
         // If no main clip selected yet and this is a video or voice audio file, select it automatically
         // (never a reference or B-roll file).
         if (
-          !selectedSourceFile &&
+          !hasMain &&
           (role === "auto" || role === "a-roll") &&
           (/\.(mp4|mov|webm|mkv|m4v)$/i.test(data.filename) || isAudioFilename(data.filename))
         ) {
+          hasMain = true;
           setSelectedSourceFile(data.filename);
           setSelectedVideoUrl(data.url);
           handleUpdateEditPlan({ source_file: data.filename }, true);
@@ -1450,6 +1495,7 @@ export const App: React.FC = () => {
     } catch (e) {
       notify(`Upload failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
+      setMediaUploading(false);
       setBusy(false);
       setBusyLabel("");
     }
@@ -1928,7 +1974,6 @@ export const App: React.FC = () => {
     const targetDriver = activeAgent;
     pushHistory("AI Director edit");
     const recentHistory = messages.slice(-8).map((m) => ({ role: m.role, text: m.text }));
-    setChatInput("");
     liveStartedAtRef.current = Date.now();
     setLiveDriver(targetDriver);
     setChatBusy(true);
@@ -2134,20 +2179,48 @@ export const App: React.FC = () => {
       });
       if (!res.ok) throw new Error(await res.text());
       await loadMeta();
+      // Set before opening it: the project loads its own draft and style.
+      draftsRef.current[name] = kind.starterPrompt ?? (pendingStyle ? STYLE_START_TEXT : "");
+      writePref(stylePrefKey(name), pendingStyle ? JSON.stringify({ packs: [], recipe: pendingStyle }) : "");
+      const hadStyle = Boolean(pendingStyle);
+      setPendingStyle(null);
       setActiveName(name);
       setView("project");
       setWorkspace(kind.startStep);
       setRequestedRecMode(kind.recorderMode ?? null);
       setRightTab("director");
       if (kind.stageMode) window.setTimeout(() => setStageMode(kind.stageMode!), 50);
-      if (kind.starterPrompt) setChatInput(kind.starterPrompt);
-      if (kind.id === "style") setShowStyleGallery(true);
+      if (kind.id === "style" && !hadStyle) setShowStyleGallery(true);
       notify(`Created ${name}`);
       return true;
     } catch (e) {
       notify(`Couldn't create the project: ${e instanceof Error ? e.message : String(e)}`);
       return false;
     }
+  };
+
+  const changeProjectStyle = (style: ProjectStyle) => {
+    if (!activeName) return;
+    setProjectStyleState(style);
+    writePref(stylePrefKey(activeName), JSON.stringify(style));
+  };
+
+  /** Attach a gallery look to the project. The user adds media and sends when ready; this never runs the director. */
+  const handleUseStyle = (recipe: StyleRecipe, planFirst: boolean) => {
+    if (!inProject) {
+      setPendingStyle(recipe);
+      setView("home");
+      notify(`${recipe.label} is ready for your next project.`);
+      return;
+    }
+    changeProjectStyle({ packs: [], recipe });
+    // Someone about to record stays on Capture; the style is waiting in Studio.
+    if (planFirst) setWorkspace("edit");
+    setRightTab("director");
+    if (planFirst) suggestMessage(PLAN_PROMPT);
+    else if (!chatInput.trim()) suggestMessage(STYLE_START_TEXT);
+    // In Studio the composer shows the style; on Capture nothing else would confirm it.
+    if (!planFirst && workspace !== "edit") notify(`Style set to ${recipe.label}. It's ready in Studio when you've recorded.`);
   };
 
   const handleDeleteProject = async (name: string) => {
@@ -2162,6 +2235,8 @@ export const App: React.FC = () => {
       const res = await fetch(`${API}/api/projects/${encodeURIComponent(name)}`, { method: "DELETE" });
       if (!res.ok) throw new Error(await res.text());
       const remaining = projects.filter((p) => p !== name);
+      delete draftsRef.current[name];
+      writePref(stylePrefKey(name), "");
       setProjects(remaining);
       setProjectDetails((cur) => cur.filter((p) => p.name !== name));
       if (name === activeName) {
@@ -2525,7 +2600,14 @@ export const App: React.FC = () => {
             onOpenBrandKit={() => setShowBrandMemory(true)}
           />
         ) : !inProject ? (
-          <HomeView apiBase={API} projects={projectDetails} onCreate={handleCreateProject} onOpenProject={openProject} />
+          <HomeView
+            apiBase={API}
+            projects={projectDetails}
+            onCreate={handleCreateProject}
+            onOpenProject={openProject}
+            pendingStyleLabel={pendingStyle?.label}
+            onClearPendingStyle={() => setPendingStyle(null)}
+          />
         ) : workspace === "record" ? (
           <>
             <div className="capture-bar">
@@ -2551,10 +2633,9 @@ export const App: React.FC = () => {
                   onClick={() => {
                     setWorkspace("edit");
                     setRightTab("director");
-                    setChatInput(
+                    suggestMessage(
                       "Help me research and write a tight, spoken-word script for this project and save it to script.md so I can read it on the teleprompter."
                     );
-                    setFocusComposerSeq((s) => s + 1);
                   }}
                   title="Draft a spoken script with the AI Director, then read it on the teleprompter"
                 >
@@ -2567,8 +2648,13 @@ export const App: React.FC = () => {
                   hidden
                   accept=".mp4,.mov,.webm,.mkv,.wav,.mp3,.m4a,.srt"
                   onChange={(e) => {
-                    Array.from(e.target.files ?? []).forEach((f) => void handleUploadFile(f));
+                    const picked = Array.from(e.target.files ?? []);
                     e.target.value = "";
+                    // One at a time, so the first take (not whichever finishes last) is the main clip.
+                    const main = picked.find((f) => /\.(mp4|mov|webm|mkv)$/i.test(f.name)) ?? picked.find((f) => isAudioFilename(f.name));
+                    void (async () => {
+                      for (const f of picked) await handleUploadFile(f, f === main);
+                    })();
                   }}
                 />
                 <button type="button" className="btn" onClick={() => uploadInputRef.current?.click()}>
@@ -2722,6 +2808,7 @@ export const App: React.FC = () => {
               </div>
               <div className="right-panel-body" style={{ display: rightTab === "director" ? "flex" : "none" }}>
                 <AiDirectorRail
+                  key={activeName}
                   apiBase={API}
                   projectName={activeName}
                   agents={agents}
@@ -2757,6 +2844,14 @@ export const App: React.FC = () => {
                   onRestoreCheckpoint={(cpId) => void handleRestoreCheckpoint(cpId)}
                   onCancelAgent={handleCancelAgent}
                   onSendPrompt={handleSendAgent}
+                  projectStyle={projectStyle}
+                  onChangeProjectStyle={changeProjectStyle}
+                  hasMaterial={
+                    rawFiles.some((f) => f.role !== "reference") || (project?.transcript?.words.length ?? 0) > 0
+                  }
+                  mediaUploading={mediaUploading}
+                  onNotify={notify}
+                  onOpenMedia={() => setRightTab("media")}
                   onUploadFiles={handleUploadFilesForChat}
                   onSetMediaRole={handleSetMediaRole}
                   onOpenStyles={() => setShowStyleGallery(true)}
@@ -2783,8 +2878,7 @@ export const App: React.FC = () => {
                     onUpload={(files, role) => handleUploadFilesForChat(files, role)}
                     onAskDirector={(prompt) => {
                       setRightTab("director");
-                      setChatInput(prompt);
-                      setFocusComposerSeq((n) => n + 1);
+                      suggestMessage(prompt);
                     }}
                   />
                 </div>
@@ -2837,17 +2931,8 @@ export const App: React.FC = () => {
         open={showStyleGallery}
         apiBase={API}
         onClose={() => setShowStyleGallery(false)}
-        onDispatchRecipe={(prompt) => {
-          if (!activeName) {
-            notify("Create or open a project first, then apply a style.");
-            setView("home");
-            return;
-          }
-          setView("project");
-          setWorkspace("edit");
-          setRightTab("director");
-          void handleSendAgent(prompt);
-        }}
+        current={inProject ? projectStyle.recipe : pendingStyle}
+        onUseStyle={handleUseStyle}
       />
 
       <BrandMemoryModal

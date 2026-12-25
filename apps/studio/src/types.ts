@@ -161,6 +161,30 @@ export interface Scene {
   rendered_clip?: string;
 }
 
+/** A look picked in the Styles gallery. It is attached to a project and sent along with the user's next messages. */
+export interface StyleRecipe {
+  /** Short name for the composer and chat, e.g. "Apple Keynote + Documentary". */
+  label: string;
+  /** Full instructions for the director, wrapped in one bracketed line block. */
+  directive: string;
+  /** What was picked, so the gallery can reopen on it. */
+  selection: {
+    styles: string[];
+    format: string;
+    motion: string[];
+    audio: string[];
+    extras: string[];
+  };
+}
+
+/** A project's chosen style: either packs ticked in the composer, or one gallery recipe. */
+export interface ProjectStyle {
+  packs: string[];
+  recipe: StyleRecipe | null;
+}
+
+export const NO_STYLE: ProjectStyle = { packs: [], recipe: null };
+
 /** What a file in raw/ is for. "auto" lets the director decide. */
 export type MediaRole = "auto" | "a-roll" | "b-roll" | "reference";
 

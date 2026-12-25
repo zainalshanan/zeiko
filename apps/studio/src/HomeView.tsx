@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowRight, Clapperboard } from "lucide-react";
+import { ArrowRight, Clapperboard, Palette, X } from "lucide-react";
 import { KindIcon, PROJECT_KINDS, type ProjectKind } from "./projectKinds";
 import type { ProjectSummary } from "./types";
 import { timeAgo } from "./ui";
@@ -9,6 +9,9 @@ interface HomeViewProps {
   projects: ProjectSummary[];
   onCreate: (name: string, kind: ProjectKind) => Promise<boolean>;
   onOpenProject: (name: string) => void;
+  /** Style picked before any project was open; the next project created gets it. */
+  pendingStyleLabel?: string;
+  onClearPendingStyle: () => void;
 }
 
 function suggestName(kind: ProjectKind, taken: Set<string>): string {
@@ -19,7 +22,7 @@ function suggestName(kind: ProjectKind, taken: Set<string>): string {
   return `${base}-${i}`;
 }
 
-export const HomeView: React.FC<HomeViewProps> = ({ apiBase, projects, onCreate, onOpenProject }) => {
+export const HomeView: React.FC<HomeViewProps> = ({ apiBase, projects, onCreate, onOpenProject, pendingStyleLabel, onClearPendingStyle }) => {
   const [selected, setSelected] = useState<ProjectKind | null>(null);
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -54,6 +57,18 @@ export const HomeView: React.FC<HomeViewProps> = ({ apiBase, projects, onCreate,
         <p className="view-sub">
           Pick a starting point. You can mix formats later: every project can hold video, voice, slides and thumbnails.
         </p>
+
+        {pendingStyleLabel && (
+          <div className="callout" style={{ marginBottom: 16, alignItems: "center" }}>
+            <Palette size={14} />
+            <span style={{ flex: 1 }}>
+              Your new project will use <strong>{pendingStyleLabel}</strong>. Choose what you're making.
+            </span>
+            <button type="button" className="icon-btn sm" onClick={onClearPendingStyle} aria-label="Don't use this style">
+              <X size={14} />
+            </button>
+          </div>
+        )}
 
         <div className="kind-grid" role="radiogroup" aria-label="Project type">
           {PROJECT_KINDS.map((k) => (
