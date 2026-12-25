@@ -337,6 +337,10 @@ export interface EnvTool {
 export interface AgentModelOption {
   id: string;
   label: string;
+  /** Short name that currently means this model, e.g. "opus". */
+  alias?: string;
+  /** Effort levels this model accepts, when known. Empty = none. */
+  effort_levels?: string[];
 }
 
 export interface CliAgent {

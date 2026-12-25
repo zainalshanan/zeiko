@@ -554,10 +554,11 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   const runningAgent = agents.find((a) => a.id === runningAgentId);
   const activeLabel = runningAgent?.label.replace(/\s+CLI$/i, "") ?? runningAgentId;
   const availableModels = active?.models ?? [];
-  const availableEfforts = active?.effort_levels ?? [];
-  const activeModelObj = availableModels.find((m) => m.id === selectedModel);
+  // Saved picks may be a short name ("opus"), so match the alias too.
+  const activeModelObj = availableModels.find((m) => m.id === selectedModel || (m.alias && m.alias === selectedModel));
+  const availableEfforts = activeModelObj?.effort_levels ?? active?.effort_levels ?? [];
   const modelPillLabel = [
-    activeModelObj ? activeModelObj.label : "",
+    activeModelObj ? activeModelObj.label : selectedModel,
     selectedEffort ? `${selectedEffort[0].toUpperCase()}${selectedEffort.slice(1)}` : "",
   ]
     .filter(Boolean)
@@ -1145,6 +1146,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                           <span>Default</span>
                           {!selectedModel && <Check size={14} className="menu-check" />}
                         </button>
+                        <div className="menu-scroll">
                         {availableModels.map((m) => (
                           <button
                             key={m.id}
@@ -1152,6 +1154,8 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                             className="menu-item"
                             onClick={() => {
                               onChangeModel(m.id);
+                              // Not every model takes every effort level.
+                              if (selectedEffort && m.effort_levels && !m.effort_levels.includes(selectedEffort)) onChangeEffort?.("");
                               close();
                             }}
                           >
@@ -1159,9 +1163,10 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                               {m.label}
                               <span className="menu-sub">{m.id}</span>
                             </span>
-                            {selectedModel === m.id && <Check size={14} className="menu-check" />}
+                            {activeModelObj?.id === m.id && <Check size={14} className="menu-check" />}
                           </button>
                         ))}
+                        </div>
                       </>
                     )}
                     {availableEfforts.length > 0 && onChangeEffort && (

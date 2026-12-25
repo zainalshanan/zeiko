@@ -59,6 +59,12 @@ pub struct AgentStreamEvent {
 pub struct AgentModelOption {
     pub id: String,
     pub label: String,
+    /// Short name that currently resolves to this model (e.g. "opus"), so older saved picks still match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    /// Effort levels this model accepts, when the CLI reports them. Empty = takes no effort setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_levels: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -307,9 +313,11 @@ pub fn probe_cli_auth(id: &str, bin_path: &Path) -> (Option<bool>, Option<String
 fn models_for_agent(id: &str) -> Vec<AgentModelOption> {
     let pairs: &[(&str, &str)] = match id {
         "claude" => &[
-            ("sonnet", "Claude Sonnet"),
-            ("opus", "Claude Opus"),
-            ("haiku", "Claude Haiku"),
+            ("claude-opus-5-6", "Claude Opus 5.6"),
+            ("claude-opus-5-5", "Claude Opus 5.5"),
+            ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+            ("claude-fable-5-2", "Claude Fable 5.2"),
+            ("claude-haiku-5-5", "Claude Haiku 5.5"),
         ],
         "agy" => &[
             ("gemini-4-neon-high", "Gemini 4 Neon"),
@@ -330,8 +338,128 @@ fn models_for_agent(id: &str) -> Vec<AgentModelOption> {
         .map(|(mid, label)| AgentModelOption {
             id: (*mid).into(),
             label: (*label).into(),
+            alias: None,
+            effort_levels: None,
         })
         .collect()
+}
+
+/// Models that run but that Claude Code releases may not list yet: (id, label).
+const CLAUDE_UNLISTED_MODELS: &[(&str, &str)] = &[("claude-opus-5-6", "Claude Opus 5.6")];
+
+/// Turn Claude Code's `initialize` reply into versioned picker entries, newest listed first.
+fn parse_claude_models(line: &str) -> Option<Vec<AgentModelOption>> {
+    let val: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    if val.get("type")?.as_str()? != "control_response" {
+        return None;
+    }
+    let mut out: Vec<AgentModelOption> = Vec::new();
+    for m in val.pointer("/response/response/models")?.as_array()? {
+        let text = |key: &str| m.get(key).and_then(|v| v.as_str()).unwrap_or_default();
+        let value = text("value");
+        // The picker has its own "Default" row.
+        if value.is_empty() || value == "default" {
+            continue;
+        }
+        let id = Some(text("resolvedModel")).filter(|s| !s.is_empty()).unwrap_or(value);
+        if out.iter().any(|o| o.id == id) {
+            continue;
+        }
+        let name = Some(text("displayName")).filter(|s| !s.is_empty()).unwrap_or(id);
+        out.push(AgentModelOption {
+            id: id.into(),
+            label: if name.to_ascii_lowercase().starts_with("claude") {
+                name.into()
+            } else {
+                format!("Claude {name}")
+            },
+            alias: (value != id).then(|| value.to_string()),
+            effort_levels: Some(
+                m.get("supportedEffortLevels")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect())
+                    .unwrap_or_default(),
+            ),
+        });
+    }
+    if out.is_empty() {
+        return None;
+    }
+    for (id, label) in CLAUDE_UNLISTED_MODELS.iter().rev() {
+        if !out.iter().any(|o| o.id == *id) {
+            out.insert(
+                0,
+                AgentModelOption {
+                    id: (*id).into(),
+                    label: (*label).into(),
+                    alias: None,
+                    effort_levels: None,
+                },
+            );
+        }
+    }
+    Some(out)
+}
+
+/// Ask the installed Claude Code which models it offers. Sends no prompt, so it uses no tokens.
+fn probe_claude_models(bin: &Path) -> Option<Vec<AgentModelOption>> {
+    use std::io::{BufRead, Write};
+    let mut cmd = std::process::Command::new(bin);
+    cmd.args([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+    ])
+    .current_dir(std::env::temp_dir())
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().ok()?;
+    // Keep stdin open until the reply arrives; closing it ends the session.
+    let mut stdin = child.stdin.take()?;
+    let _ = stdin.write_all(
+        b"{\"type\":\"control_request\",\"request_id\":\"models\",\"request\":{\"subtype\":\"initialize\"}}\n",
+    );
+    let _ = stdin.flush();
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let found = std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|l| parse_claude_models(&l));
+        let _ = tx.send(found);
+    });
+    let models = rx.recv_timeout(std::time::Duration::from_secs(12)).ok().flatten();
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    models
+}
+
+/// Claude's models from the CLI (remembered for 10 minutes), or the built-in list if it can't say.
+fn claude_models(bin: &Path) -> Vec<AgentModelOption> {
+    type Cached = Option<(std::time::Instant, Vec<AgentModelOption>)>;
+    static CACHE: std::sync::Mutex<Cached> = std::sync::Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, models)) = cache.as_ref() {
+        if at.elapsed() < std::time::Duration::from_secs(600) {
+            return models.clone();
+        }
+    }
+    let models = probe_claude_models(bin).unwrap_or_else(|| models_for_agent("claude"));
+    *cache = Some((std::time::Instant::now(), models.clone()));
+    models
 }
 
 fn effort_levels_for_agent(id: &str) -> Vec<String> {
@@ -501,6 +629,10 @@ pub fn detect_cli_agents() -> Vec<CliAgentInfo> {
                     } else {
                         None
                     };
+                    let models = match &found {
+                        Some(p) if id == "claude" => claude_models(p),
+                        _ => models_for_agent(id),
+                    };
                     CliAgentInfo {
                         id: id.into(),
                         label: label.into(),
@@ -511,7 +643,7 @@ pub fn detect_cli_agents() -> Vec<CliAgentInfo> {
                         signed_in,
                         account_label,
                         mcp_registered,
-                        models: models_for_agent(id),
+                        models,
                         effort_levels: effort_levels_for_agent(id),
                     }
                 })
@@ -3738,9 +3870,30 @@ mod tests {
         assert_eq!(sanitize_cli_option(Some("gemini-4-neon-high")).as_deref(), Some("gemini-4-neon-high"));
         assert_eq!(sanitize_cli_option(Some("--inject")), None);
         assert_eq!(sanitize_cli_option(Some("bad value; rm")), None);
-        assert!(!models_for_agent("claude").is_empty());
+        assert!(models_for_agent("claude").iter().all(|m| m.label.ends_with(|c: char| c.is_ascii_digit())));
         assert!(!models_for_agent("agy").is_empty());
         assert!(!models_for_agent("codex").is_empty());
         assert!(models_for_agent("gemini").is_empty());
+    }
+
+    #[test]
+    fn claude_models_show_versions_and_keep_aliases() {
+        let line = r#"{"type":"control_response","response":{"subtype":"success","response":{"models":[
+            {"value":"default","resolvedModel":"claude-sonnet-5-5","displayName":"Default (recommended)"},
+            {"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5","supportedEffortLevels":["low","high"]},
+            {"value":"claude-haiku-4-5-20251001","resolvedModel":"claude-haiku-4-5-20251001","displayName":"Haiku 4.5"}]}}}"#
+            .replace('\n', "");
+        let models = parse_claude_models(&line).unwrap();
+        let ids: Vec<_> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["claude-opus-5-6", "claude-opus-5-5", "claude-haiku-4-5-20251001"]);
+        assert_eq!(models[1].label, "Claude Opus 5.5");
+        assert_eq!(models[1].alias.as_deref(), Some("opus"));
+        assert_eq!(models[2].effort_levels.as_deref(), Some(&[][..]));
+
+        // Once the CLI lists 5.6 itself, it isn't added twice.
+        let listed = line.replace("claude-opus-5-5", "claude-opus-5-6");
+        let n = parse_claude_models(&listed).unwrap().iter().filter(|m| m.id == "claude-opus-5-6").count();
+        assert_eq!(n, 1);
+        assert!(parse_claude_models(r#"{"type":"system"}"#).is_none());
     }
 }
