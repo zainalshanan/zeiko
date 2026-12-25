@@ -7,7 +7,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use vh_core::cache::{CacheEntry, ContentCache};
 use vh_core::compositor::{
-    compute_keep_segments_and_remap, render_master_mp4, MasterRenderRequest,
+    compute_keep_segments_and_remap, render_master_mp4, render_master_with, render_preview_frames,
+    MasterRenderRequest, RenderOpts,
 };
 use vh_core::config::HarnessConfig;
 use vh_core::doctor::inspect_environment;
@@ -20,7 +21,19 @@ use vh_core::workspace::{
     discover_skills, read_brand_memory, read_skill_doc, run_python_json_script, save_brand_memory,
     strip_win_prefix, SaveBrandMemoryReq,
 };
-use vh_core::zoom::{render_smooth_zoom_video, ZoomKeyframe, ZoomPlan};
+use vh_core::zoom::{render_smooth_zoom_video, review_zoom_plan, ZoomKeyframe, ZoomPlan, ZoomSubject};
+
+/// Face or screen? An explicit `subject` arg wins; otherwise guess from the file name.
+fn zoom_subject_for(_dir: &Path, args: &Value, source_file: &str) -> ZoomSubject {
+    ZoomSubject::resolve(args.get("subject").and_then(|v| v.as_str()), source_file)
+}
+
+/// Edit energy for zoom limits: `energy` arg, else the saved edit plan's, else standard.
+fn zoom_energy_for(dir: &Path, args: &Value) -> vh_core::compositor::Energy {
+    let from_args = args.get("energy").and_then(|v| v.as_str()).map(String::from);
+    let raw = from_args.or_else(|| MasterRenderRequest::load_edit_plan(dir).and_then(|p| p.energy));
+    vh_core::compositor::Energy::parse(raw.as_deref())
+}
 
 #[derive(Deserialize)]
 struct RpcRequest {
@@ -161,7 +174,7 @@ fn code_mode_tools() -> Value {
         },
         {
             "name": "cutroom_execute",
-            "description": "Optional shortcuts: run a batch of Cutroom editing ops in ONE round-trip. Mix freely with direct ffmpeg/scripts/file edits whenever those give a better result. Ops: (list_project_state, set_media_role, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, audio_envelope, shot_sheets, subject_matte, fetch_wikimedia, fetch_stock, fetch_icon, analyze_reference, check_timeline, qa_guardrails, fetch_sfx, synth_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, stack_type, join_takes, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_storyboard, save_edit_plan, list_edit_versions, restore_edit_version, render_composite, add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
+            "description": "Optional shortcuts: run a batch of Cutroom editing ops in ONE round-trip. Mix freely with direct ffmpeg/scripts/file edits whenever those give a better result. Ops: (list_project_state, set_media_role, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, audio_envelope, shot_sheets, subject_matte, fetch_wikimedia, fetch_stock, fetch_icon, analyze_reference, check_timeline, qa_guardrails, fetch_sfx, synth_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, stack_type, join_takes, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_storyboard, save_edit_plan, list_edit_versions, restore_edit_version, preview_frames (cheap stills of the real composite at times_ms, no audio/MP4: check before rendering), render_composite (draft:true = fast 540p preview render), add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_dir", "actions"],
@@ -244,12 +257,15 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
                     "save_edit_plan",
                     "list_edit_versions",
                     "restore_edit_version",
+                    "preview_frames",
                     "render_composite",
                     "qa",
                     "export_otio"
                 ],
                 "presets": {
                     "caption_styles": ["hormozi-pop", "karaoke-read", "box-pill", "viral-bounce", "minimal-clean", "editorial-sub", "editorial-thin"],
+                    "edit_energy": ["calm", "standard", "high", "max"],
+                    "pacing": ["natural", "tight", "off"],
                     "visual_effects": ["flash", "bw-punch", "shake", "whip-zoom", "vignette", "film-grain", "rgb-split", "blur-focus", "letterbox", "punch-cut"],
                     "color_grades": ["cinematic", "moody", "vibrant", "warm"],
                     "broll_layouts": ["fullscreen", "split-top", "pip-corner", "card-top"],
@@ -273,6 +289,8 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
 
             let mut summary = Vec::with_capacity(actions.len());
             let mut idx = 0usize;
+            // Live progress for the Studio (".vh-progress.json"); cleared when the batch ends, even on error.
+            let _progress_guard = ProgressGuard(dir.clone());
             while idx < actions.len() {
                 let op = actions[idx].get("op").and_then(|v| v.as_str()).unwrap_or("");
                 let is_scene_render = matches!(op, "write_overlay_scene" | "render_scene_video");
@@ -361,6 +379,7 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
                 }
 
                 let a = actions[idx].get("args").cloned().unwrap_or_else(|| json!({}));
+                vh_core::progress::report(&dir, op, op_progress_label(op), (idx + 1) as u32, actions.len() as u32);
                 let res = run_action(&dir, op, a).await?;
                 summary.push(json!({ "op": op, "result": res }));
                 idx += 1;
@@ -368,6 +387,33 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
             Ok(json!({ "ok": true, "executed": summary.len(), "results": summary }))
         }
         other => anyhow::bail!("Unknown Code Mode tool: {other}"),
+    }
+}
+
+/// Clears `.vh-progress.json` when a batch finishes or fails.
+struct ProgressGuard(PathBuf);
+impl Drop for ProgressGuard {
+    fn drop(&mut self) {
+        vh_core::progress::clear(&self.0);
+    }
+}
+
+/// Plain sentence for the Studio's progress line while an op runs.
+fn op_progress_label(op: &str) -> &'static str {
+    match op {
+        "render_composite" | "render_master" => "Compositing the video",
+        "preview_frames" => "Rendering preview frames",
+        "stack_type" => "Rendering stacked type cards",
+        "subject_matte" => "Cutting the speaker out of the frame",
+        "join_takes" => "Joining takes into one A-roll",
+        "transcribe" | "run_subtitles" => "Transcribing speech",
+        "capture_url" => "Recording the website",
+        "write_overlay_scene" | "render_scene_video" => "Rendering a motion graphic",
+        "render_slides" => "Rendering slides",
+        "tts_kokoro" => "Generating voiceover",
+        "fetch_sfx" | "fetch_stock" | "fetch_wikimedia" | "fetch_icon" => "Downloading media",
+        "analyze_reference" | "shot_sheets" => "Studying the footage",
+        _ => "Working",
     }
 }
 
@@ -656,20 +702,16 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             } else {
                 None
             };
-            let trim_silences_ms = edit_plan
+            let (silence_gap_ms, silence_pad_ms) = edit_plan
                 .as_ref()
-                .map(|p| p.trim_silences_ms)
-                .unwrap_or(550);
+                .map(|p| p.silence_policy())
+                .unwrap_or_else(|| vh_core::compositor::silence_policy(None, vh_core::compositor::DEFAULT_SILENCE_TRIM_MS));
 
             let transcript_summary = if want("transcript") || want("words") {
                 if let Ok(snap) = load_project(dir) {
                     if let Some(t) = snap.transcript {
-                        let gap = if trim_silences_ms > 0 {
-                            trim_silences_ms
-                        } else {
-                            10_000
-                        };
-                        let (segs, remapped) = compute_keep_segments_and_remap(&t, gap, 65);
+                        let (segs, remapped) =
+                            compute_keep_segments_and_remap(&t, silence_gap_ms, silence_pad_ms);
                         let cut_words = t.words.iter().filter(|w| w.cut).count();
                         let keep_segments: Vec<Value> = segs
                             .iter()
@@ -764,6 +806,34 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
 
             let mut out = serde_json::Map::new();
             out.insert("project_dir".into(), json!(strip_win_prefix(&abs_dir)));
+            // Limits for this video's length, read BEFORE planning so the first pass is restrained.
+            if let Some(ms) = transcript_summary.get("remapped_duration_ms").and_then(|v| v.as_u64()) {
+                let energy = vh_core::compositor::Energy::parse(
+                    edit_plan.as_ref().and_then(|p| p.energy.as_deref()),
+                );
+                let b = vh_core::compositor::edit_budget(ms, energy);
+                out.insert(
+                    "edit_budget".into(),
+                    json!({
+                        "energy": energy.as_str(),
+                        "duration_s": b.duration_s,
+                        "max_face_zooms": b.max_face_zooms,
+                        "max_face_zoom_scale": b.max_face_zoom_scale,
+                        "max_sfx": b.max_sfx,
+                        "max_heavy_sfx": b.max_heavy_sfx,
+                        "max_overlays": b.max_overlays,
+                        "pacing": match edit_plan.as_ref() {
+                            Some(p) if p.pacing.is_some() => json!(p.pacing),
+                            Some(p) if p.trim_silences_ms == 0 => json!("off"),
+                            Some(p) if p.trim_silences_ms != vh_core::compositor::DEFAULT_SILENCE_TRIM_MS => {
+                                json!(format!("custom: cuts pauses over {}ms (trim_silences_ms); set pacing to natural to keep beats", p.trim_silences_ms))
+                            }
+                            _ => json!("natural"),
+                        },
+                        "note": "Ceilings for this energy, not targets (null = unlimited). Set edit_plan `energy` (calm | standard | high | max) from the user's request or the style; a meme or hype edit should be high or max."
+                    }),
+                );
+            }
             out.insert("harness_root".into(), json!(strip_win_prefix(&harness_root)));
             if want("raw") || want("files") {
                 out.insert("raw".into(), json!(list_dir_files(&dir.join("raw"))));
@@ -1611,18 +1681,39 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             let Some(mut t) = snap.transcript.take() else {
                 return Ok(json!({ "cut_count": 0, "note": "No words.json" }));
             };
+            // Pure fillers (um/uh/erm) are cut; expressive ones (hmm/ah) stay unless asked for,
+            // so tone and reactions survive. Each cut is listed with context so it can be undone.
+            let include_expressive = args["include_expressive"].as_bool().unwrap_or(false);
             let mut n = 0usize;
-            for w in &mut t.words {
-                if w.is_filler && !w.cut {
-                    w.cut = true;
-                    n += 1;
+            let mut kept_expressive = 0usize;
+            let mut cuts: Vec<Value> = Vec::new();
+            let texts: Vec<String> = t.words.iter().map(|w| w.text.clone()).collect();
+            for (i, w) in t.words.iter_mut().enumerate() {
+                if !w.is_filler || w.cut {
+                    continue;
+                }
+                if !include_expressive && vh_core::transcript::is_expressive_filler(&w.text) {
+                    kept_expressive += 1;
+                    continue;
+                }
+                w.cut = true;
+                n += 1;
+                if cuts.len() < 40 {
+                    let before = texts[i.saturating_sub(3)..i].join(" ");
+                    let after = texts[(i + 1).min(texts.len())..(i + 4).min(texts.len())].join(" ");
+                    cuts.push(json!({ "index": i, "word": w.text, "start_ms": w.start_ms, "context": format!("{before} [{}] {after}", w.text) }));
                 }
             }
             t.save(&dir.join("words.json"))?;
             let max_w = snap.config.providers.asr.options.max_words_per_caption;
             fs::write(dir.join("subtitles.srt"), t.to_srt(max_w))?;
             fs::write(dir.join("subtitles.ass"), t.to_ass(&snap.brand, 1920, 1080, max_w))?;
-            Ok(json!({ "cut_count": n }))
+            Ok(json!({
+                "cut_count": n,
+                "kept_expressive": kept_expressive,
+                "cuts": cuts,
+                "note": "Restore any cut that carried tone by setting that word's `cut` back to false in words.json. Pauses under 1.2s are kept by default (edit_plan `pacing`: natural | tight | off)."
+            }))
         }
         "add_scene" => {
             let mut snap = load_project(dir)?;
@@ -1675,17 +1766,28 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             if let Some(sf) = args.get("source_file").and_then(|v| v.as_str()) {
                 plan.source_file = sf.to_string();
             }
+            let subject = zoom_subject_for(dir, &args, &plan.source_file);
+            let energy = zoom_energy_for(dir, &args);
+            let default_scale = if subject == ZoomSubject::Face { 1.12 } else { 1.65 };
             plan.keyframes.push(ZoomKeyframe {
                 start_ms: args["start_ms"].as_u64().unwrap_or(1000),
                 end_ms: args["end_ms"].as_u64().unwrap_or(4000),
                 cx: args["cx"].as_f64().unwrap_or(0.5),
                 cy: args["cy"].as_f64().unwrap_or(0.5),
-                scale: args["scale"].as_f64().unwrap_or(1.65),
+                scale: args["scale"].as_f64().unwrap_or(default_scale),
                 easing: args["easing"].as_str().unwrap_or("ease-in-out").to_string(),
                 label: args.get("label").and_then(|v| v.as_str()).map(String::from),
             });
+            let warnings = review_zoom_plan(&mut plan, subject, energy, args["max_scale"].as_f64(), None);
             plan.save(&zpath)?;
-            Ok(json!({ "keyframes": plan.keyframes.len(), "source_file": plan.source_file }))
+            Ok(json!({
+                "keyframes": plan.keyframes.len(),
+                "energy": energy.as_str(),
+                "source_file": plan.source_file,
+                "subject": subject.as_str(),
+                "warnings": warnings,
+                "next": "After rendering, check the zoom frames on the QA contact sheet (it samples zoom peaks)."
+            }))
         }
         "set_zooms" => {
             let zpath = dir.join("zoom_keyframes.json");
@@ -1699,15 +1801,22 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                 Some(kfs) => serde_json::from_value(kfs.clone())?,
                 None => vec![],
             };
-            let plan = ZoomPlan {
+            let mut plan = ZoomPlan {
                 source_file,
                 keyframes,
             };
+            let subject = zoom_subject_for(dir, &args, &plan.source_file);
+            let energy = zoom_energy_for(dir, &args);
+            let warnings = review_zoom_plan(&mut plan, subject, energy, args["max_scale"].as_f64(), None);
             plan.save(&zpath)?;
             Ok(json!({
                 "saved": "zoom_keyframes.json",
                 "source_file": plan.source_file,
-                "keyframes": plan.keyframes.len()
+                "keyframes": plan.keyframes.len(),
+                "subject": subject.as_str(),
+                "energy": energy.as_str(),
+                "warnings": warnings,
+                "next": "After rendering, check the zoom frames on the QA contact sheet (it samples zoom peaks)."
             }))
         }
         "apply_zooms" => {
@@ -1966,15 +2075,51 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                 .map(|raw| resolve_project_or_asset_path(&abs_dir, &harness_root, raw, &["renders", "raw"], false));
             let wants_matte = cards.iter().any(|c| c["behind_subject"].as_bool().unwrap_or(false));
             let mut matte_base_note: Option<String> = None;
+            let mut matte_offset_ms: u64 = 0;
             if wants_matte && matte_source.is_none() {
                 // Auto-render a clean base of the current edit (no burned captions, no overlays) to cut
                 // the speaker from, so suppressed captions/old overlays never leak back in via the matte.
                 if let Some(mut base) = MasterRenderRequest::load_edit_plan(dir) {
+                    vh_core::progress::report(dir, "stack_type", "Rendering a clean copy of the edit to cut the speaker from", 0, 0);
                     base.burn_subtitles = false;
                     base.motion_overlays.clear();
                     base.output_name = Some("matte_base".into());
+                    base.draft = false;
                     let snap = load_project(dir)?;
-                    let res = render_master_mp4(dir, &snap.config, &snap.brand, snap.transcript.as_ref(), &base).await?;
+                    // Video-only, fast preset, and only as far as the last behind-subject card ends;
+                    // framing stays identical to the final composite (same resolution, same graph).
+                    let last_end = cards
+                        .iter()
+                        .filter(|c| c["behind_subject"].as_bool().unwrap_or(false))
+                        .filter_map(|c| c["end_ms"].as_u64().or_else(|| c["start_ms"].as_u64().map(|s| s + 2000)))
+                        .max();
+                    let first_start = cards
+                        .iter()
+                        .filter(|c| c["behind_subject"].as_bool().unwrap_or(false))
+                        .filter_map(|c| c["start_ms"].as_u64())
+                        .min();
+                    // The matte base only spans [first card - 400ms, last card end + 300ms]; its t=0
+                    // is `matte_offset_ms` on the edit timeline (frames themselves are unchanged).
+                    matte_offset_ms = first_start.map(|s| s.saturating_sub(400)).unwrap_or(0);
+                    let opts = RenderOpts {
+                        video_only: true,
+                        intermediate: true,
+                        limit_ms: last_end.map(|e| e + 300),
+                        start_ms: Some(matte_offset_ms),
+                        ..Default::default()
+                    };
+                    let t0 = std::time::Instant::now();
+                    let res = render_master_with(dir, &snap.config, &snap.brand, snap.transcript.as_ref(), &base, &opts).await?;
+                    vh_core::compositor::append_render_log(
+                        dir,
+                        "matte_base",
+                        false,
+                        t0.elapsed().as_millis() as u64,
+                        &Path::new(&res.output_path)
+                            .strip_prefix(dir)
+                            .map(|p| p.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_else(|_| res.output_path.clone()),
+                    );
                     matte_base_note = Some(res.output_path.clone());
                     matte_source = Some(PathBuf::from(res.output_path));
                 }
@@ -2034,6 +2179,7 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                 let html_abs = scene_dir.join("index.html");
                 fs::write(&html_abs, &html)?;
 
+                vh_core::progress::report(dir, "stack_type", "Rendering type card", (i + 1) as u32, cards.len() as u32);
                 let render = render_scene_video_cached(
                     &abs_dir, &harness_root, &scene_id, &html_abs, &html, width, height, fps, dur, true, force,
                 )
@@ -2061,7 +2207,7 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                                 "--fps".to_string(),
                                 fps.to_string(),
                                 "--start".to_string(),
-                                format!("{:.3}", start_ms as f64 / 1000.0),
+                                format!("{:.3}", start_ms.saturating_sub(matte_offset_ms) as f64 / 1000.0),
                                 "--max-sec".to_string(),
                                 format!("{:.3}", dur as f64 / 1000.0),
                             ];
@@ -2069,6 +2215,7 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                                 py_args.push("--model".into());
                                 py_args.push(m.clone());
                             }
+                            vh_core::progress::report(dir, "stack_type", "Cutting the speaker out for card", (i + 1) as u32, cards.len() as u32);
                             let res = run_python_json_script(&harness_root, "subject_matte.py", &py_args, Some(&abs_dir)).await?;
                             if res["ok"].as_bool().unwrap_or(false) {
                                 overlays.push(json!({ "clip_path": rel, "start_ms": start_ms, "end_ms": end_ms }));
@@ -2117,6 +2264,12 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                     plan.caption_suppress_ranges.extend(new_suppress);
                     let version = snapshot_edit_plan_version(&abs_dir, &plan, Some(&format!("stack_type {prefix}")))?;
                     plan.save_edit_plan(dir)?;
+                    let lock_snap = load_project(dir).ok();
+                    vh_core::compositor::record_picture_lock(
+                        dir,
+                        lock_snap.as_ref().and_then(|s| s.transcript.as_ref()),
+                        plan.silence_policy(),
+                    );
                     return Ok(json!({
                         "applied_to": "edit_plan.json",
                         "version": version,
@@ -2190,12 +2343,36 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                 .and_then(|v| v.as_str())
                 .map(String::from);
             let plan_val = args.get("edit_plan").cloned().unwrap_or(args);
-            let plan: MasterRenderRequest = serde_json::from_value(plan_val)?;
+            let mut plan: MasterRenderRequest = serde_json::from_value(plan_val)?;
+            plan.draft = false; // draft is a per-render switch, never part of the saved plan
+            let prev_fp = MasterRenderRequest::load_edit_plan(dir).map(|p| placement_fingerprint(&p));
             let version_id = snapshot_edit_plan_version(&abs_dir, &plan, note.as_deref())?;
             plan.save_edit_plan(dir)?;
+            let zoom_plan = ZoomPlan::load(&dir.join("zoom_keyframes.json")).unwrap_or_default();
+            let zooms_for_plan: Vec<ZoomKeyframe> =
+                if zoom_plan.source_file.is_empty() || zoom_plan.source_file == plan.source_file {
+                    zoom_plan.keyframes
+                } else {
+                    vec![]
+                };
+            let mut review = vh_core::compositor::review_edit_plan(&plan, &zooms_for_plan, None);
+            // Picture lock: overlays/B-roll are timed to the cut timeline. Re-recorded when the
+            // director re-places them (placements changed) or none was recorded yet.
+            let lock_snap = load_project(dir).ok();
+            let lock_t = lock_snap.as_ref().and_then(|s| s.transcript.as_ref());
+            let lock_file = dir.join(vh_core::compositor::PICTURE_LOCK_FILE);
+            if !plan.motion_overlays.is_empty()
+                && (!lock_file.exists() || prev_fp.as_deref() != Some(placement_fingerprint(&plan).as_str()))
+            {
+                vh_core::compositor::record_picture_lock(dir, lock_t, plan.silence_policy());
+            }
+            if let Some(w) = vh_core::compositor::picture_lock_warning(dir, lock_t, &plan) {
+                review.push(w);
+            }
             Ok(json!({
                 "saved": "edit_plan.json",
                 "version": version_id,
+                "review": review,
                 "source_file": plan.source_file,
                 "aspect_ratio": plan.aspect_ratio,
                 "broll_clips": plan.broll_clips.len(),
@@ -2248,23 +2425,44 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                 "sfx_cues": plan.sfx_cues.len()
             }))
         }
+        "preview_frames" => {
+            let snap = load_project(dir)?;
+            let times: Vec<u64> = args
+                .get("times_ms")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|t| t.as_f64().map(|f| f.max(0.0) as u64)).collect())
+                .unwrap_or_default();
+            if times.is_empty() || times.len() > 9 {
+                anyhow::bail!("preview_frames needs 'times_ms': 1 to 9 output-timeline timestamps in ms");
+            }
+            let width = args.get("width").and_then(|v| v.as_u64()).unwrap_or(540) as u32;
+            let mut plan_override = args.get("edit_plan").cloned().unwrap_or_else(|| json!({}));
+            if let Some(o) = plan_override.as_object_mut() {
+                o.remove("draft");
+            }
+            let plan = merge_plan_with_saved(dir, &plan_override)?;
+            let res = render_preview_frames(dir, &snap.config, &snap.brand, snap.transcript.as_ref(), &plan, &times, width).await?;
+            let mut out = serde_json::to_value(res)?;
+            if let (Some(obj), Some(w)) = (
+                out.as_object_mut(),
+                vh_core::compositor::picture_lock_warning(dir, snap.transcript.as_ref(), &plan),
+            ) {
+                obj.insert("warnings".into(), json!([w]));
+            }
+            Ok(out)
+        }
         "render_composite" => {
             let snap = load_project(dir)?;
-            let plan: MasterRenderRequest = if let Some(existing) = MasterRenderRequest::load_edit_plan(dir) {
-                let mut merged = serde_json::to_value(existing)?;
-                if let (Some(base_obj), Some(override_obj)) = (merged.as_object_mut(), args.as_object()) {
-                    for (k, v) in override_obj {
-                        if !v.is_null() {
-                            base_obj.insert(k.clone(), v.clone());
-                        }
-                    }
-                }
-                serde_json::from_value(merged)?
-            } else {
-                serde_json::from_value::<MasterRenderRequest>(args.clone())?
-            };
+            let plan = merge_plan_with_saved(dir, &args)?;
             let res = render_master_mp4(dir, &snap.config, &snap.brand, snap.transcript.as_ref(), &plan).await?;
-            Ok(serde_json::to_value(res)?)
+            let mut out = serde_json::to_value(res)?;
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("draft".into(), json!(plan.draft));
+                if let Some(w) = vh_core::compositor::picture_lock_warning(dir, snap.transcript.as_ref(), &plan) {
+                    obj.insert("warnings".into(), json!([w]));
+                }
+            }
+            Ok(out)
         }
         "qa" => {
             let snap = load_project(dir)?;
@@ -2367,6 +2565,7 @@ async fn render_scene_video_cached(
         }
     }
 
+    let scene_started = std::time::Instant::now();
     let detected_encoder = if transparent {
         "png".to_string()
     } else {
@@ -2422,11 +2621,47 @@ async fn render_scene_video_cached(
         });
     }
 
+    vh_core::compositor::append_render_log(
+        abs_dir,
+        "scene",
+        false,
+        scene_started.elapsed().as_millis() as u64,
+        &expected_rel,
+    );
     let mut outputs = resp.outputs;
     if let Some(obj) = outputs.as_object_mut() {
         obj.insert("cached".into(), json!(false));
     }
     Ok(outputs)
+}
+
+/// Saved edit plan (if any) with `overrides` merged over it (null values ignored), like render_composite.
+fn merge_plan_with_saved(dir: &Path, overrides: &Value) -> Result<MasterRenderRequest> {
+    if let Some(existing) = MasterRenderRequest::load_edit_plan(dir) {
+        let mut merged = serde_json::to_value(existing)?;
+        if let (Some(base_obj), Some(override_obj)) = (merged.as_object_mut(), overrides.as_object()) {
+            for (k, v) in override_obj {
+                if !v.is_null() {
+                    base_obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        Ok(serde_json::from_value(merged)?)
+    } else {
+        Ok(serde_json::from_value::<MasterRenderRequest>(overrides.clone())?)
+    }
+}
+
+/// Fingerprint of overlay / B-roll placements, to tell whether the director re-timed them.
+fn placement_fingerprint(plan: &MasterRenderRequest) -> String {
+    let mut s = String::new();
+    for o in &plan.motion_overlays {
+        s.push_str(&format!("o|{}|{}|{};", o.clip_path, o.start_ms, o.end_ms));
+    }
+    for b in &plan.broll_clips {
+        s.push_str(&format!("b|{}|{}|{};", b.file, b.start_ms, b.end_ms));
+    }
+    s
 }
 
 /// Persist a non-destructive snapshot of `edit_plan.json` into `<project>/versions/edit_plan_vN.json`.

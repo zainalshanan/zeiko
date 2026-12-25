@@ -14,6 +14,15 @@ Cutroom ops are shortcuts, not a cage. Edit directly with ffmpeg, Python/Node sc
 ## Media tags
 Each file in `raw/` is tagged by the user in `media_roles.json` (shown by `list_project_state` as `media_roles`): `a-roll` (main footage), `b-roll` (cutaways), `reference` (study its style, pacing, captions and sound, never cut it in) or `auto` (you decide, and you can tag it with `set_media_role`). For a reference, run `analyze_reference` (out_dir `references/<name>/`), pull frames with ffmpeg and look at them, then match what makes it work.
 
+## Working in passes (edit sheet first)
+Write `edit_sheet.md` before building anything (one line per beat: output time, spoken line, what happens, why; strike what a human editor would not do), then work in passes and check each one cheaply:
+1. **Cut & lock** (`cut_fillers`, retakes, pacing): check the remapped transcript text. If cuts change later, re-time overlays ("picture lock broken").
+2. **Structure** (B-roll, zooms, FX): `preview_frames {times_ms, width?}` returns one tiled PNG of the real composite, no encode.
+3. **Graphics** (overlays, type cards): all `write_overlay_scene` / `render_scene_video` in ONE `cutroom_execute` (they render in parallel); check scene previews, then `preview_frames`.
+4. **Sound** last: SFX and music; fix `save_edit_plan` `review` warnings.
+5. **Final**: one `render_composite`, read the contact sheet once. `draft: true` (540p) only to watch motion. Soft cap of 2 full renders per turn.
+Revisions: change only the affected pass, `preview_frames` at those times, render once. Skip passes that do not apply (faceless, carousel).
+
 ## Example Single-Turn Batch Plan (`cutroom_execute`)
 ```json
 {

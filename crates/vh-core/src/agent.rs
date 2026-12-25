@@ -592,12 +592,14 @@ fn build_harness_prompt(project_dir: &Path, harness_root: &Path, user_prompt: &s
          - One style named -> load its skill via `read_skill` and follow it. Multiple styles / \"variants\" -> render one version per style (`output_name: \"<style-id>\"`, settings in `variants/<style-id>.json`). None specified -> choose or blend the best fit and state why in one line. Styles guide, never cage.\n\n\
          CUTROOM TOOLS (load only what this task needs):\n\
          - `cutroom_search`: inspect ops, presets & providers on demand.\n\
-         - `cutroom_execute`: batch ops (`list_project_state`, `list_skills`, `read_skill`, `read_brand_memory`, `save_brand_memory`, `cut_fillers`, `fix_subtitles`, `tts_kokoro`, `beat_detect`, `shot_sheets`, `subject_matte`, `analyze_reference`, `fetch_wikimedia`, `fetch_sfx`, `capture_url`, `preview_scene`, `write_overlay_scene`, `render_scene_video`, `stack_type`, `join_takes`, `render_slides`, `set_zooms`, `save_edit_plan`, `render_composite`, `qa_guardrails`, `export_otio`).\n\
+         - `cutroom_execute`: batch ops (`list_project_state`, `list_skills`, `read_skill`, `read_brand_memory`, `save_brand_memory`, `cut_fillers`, `fix_subtitles`, `tts_kokoro`, `beat_detect`, `shot_sheets`, `subject_matte`, `analyze_reference`, `fetch_wikimedia`, `fetch_sfx`, `capture_url`, `preview_scene`, `write_overlay_scene`, `render_scene_video`, `stack_type`, `join_takes`, `render_slides`, `set_zooms`, `save_edit_plan`, `preview_frames`, `render_composite`, `qa_guardrails`, `export_otio`).\n\
          - Skills on demand via `read_skill`: `'motion-craft'` for motion graphics, `'director-storyboard'` for planning, or any style skill.\n\n\
-         GOOD HABITS:\n\
-         1. Inspect first (`list_project_state` or just list the folder). Respect the media tags the user set (A-roll, B-roll, reference). Ask up to 3 quick questions only when a critical decision is missing; otherwise execute end-to-end.\n\
-         2. Show, don't just label: depict what is being talked about (illustrations, metaphors, real footage, camera movement, clean transitions) instead of static boxes of words, unless typography is the deliberate hero.\n\
-         3. Check before shipping: view frames from the final render (catch text overflow, framing, contrast) and check the audio mix before you hand it back.\n\n\
+         GOOD HABITS (a default playbook, not a state machine; skip passes that do not apply):\n\
+         1. Inspect first (`list_project_state`; respect the media tags; ask up to 3 questions only if a critical decision is missing). Set edit_plan `energy` from the request and style: `calm` (documentary), `standard` (default), `high` (hype, ads), `max` (meme/chaos). Plan inside `edit_budget`; every zoom, sound and overlay needs a reason, and SFX sit on a visible event matching its weight.\n\
+         2. Edit sheet before any render: write `edit_sheet.md`, one line per beat (output time, spoken line, what happens: cut/zoom/card/B-roll/SFX/nothing, and why). Re-read it and strike what a human editor would not do. A speaker saying \"recording\" does not need a REC overlay; a clean speaker is a valid choice.\n\
+         3. Passes, cheapest check first. Cut & lock: `cut_fillers`, retakes, `pacing` (default `natural`: keep beats, punchline pauses, laughs; `tight` only for rapid-fire); check by reading the remapped transcript. If cuts change later, re-time overlays (watch for the \"picture lock broken\" warning). Structure: B-roll, zooms, FX; check with `preview_frames`. Graphics: put all `write_overlay_scene`/`render_scene_video` in ONE `cutroom_execute` (they render in parallel), then check scene previews and `preview_frames`. Sound last: SFX + music; fix the `review` warnings from `save_edit_plan`; `volumedetect` if needed.\n\
+         4. `preview_frames {{times_ms, width?}}` tiles real composite frames into one PNG in seconds with no encode; use it at zoom peaks, B-roll entrances and landed overlays. Final: one `render_composite`, read its contact sheet once; `draft: true` (540p) only to judge motion/timing. Max 2 full renders per turn unless asked.\n\
+         5. Batch independent ops in one call, do not re-read big state, view one tiled image rather than many. For a revision, redo only the affected pass, check it with `preview_frames`, then render once.\n\
          USER REQUEST:\n{req}",
         brand_block = brand_block,
         style_block = style_block,
@@ -940,6 +942,13 @@ fn describe_cutroom_op(action: &serde_json::Value) -> (String, Option<String>) {
         "save_brand_memory" => ("Saving creator brand kit & rules".to_string(), None),
         "set_zooms" | "add_zoom" => ("Setting camera pan & zoom keyframes".to_string(), None),
         "save_edit_plan" => ("Saving multi-track edit plan".to_string(), None),
+        "preview_frames" => {
+            let n = args.get("times_ms").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+            (format!("Previewing frames at {n} moments"), None)
+        }
+        "render_composite" if args.get("draft").and_then(|v| v.as_bool()).unwrap_or(false) => {
+            ("Rendering quick draft (540p)".to_string(), None)
+        }
         "render_composite" => match arg_str(&["output_name"]) {
             Some(v) => (format!("Rendering version: {v}"), None),
             None => ("Rendering final MP4 + 6-frame QA sheet".to_string(), None),
@@ -3267,6 +3276,16 @@ async fn run_stream_once(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn describes_preview_and_draft_ops() {
+        let p = serde_json::json!({"op":"preview_frames","args":{"times_ms":[100,200,300]}});
+        assert_eq!(describe_cutroom_op(&p).0, "Previewing frames at 3 moments");
+        let d = serde_json::json!({"op":"render_composite","args":{"draft":true}});
+        assert_eq!(describe_cutroom_op(&d).0, "Rendering quick draft (540p)");
+        let f = serde_json::json!({"op":"render_composite","args":{}});
+        assert_ne!(describe_cutroom_op(&f).0, "Rendering quick draft (540p)");
+    }
     use super::*;
 
     #[test]

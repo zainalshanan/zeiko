@@ -39,6 +39,7 @@ import {
   type AgentActivityStep,
   type AgentStreamEvent,
   type ChatMsg,
+  type RunMetrics,
   type CliAgent,
   type DirectorContextPin,
   type EditPlan,
@@ -1607,7 +1608,7 @@ export const App: React.FC = () => {
       setLiveSteps(next);
       return next;
     };
-    const st = { finished: false, stepCounter: 0, lastRefreshMs: 0, lastSnippet: "", lastFullText: "" };
+    const st = { finished: false, stepCounter: 0, lastRefreshMs: 0, lastSnippet: "", lastFullText: "", metrics: undefined as RunMetrics | undefined };
 
     const closeOpenThought = (prev: AgentActivityStep[], endMs?: number): AgentActivityStep[] => {
       const last = prev[prev.length - 1];
@@ -1735,11 +1736,50 @@ export const App: React.FC = () => {
           }
           break;
         }
+        case "progress": {
+          // Live sub-step from a long Cutroom op; pin it to the newest running tool step.
+          const text = (ev.label || "").trim();
+          updateSteps((prev) => {
+            let target = -1;
+            for (let idx = prev.length - 1; idx >= 0; idx--) {
+              if (prev[idx].status === "running" && (prev[idx].kind ?? "tool") === "tool") {
+                target = idx;
+                break;
+              }
+            }
+            if (target === -1) return prev;
+            return prev.map((s, idx) =>
+              idx === target ? { ...s, progress: text || undefined, progress_ms: ev.elapsed_ms } : s
+            );
+          });
+          if (text) setLiveStatus(text);
+          break;
+        }
         case "refresh": {
           const now = Date.now();
           if (now - st.lastRefreshMs >= 2500) {
             st.lastRefreshMs = now;
             void loadProject(targetProject);
+          }
+          break;
+        }
+        case "metrics": {
+          // Arrives right after `done` (or before it); attach to the finished message or stash for it.
+          try {
+            const m = JSON.parse(ev.output || "") as RunMetrics;
+            st.metrics = m;
+            if (st.finished) {
+              setMessages((prev) => {
+                for (let i = prev.length - 1; i >= 0; i--) {
+                  if (prev[i].role !== "assistant") continue;
+                  if (prev[i].metrics) return prev;
+                  return prev.map((x, j) => (j === i ? { ...x, metrics: m } : x));
+                }
+                return prev;
+              });
+            }
+          } catch {
+            // Malformed metrics are non-fatal.
           }
           break;
         }
@@ -1759,6 +1799,7 @@ export const App: React.FC = () => {
               duration_ms: ev.elapsed_ms,
               steps: finalSteps.length > 0 ? finalSteps : undefined,
               usage: ev.usage,
+              metrics: st.metrics,
               resumed: ev.resumed,
             },
           ]);
@@ -1769,7 +1810,15 @@ export const App: React.FC = () => {
             if (hRes.ok) {
               const hJson = await hRes.json();
               if (Array.isArray(hJson?.messages) && hJson.messages.length > 0 && activeNameRef.current === targetProject) {
-                setMessages((cur) => (hJson.messages.length >= cur.length ? hJson.messages : cur));
+                setMessages((cur) => {
+                  if (hJson.messages.length < cur.length) return cur;
+                  const merged = hJson.messages as ChatMsg[];
+                  const lastIdx = merged.length - 1;
+                  if (st.metrics && lastIdx >= 0 && merged[lastIdx].role === "assistant" && !merged[lastIdx].metrics) {
+                    return merged.map((m, i) => (i === lastIdx ? { ...m, metrics: st.metrics } : m));
+                  }
+                  return merged;
+                });
               }
             }
           } catch {

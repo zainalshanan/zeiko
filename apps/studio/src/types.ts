@@ -81,6 +81,10 @@ export interface EditPlan {
   aspect_ratio: "9:16" | "16:9";
   trim_cuts: boolean;
   trim_silences_ms: number;
+  /** "natural" (default: only dead air > 1.2s) | "tight" (> 0.45s) | "off". Overrides trim_silences_ms. */
+  pacing?: "natural" | "tight" | "off";
+  /** How busy the edit is meant to be; scales the director's edit budget and face-zoom limit. */
+  energy?: "calm" | "standard" | "high" | "max";
   burn_subtitles: boolean;
   apply_zooms: boolean;
   flip_horizontal: boolean;
@@ -338,6 +342,10 @@ export interface AgentActivityStep {
   status: "running" | "done" | "error";
   started_ms?: number;
   elapsed_ms?: number;
+  /** Live sub-step of a long op, e.g. "Rendering type card (3 of 10)". */
+  progress?: string;
+  /** Run-elapsed ms when `progress` last changed (for "updated Ns ago"). */
+  progress_ms?: number;
 }
 
 export interface AgentUsage {
@@ -348,8 +356,27 @@ export interface AgentUsage {
   total_cost_usd?: number;
 }
 
+export interface RunOpStat {
+  count: number;
+  ms: number;
+}
+
+export interface RunMetrics {
+  started_ms: number;
+  finished_ms: number;
+  duration_ms: number;
+  driver: string;
+  model?: string;
+  ok: boolean;
+  cancelled: boolean;
+  tokens?: { input?: number; output?: number; cache_read?: number; cache_write?: number };
+  cost_usd?: number;
+  renders: { full: RunOpStat; draft: RunOpStat; preview: RunOpStat; matte_base: RunOpStat; scene: RunOpStat };
+  render_ms_total: number;
+}
+
 export interface AgentStreamEvent {
-  kind: "status" | "thinking" | "tool_start" | "tool_done" | "text" | "refresh" | "done" | "error";
+  kind: "status" | "thinking" | "tool_start" | "tool_done" | "text" | "refresh" | "progress" | "metrics" | "done" | "error";
   label: string;
   detail?: string;
   tool_name?: string;
@@ -368,6 +395,7 @@ export interface ChatMsg {
   duration_ms?: number;
   steps?: AgentActivityStep[];
   usage?: AgentUsage;
+  metrics?: RunMetrics;
   resumed?: boolean;
   checkpoint_id?: string;
 }
@@ -376,7 +404,7 @@ export const DEFAULT_EDIT_PLAN: EditPlan = {
   source_file: "",
   aspect_ratio: "9:16",
   trim_cuts: true,
-  trim_silences_ms: 550,
+  trim_silences_ms: 1200,
   burn_subtitles: true,
   apply_zooms: true,
   flip_horizontal: true,
@@ -435,7 +463,13 @@ export function normalizeEditPlan(raw: unknown, fallbackSource = ""): EditPlan {
     source_file: typeof obj.source_file === "string" && obj.source_file ? obj.source_file : fallbackSource,
     aspect_ratio: aspect,
     trim_cuts: typeof obj.trim_cuts === "boolean" ? obj.trim_cuts : true,
-    trim_silences_ms: typeof obj.trim_silences_ms === "number" ? obj.trim_silences_ms : 550,
+    trim_silences_ms: typeof obj.trim_silences_ms === "number" ? obj.trim_silences_ms : 1200,
+    pacing:
+      obj.pacing === "natural" || obj.pacing === "tight" || obj.pacing === "off" ? obj.pacing : undefined,
+    energy:
+      obj.energy === "calm" || obj.energy === "standard" || obj.energy === "high" || obj.energy === "max"
+        ? obj.energy
+        : undefined,
     burn_subtitles: typeof obj.burn_subtitles === "boolean" ? obj.burn_subtitles : true,
     apply_zooms: typeof obj.apply_zooms === "boolean" ? obj.apply_zooms : true,
     flip_horizontal: typeof obj.flip_horizontal === "boolean" ? obj.flip_horizontal : true,

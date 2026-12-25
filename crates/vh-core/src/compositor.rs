@@ -93,9 +93,18 @@ pub struct MasterRenderRequest {
     pub aspect_ratio: String, // "9:16" | "16:9" | "1:1"
     #[serde(default = "default_true")]
     pub trim_cuts: bool,
-    /// Automatically remove dead-air silences longer than this (e.g. 550ms). 0 disables auto silence trim.
+    /// Automatically remove dead-air silences longer than this (default 1200ms = only true dead air).
+    /// 0 disables auto silence trim. Ignored when `pacing` is set.
     #[serde(default = "default_silence_trim_ms")]
     pub trim_silences_ms: u64,
+    /// Silence pacing preset: "natural" (default: cut only dead air > 1.2s, keep breaths and dramatic
+    /// beats), "tight" (cut pauses > 0.45s, fast jump-cut shorts) or "off" (never cut pauses).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pacing: Option<String>,
+    /// Edit energy: "calm" | "standard" (default) | "high" | "max". Scales the edit budget and the
+    /// face-zoom limit. "max" is for meme / chaos edits: no density warnings at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy: Option<String>,
     #[serde(default = "default_true")]
     pub burn_subtitles: bool,
     #[serde(default = "default_true")]
@@ -186,10 +195,38 @@ fn default_true() -> bool {
     true
 }
 fn default_silence_trim_ms() -> u64 {
-    550
+    DEFAULT_SILENCE_TRIM_MS
+}
+
+/// Default dead-air threshold: only pauses longer than this are cut automatically.
+pub const DEFAULT_SILENCE_TRIM_MS: u64 = 1200;
+
+/// Resolve the auto silence trim into `(max_gap_ms, pad_ms)`.
+/// `max_gap_ms` = pauses longer than this are removed (`u64::MAX`-ish when off);
+/// `pad_ms` = breathing room kept around every spoken word at a cut.
+pub fn silence_policy(pacing: Option<&str>, trim_silences_ms: u64) -> (u64, u64) {
+    match pacing.map(|p| p.trim().to_ascii_lowercase()) {
+        Some(p) if p == "tight" => (450, 90),
+        Some(p) if p == "off" || p == "none" => (10_000_000, 150),
+        Some(p) if p == "natural" => (DEFAULT_SILENCE_TRIM_MS, 150),
+        _ => {
+            if trim_silences_ms == 0 {
+                (10_000_000, 150)
+            } else if trim_silences_ms < 700 {
+                (trim_silences_ms, 90)
+            } else {
+                (trim_silences_ms, 150)
+            }
+        }
+    }
 }
 
 impl MasterRenderRequest {
+    /// `(max_gap_ms, pad_ms)` for this plan's silence pacing.
+    pub fn silence_policy(&self) -> (u64, u64) {
+        silence_policy(self.pacing.as_deref(), self.trim_silences_ms)
+    }
+
     pub fn load_edit_plan(project_dir: &Path) -> Option<Self> {
         let p = project_dir.join("edit_plan.json");
         let raw = fs::read_to_string(p).ok()?;
@@ -218,6 +255,9 @@ pub struct MasterRenderResult {
     pub applied_zooms: usize,
     pub normalized_lufs: f64,
     pub qa_contact_sheet: Option<String>,
+    /// Output timestamps (ms) of the 6 contact-sheet frames, left-to-right then top-to-bottom.
+    #[serde(default)]
+    pub qa_contact_times_ms: Vec<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -238,12 +278,34 @@ pub fn compute_keep_segments_and_remap(
         return (vec![], transcript.clone());
     }
 
+    // Breathing room around each kept word, but never reaching into a neighbouring cut word
+    // (so a cut "um" or a fluffed take can't leak back in through the padding).
+    let all = &transcript.words;
+    let mut padded: Vec<(u64, u64, bool)> = Vec::with_capacity(uncut.len());
+    let mut cut_since_last_kept = false;
+    for (i, w) in all.iter().enumerate() {
+        if w.cut {
+            cut_since_last_kept = true;
+            continue;
+        }
+        let lo = if i > 0 && all[i - 1].cut { all[i - 1].end_ms.min(w.start_ms) } else { 0 };
+        let hi = match all.get(i + 1) {
+            Some(n) if n.cut => n.start_ms.max(w.end_ms),
+            _ => u64::MAX,
+        };
+        padded.push((
+            w.start_ms.saturating_sub(pad_ms).max(lo),
+            (w.end_ms + pad_ms).min(hi),
+            cut_since_last_kept,
+        ));
+        cut_since_last_kept = false;
+    }
+
     let mut segments: Vec<KeepSegment> = Vec::new();
-    for w in &uncut {
-        let ws = w.start_ms.saturating_sub(pad_ms);
-        let we = w.end_ms + pad_ms;
+    for (ws, we, after_cut) in padded {
         if let Some(last) = segments.last_mut() {
-            if ws <= last.end_ms + max_gap_ms {
+            // A cut word in between always forces a jump cut, however short the gap.
+            if !after_cut && ws <= last.end_ms + max_gap_ms {
                 last.end_ms = last.end_ms.max(we);
                 continue;
             }
@@ -411,6 +473,119 @@ async fn probe_duration_sec(media_path: &Path) -> f64 {
     }
 }
 
+/// Pick the 6 contact-sheet timestamps (ms, output timeline) so QA actually sees the risky moments:
+/// the hook, then the peak of the biggest zooms, then type cards / overlays once they have landed,
+/// then evenly spread frames to fill the gaps. Zoom tuples are `(start_ms, end_ms, scale)`.
+pub fn pick_contact_times(
+    dur_ms: u64,
+    zooms: &[(u64, u64, f64)],
+    overlays: &[(u64, u64)],
+) -> Vec<u64> {
+    const SLOTS: usize = 6;
+    const MIN_SPACING: u64 = 700;
+    if dur_ms < 1_500 {
+        return (0..SLOTS as u64).map(|i| dur_ms * (2 * i + 1) / (2 * SLOTS as u64)).collect();
+    }
+    let lo = 150u64;
+    let hi = dur_ms.saturating_sub(150).max(lo + 1);
+    let clamp = |t: u64| t.clamp(lo, hi);
+    let mut picked: Vec<u64> = Vec::new();
+    let try_push = |t: u64, picked: &mut Vec<u64>| {
+        let t = clamp(t);
+        if picked.len() < SLOTS && picked.iter().all(|p| p.abs_diff(t) >= MIN_SPACING) {
+            picked.push(t);
+        }
+    };
+
+    // 1. The hook.
+    try_push(dur_ms.min(1_000).min(dur_ms / 2), &mut picked);
+
+    // 2. Zoom peaks, biggest scale first (up to 3), at the middle of the hold.
+    let mut zs: Vec<&(u64, u64, f64)> = zooms.iter().filter(|z| z.1 > z.0 && z.2 > 1.02).collect();
+    zs.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    for z in zs.iter().take(3) {
+        try_push(z.0 + (z.1 - z.0) / 2, &mut picked);
+    }
+
+    // 3. Overlays / type cards after their entrance has landed, spread across the video.
+    let mut ov: Vec<&(u64, u64)> = overlays.iter().filter(|o| o.1 > o.0).collect();
+    ov.sort_by_key(|o| o.0);
+    let room = SLOTS.saturating_sub(picked.len()).saturating_sub(1).max(1);
+    if !ov.is_empty() {
+        let stride = (ov.len() as f64 / room as f64).max(1.0);
+        let mut k = 0.0f64;
+        while (k as usize) < ov.len() && picked.len() < SLOTS - 1 {
+            let o = ov[k as usize];
+            try_push(o.0 + (o.1 - o.0) * 3 / 5, &mut picked);
+            k += stride;
+        }
+    }
+
+    // 4. Fill the biggest remaining gaps evenly.
+    let mut guard = 0;
+    while picked.len() < SLOTS && guard < 24 {
+        guard += 1;
+        let mut pts = picked.clone();
+        pts.push(lo);
+        pts.push(hi);
+        pts.sort_unstable();
+        pts.dedup();
+        let (a, b) = pts
+            .windows(2)
+            .map(|w| (w[0], w[1]))
+            .max_by_key(|(a, b)| b - a)
+            .unwrap_or((lo, hi));
+        let before = picked.len();
+        try_push(a + (b - a) / 2, &mut picked);
+        if picked.len() == before {
+            break;
+        }
+    }
+    // Very short videos: relax spacing so we still get 6 frames.
+    while picked.len() < SLOTS {
+        let i = picked.len() as u64;
+        picked.push(clamp(dur_ms * (2 * i + 1) / (2 * SLOTS as u64)));
+    }
+    picked.sort_unstable();
+    picked
+}
+
+/// Contact sheet at chosen timestamps (ms). Falls back to evenly spaced frames on failure.
+pub async fn generate_qa_contact_sheet_at(
+    video_path: &Path,
+    out_png: &Path,
+    times_ms: &[u64],
+) -> Option<String> {
+    if times_ms.is_empty() {
+        return generate_qa_contact_sheet(video_path, out_png).await;
+    }
+    if let Some(parent) = out_png.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let expr = build_select_expr(times_ms);
+    let vf = format!("select='{expr}',scale=360:-1,tile=3x2");
+    let out = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-i",
+            video_path.to_string_lossy().as_ref(),
+            "-vf",
+            &vf,
+            "-fps_mode",
+            "vfr",
+            "-frames:v",
+            "1",
+            out_png.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .await
+        .ok();
+    match out {
+        Some(o) if o.status.success() && out_png.exists() => Some(out_png.to_string_lossy().into_owned()),
+        _ => generate_qa_contact_sheet(video_path, out_png).await,
+    }
+}
+
 /// Generate a 3x2 visual QA contact sheet (6 frames across the rendered MP4) for AI & human verification.
 pub async fn generate_qa_contact_sheet(video_path: &Path, out_png: &Path) -> Option<String> {
     if let Some(parent) = out_png.parent() {
@@ -533,6 +708,274 @@ pub fn build_v1_base_filters(
     parts
 }
 
+/// Cheap still-frame preview of the real composite: `times_ms` are output-timeline timestamps.
+#[derive(Debug, Clone, Default)]
+pub struct PreviewSpec {
+    pub times_ms: Vec<u64>,
+    /// Output width in pixels (height follows the aspect ratio).
+    pub width: u32,
+}
+
+/// Internal render switches (not part of the serialized edit plan).
+#[derive(Debug, Clone, Default)]
+pub struct RenderOpts {
+    /// Render only stills at these times into one tiled PNG (no audio, no MP4).
+    pub preview: Option<PreviewSpec>,
+    /// Skip the whole audio graph (intermediates such as the matte base).
+    pub video_only: bool,
+    /// Stop after this many ms of OUTPUT timeline (timing and framing stay exact).
+    pub limit_ms: Option<u64>,
+    /// Fast, near-lossless x264 intermediate (not a deliverable).
+    pub intermediate: bool,
+    /// Start of the wanted window (ms, output timeline). Earlier frames are dropped before the
+    /// heavy graph and the output is shifted so it starts at 0 (frame content is unchanged).
+    pub start_ms: Option<u64>,
+}
+
+fn even(v: f64) -> u32 {
+    (((v / 2.0).round() as u32) * 2).max(2)
+}
+
+/// Output size for an aspect ratio at a given width (height even, aspect kept).
+pub fn dims_for_width(aspect: &str, width: u32) -> (u32, u32) {
+    let w = even(width as f64);
+    let ratio = match aspect {
+        "16:9" => 9.0 / 16.0,
+        "1:1" => 1.0,
+        "4:5" => 5.0 / 4.0,
+        _ => 16.0 / 9.0,
+    };
+    (w, even(w as f64 * ratio))
+}
+
+/// Draft render size: 540 wide (960x540 for 16:9 so captions stay legible).
+pub fn draft_dims(aspect: &str) -> (u32, u32) {
+    if aspect == "16:9" {
+        (960, 540)
+    } else {
+        dims_for_width(aspect, 540)
+    }
+}
+
+/// `select` expression that passes exactly one frame at/after each timestamp.
+pub fn build_select_expr(times_ms: &[u64]) -> String {
+    times_ms
+        .iter()
+        .map(|t| {
+            let s = *t as f64 / 1000.0;
+            format!("gte(t,{s:.3})*(lt(prev_t,{s:.3})+isnan(prev_t))")
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// Early-decimation window: keep only frames within +-`WINDOW_S` of a preview time so the heavy
+/// per-frame graph (zoom crops, FX, grade) runs on a handful of frames. Every downstream filter is
+/// stateless and keyed on the frame timestamp, so the surviving frames come out identical.
+const PREVIEW_WINDOW_S: f64 = 0.12;
+
+pub fn build_window_expr(times_ms: &[u64]) -> String {
+    times_ms
+        .iter()
+        .map(|t| {
+            let s = *t as f64 / 1000.0;
+            format!("between(t,{:.3},{:.3})", (s - PREVIEW_WINDOW_S).max(0.0), s + PREVIEW_WINDOW_S)
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// Rewrite an overlay / B-roll input chain (`[N:v]...,setpts=PTS-STARTPTS+X/TB...`) so frames far from
+/// every preview time are dropped right after the timeline offset, before scale/format work.
+fn decimate_placed_input(line: &str, window_expr: &str) -> String {
+    const MARK: &str = ",setpts=PTS-STARTPTS+";
+    let Some(rest) = line.strip_prefix('[') else { return line.to_string() };
+    let Some(close) = rest.find(":v]") else { return line.to_string() };
+    if rest[..close].parse::<usize>().map(|n| n == 0).unwrap_or(true) {
+        return line.to_string();
+    }
+    let head_end = 1 + close + 3;
+    let (head, body) = line.split_at(head_end);
+    let Some(m) = body.find(MARK) else { return line.to_string() };
+    let pre = &body[..m];
+    let tail = &body[m + MARK.len()..];
+    let Some(tb) = tail.find("/TB") else { return line.to_string() };
+    let offset = &tail[..tb];
+    let post = &tail[tb + 3..];
+    let pre_part = if pre.is_empty() { String::new() } else { format!(",{pre}") };
+    format!("{head}setpts=PTS-STARTPTS+{offset}/TB,select='{window_expr}'{pre_part}{post}")
+}
+
+/// Filename of a draft sibling of a final render (`x.mp4` -> `x_draft.mp4`).
+pub fn draft_filename(final_name: &str) -> String {
+    match final_name.strip_suffix(".mp4") {
+        Some(stem) => format!("{stem}_draft.mp4"),
+        None => format!("{final_name}_draft"),
+    }
+}
+
+/// Keep only the segments needed to cover `limit_ms` of output timeline (last one is shortened).
+pub fn truncate_segments(segs: &[KeepSegment], limit_ms: u64) -> Vec<KeepSegment> {
+    let mut out = Vec::new();
+    let mut acc = 0u64;
+    for s in segs {
+        if acc >= limit_ms {
+            break;
+        }
+        let len = s.end_ms.saturating_sub(s.start_ms);
+        let remaining = limit_ms - acc;
+        if len > remaining {
+            out.push(KeepSegment { start_ms: s.start_ms, end_ms: s.start_ms + remaining });
+        } else {
+            out.push(s.clone());
+        }
+        acc += len;
+    }
+    out
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Append one JSON line to `<project>/logs/render_log.jsonl`. Best-effort, never fails.
+pub fn append_render_log(project_dir: &Path, op: &str, draft: bool, elapsed_ms: u64, output: &str) {
+    use std::io::Write;
+    let dir = project_dir.join("logs");
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let line = serde_json::json!({
+        "ts_ms": unix_ms(),
+        "op": op,
+        "draft": draft,
+        "elapsed_ms": elapsed_ms,
+        "output": output,
+    });
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(dir.join("render_log.jsonl")) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// Project-relative path with forward slashes (for logs / results).
+fn rel_to_project(project_dir: &Path, p: &Path) -> String {
+    p.strip_prefix(project_dir)
+        .unwrap_or(p)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+// ---------------------------------------------------------------------------
+// Picture lock: overlays / B-roll are timed to the cut timeline. Record a signature of
+// the cut state when they are placed so later cut changes can be flagged as stale.
+// ---------------------------------------------------------------------------
+
+pub const PICTURE_LOCK_FILE: &str = ".vh-picture-lock.json";
+pub const PICTURE_LOCK_WARNING: &str = "Cuts changed since overlays/B-roll were timed (picture lock broken): their timings are now stale. Re-time them (re-run stack_type for type cards) before rendering.";
+
+/// Hash of the cut state: every word's cut flag + start/end of uncut words + the silence policy.
+pub fn cut_signature(transcript: &Transcript, policy: (u64, u64)) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    policy.hash(&mut h);
+    for w in &transcript.words {
+        w.cut.hash(&mut h);
+        if !w.cut {
+            w.start_ms.hash(&mut h);
+            w.end_ms.hash(&mut h);
+        }
+    }
+    format!("{:016x}", h.finish())
+}
+
+/// Record the current cut signature (call when overlays are placed). Best-effort.
+pub fn record_picture_lock(project_dir: &Path, transcript: Option<&Transcript>, policy: (u64, u64)) {
+    let Some(t) = transcript else { return };
+    let sig = cut_signature(t, policy);
+    let _ = fs::write(
+        project_dir.join(PICTURE_LOCK_FILE),
+        serde_json::json!({ "signature": sig, "recorded_ms": unix_ms() }).to_string(),
+    );
+}
+
+/// True when overlays/B-roll were timed against a different cut state than the current one.
+pub fn picture_lock_broken(project_dir: &Path, transcript: Option<&Transcript>, policy: (u64, u64)) -> bool {
+    let Some(t) = transcript else { return false };
+    let Ok(raw) = fs::read_to_string(project_dir.join(PICTURE_LOCK_FILE)) else { return false };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { return false };
+    match v["signature"].as_str() {
+        Some(rec) => rec != cut_signature(t, policy),
+        None => false,
+    }
+}
+
+/// Picture-lock warning for a plan, if its overlays/B-roll are stale.
+pub fn picture_lock_warning(
+    project_dir: &Path,
+    transcript: Option<&Transcript>,
+    plan: &MasterRenderRequest,
+) -> Option<String> {
+    if plan.motion_overlays.is_empty() && plan.broll_clips.is_empty() {
+        return None;
+    }
+    if picture_lock_broken(project_dir, transcript, plan.silence_policy()) {
+        Some(PICTURE_LOCK_WARNING.to_string())
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreviewResult {
+    pub sheet: String,
+    pub times_ms: Vec<u64>,
+    pub width: u32,
+    pub elapsed_ms: u64,
+    pub note: String,
+}
+
+/// Render real-composite stills (all layers, no audio, no MP4) at `times_ms` into one tiled PNG.
+pub async fn render_preview_frames(
+    project_dir: &Path,
+    cfg: &HarnessConfig,
+    brand: &BrandConfig,
+    transcript: Option<&Transcript>,
+    req: &MasterRenderRequest,
+    times_ms: &[u64],
+    width: u32,
+) -> VhResult<PreviewResult> {
+    let started = std::time::Instant::now();
+    let mut times: Vec<u64> = times_ms.to_vec();
+    times.sort_unstable();
+    times.dedup();
+    if times.is_empty() || times.len() > 9 {
+        return Err(VhError::Validation("preview_frames needs 1..=9 times_ms".into()));
+    }
+    let width = width.clamp(120, 1920);
+    crate::progress::report(project_dir, "preview_frames", "Rendering preview frames", 1, 1);
+    let opts = RenderOpts {
+        preview: Some(PreviewSpec { times_ms: times.clone(), width }),
+        video_only: true,
+        limit_ms: Some(times[times.len() - 1] + 150),
+        intermediate: false,
+        start_ms: None,
+    };
+    let res = render_master_with(project_dir, cfg, brand, transcript, req, &opts).await?;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let sheet = rel_to_project(project_dir, Path::new(&res.output_path));
+    append_render_log(project_dir, "preview_frames", false, elapsed_ms, &sheet);
+    Ok(PreviewResult {
+        sheet,
+        times_ms: times,
+        width: res.width,
+        elapsed_ms,
+        note: "Real composite stills (cuts, zooms, B-roll, overlays, captions, FX, grade) at reduced width; no audio. Use render_composite draft:true for motion/audio.".into(),
+    })
+}
+
 /// Full Multi-Track AI CapCut Compositor:
 /// - Track V1: A-Roll trimmed of dead air & cut words (30ms crossfades) + smooth zooms + 9:16/16:9 reframe
 /// - Track V2: B-Roll cutaways (e.g. website proof clips) spliced cleanly over exact windows
@@ -540,6 +983,7 @@ pub fn build_v1_base_filters(
 /// - Track V4: Brand-styled karaoke `.ass` subtitles burned cleanly on top
 /// - Track A2/A3: Synced procedural SFX (`whoosh`, `pop`, `thud`) + optional auto-ducked music + -14 LUFS master
 /// - Post-Pass: Generates 6-frame `qa/contact_sheet.png` for visual QA
+/// Full render of the edit plan to `renders/` (final or draft per `req.draft`).
 pub async fn render_master_mp4(
     project_dir: &Path,
     cfg: &HarnessConfig,
@@ -547,6 +991,20 @@ pub async fn render_master_mp4(
     transcript: Option<&Transcript>,
     req: &MasterRenderRequest,
 ) -> VhResult<MasterRenderResult> {
+    render_master_with(project_dir, cfg, brand, transcript, req, &RenderOpts::default()).await
+}
+
+pub async fn render_master_with(
+    project_dir: &Path,
+    cfg: &HarnessConfig,
+    brand: &BrandConfig,
+    transcript: Option<&Transcript>,
+    req: &MasterRenderRequest,
+    opts: &RenderOpts,
+) -> VhResult<MasterRenderResult> {
+    let render_started = std::time::Instant::now();
+    let is_preview = opts.preview.is_some();
+    let skip_audio = is_preview || opts.video_only;
     let input = project_dir.join("raw").join(&req.source_file);
     if !input.exists() {
         return Err(VhError::NotFound(format!(
@@ -555,16 +1013,23 @@ pub async fn render_master_mp4(
         )));
     }
 
-    let (out_w, out_h) = match (req.aspect_ratio.as_str(), req.draft) {
-        ("16:9", true) => (1280u32, 720u32),
-        ("16:9", false) => (1920u32, 1080u32),
-        ("1:1", true) => (720u32, 720u32),
-        ("1:1", false) => (1080u32, 1080u32),
-        ("4:5", true) => (720u32, 900u32),
-        ("4:5", false) => (1080u32, 1350u32),
-        (_, true) => (720u32, 1280u32),
-        (_, false) => (1080u32, 1920u32),
+    let (out_w, out_h) = if let Some(pv) = &opts.preview {
+        dims_for_width(&req.aspect_ratio, pv.width)
+    } else if req.draft {
+        draft_dims(&req.aspect_ratio)
+    } else {
+        match req.aspect_ratio.as_str() {
+            "16:9" => (1920u32, 1080u32),
+            "1:1" => (1080u32, 1080u32),
+            "4:5" => (1080u32, 1350u32),
+            _ => (1080u32, 1920u32),
+        }
     };
+    if req.draft && !is_preview {
+        crate::progress::report(project_dir, "render_composite", "Rendering draft (540p)", 1, 2);
+    } else if !is_preview && !opts.video_only {
+        crate::progress::report(project_dir, "render_composite", "Rendering the final video", 1, 2);
+    }
 
     let renders_dir = project_dir.join("renders");
     fs::create_dir_all(&renders_dir)?;
@@ -581,22 +1046,29 @@ pub async fn render_master_mp4(
         .filter(|v| !v.is_empty())
         .map(|v| format!("_{v}"))
         .unwrap_or_default();
-    let filename = format!("final_{stem}_{aspect_slug}{variant}.mp4");
+    let mut filename = format!("final_{stem}_{aspect_slug}{variant}.mp4");
+    if req.draft {
+        filename = draft_filename(&filename);
+    }
     let out_path = renders_dir.join(&filename);
+    // Previews never touch renders/: scratch files and the sheet live in qa/.
+    let qa_dir = project_dir.join("qa");
+    let preview_stamp = unix_ms();
+    let preview_png = qa_dir.join(format!("preview_{preview_stamp}.png"));
+    let scratch_dir = if is_preview { qa_dir.clone() } else { renders_dir.clone() };
+    if is_preview {
+        fs::create_dir_all(&qa_dir)?;
+    }
 
     let has_audio = probe_has_audio(&input).await;
     let has_video = probe_has_video(&input).await;
 
-    // 1. Compute tight rough-cut segments (excising cut words AND dead air > trim_silences_ms!)
+    // 1. Compute rough-cut segments (excising cut words AND dead air per `pacing` / trim_silences_ms)
     let (segments, effective_transcript) = match (req.trim_cuts, transcript) {
         (true, Some(t)) if !t.words.is_empty() => {
-            let gap = if req.trim_silences_ms > 0 {
-                req.trim_silences_ms
-            } else {
-                10_000
-            };
+            let (gap, pad) = req.silence_policy();
             let has_cuts = t.words.iter().any(|w| w.cut);
-            let (segs, remapped) = compute_keep_segments_and_remap(t, gap, 65);
+            let (segs, remapped) = compute_keep_segments_and_remap(t, gap, pad);
             if has_cuts || segs.len() > 1 {
                 (segs, Some(remapped))
             } else {
@@ -607,14 +1079,38 @@ pub async fn render_master_mp4(
         _ => (vec![], None),
     };
 
+    // Bounded renders (preview / matte base) only need the first `limit_ms` of output.
+    let mut input_limit_sec: Option<f64> = None;
+    let segments = match opts.limit_ms {
+        Some(limit) if !segments.is_empty() => {
+            let t = truncate_segments(&segments, limit);
+            if let Some(last) = t.last() {
+                input_limit_sec = Some(last.end_ms as f64 / 1000.0 + 0.5);
+            }
+            t
+        }
+        Some(limit) => {
+            input_limit_sec = Some(limit as f64 / 1000.0 + 0.5);
+            segments
+        }
+        None => segments,
+    };
+
     // 2. Always export a clean sidecar .srt (toggleable CC on YouTube/editorial) and optionally burn styled .ass captions
-    if let Some(t) = &effective_transcript {
+    if let (Some(t), false) = (&effective_transcript, is_preview) {
         let srt_p = renders_dir.join(format!("subtitles_{aspect_slug}.srt"));
         let _ = fs::write(&srt_p, t.to_srt(cfg.providers.asr.options.max_words_per_caption));
     }
     let ass_path: Option<PathBuf> = if req.burn_subtitles {
         if let Some(t) = &effective_transcript {
-            let p = renders_dir.join(format!("subtitles_{aspect_slug}.ass"));
+            let p = if is_preview {
+                scratch_dir.join(format!("preview_{preview_stamp}.ass"))
+            } else if req.draft || opts.video_only {
+                // Draft / intermediate renders use a different PlayRes: keep the final's .ass intact.
+                renders_dir.join(format!("subtitles_{aspect_slug}{variant}_{}.ass", if req.draft { "draft" } else { "tmp" }))
+            } else {
+                renders_dir.join(format!("subtitles_{aspect_slug}.ass"))
+            };
             let max_w = cfg.providers.asr.options.max_words_per_caption;
             let style_name = req
                 .caption_style
@@ -677,17 +1173,22 @@ pub async fn render_master_mp4(
         })
         .collect();
 
-    let music_path = req
-        .music_file
-        .as_deref()
-        .and_then(|m| resolve_music_file(project_dir, m));
+    let music_path = if skip_audio {
+        None
+    } else {
+        req.music_file
+            .as_deref()
+            .and_then(|m| resolve_music_file(project_dir, m))
+    };
 
     // 5. Register all FFmpeg inputs in deterministic order
-    let mut base_args: Vec<String> = vec![
-        "-y".into(),
-        "-i".into(),
-        input.to_string_lossy().into_owned(), // input 0 = A-roll
-    ];
+    let mut base_args: Vec<String> = vec!["-y".into()];
+    if let (Some(lim), true) = (input_limit_sec, has_video) {
+        base_args.push("-t".into());
+        base_args.push(format!("{lim:.3}"));
+    }
+    base_args.push("-i".into());
+    base_args.push(input.to_string_lossy().into_owned()); // input 0 = A-roll
     let mut next_input_idx = 1usize;
 
     let mut broll_input_indices = Vec::new();
@@ -720,7 +1221,7 @@ pub async fn render_master_mp4(
 
     // Resolve real WAV/MP3 files for SFX cues (checks project/audio/sfx and workspace assets/sfx)
     let mut sfx_input_indices: Vec<Option<usize>> = Vec::new();
-    for sfx in req.sfx_cues.iter().take(16) {
+    for sfx in req.sfx_cues.iter().take(if skip_audio { 0 } else { 16 }) {
         if let Some(sfx_path) = resolve_sfx_file(project_dir, &sfx.kind) {
             base_args.push("-i".into());
             base_args.push(sfx_path.to_string_lossy().into_owned());
@@ -757,7 +1258,7 @@ pub async fn render_master_mp4(
             v_after_trim = String::new();
         }
 
-        if has_audio {
+        if has_audio && !skip_audio {
             for (i, seg) in segments.iter().enumerate() {
                 let s = seg.start_ms as f64 / 1000.0;
                 let e = seg.end_ms as f64 / 1000.0;
@@ -786,8 +1287,30 @@ pub async fn render_master_mp4(
         }
     } else {
         v_after_trim = if has_video { "[0:v]".to_string() } else { String::new() };
-        a_after_trim = if has_audio { Some("[0:a]".to_string()) } else { None };
+        a_after_trim = if has_audio && !skip_audio { Some("[0:a]".to_string()) } else { None };
     }
+
+    // Preview: decimate the A-roll right after the cut/concat so the heavy graph sees only the
+    // frames around the requested times (timestamps are preserved, so results are identical).
+    let window_start_s = opts.start_ms.filter(|&a| a > 0).map(|a| a as f64 / 1000.0);
+    let (main_keep, placed_keep): (Option<String>, Option<String>) = match (&opts.preview, window_start_s) {
+        (Some(pv), _) => {
+            let w = build_window_expr(&pv.times_ms);
+            (Some(w.clone()), Some(w))
+        }
+        (None, Some(a)) => (
+            Some(format!("gte(t,{a:.3})")),
+            Some(format!("gte(t,{:.3})", (a - 0.5).max(0.0))),
+        ),
+        _ => (None, None),
+    };
+    let v_after_trim = match (&main_keep, has_video) {
+        (Some(w), true) => {
+            filter_parts.push(format!("{v_after_trim}select='{w}'[vsel]"));
+            "[vsel]".to_string()
+        }
+        _ => v_after_trim,
+    };
 
     // V1 Base: Either real A-roll video (hflip/reframe/zooms) OR a clean synthetic canvas for audio-only faceless voiceovers!
     if has_video {
@@ -1210,14 +1733,40 @@ pub async fn render_master_mp4(
         None
     };
 
+    if let Some(w) = &placed_keep {
+        for line in filter_parts.iter_mut() {
+            *line = decimate_placed_input(line, w);
+        }
+    }
+
+    // Preview: pick the requested frames AFTER all compositing, tile them into one sheet.
+    let mut video_map = "[vout]";
+    if let Some(pv) = &opts.preview {
+        let rows = pv.times_ms.len().div_ceil(3).max(1);
+        filter_parts.push(format!(
+            "[vout]select='{}',tile=3x{rows}:padding=0:margin=0[vsheet]",
+            build_select_expr(&pv.times_ms)
+        ));
+        video_map = "[vsheet]";
+    }
+    if let (Some(a), None) = (window_start_s, &opts.preview) {
+        // Shift the kept window to start at 0 AFTER all compositing (frames were timed at their real t).
+        filter_parts.push(format!("[vout]setpts=PTS-{a:.3}/TB[vshift]"));
+        video_map = "[vshift]";
+    }
+
     // Pass the graph via a script file: large multi-track graphs exceed the
     // Windows command-line limit (os error 206) when given inline.
-    let filter_script = out_path.with_extension("filter.txt");
+    let filter_script = if is_preview {
+        scratch_dir.join(format!("preview_{preview_stamp}.filter.txt"))
+    } else {
+        out_path.with_extension("filter.txt")
+    };
     std::fs::write(&filter_script, filter_parts.join(";\n"))?;
     base_args.push("-/filter_complex".into());
     base_args.push(filter_script.to_string_lossy().into_owned());
     base_args.push("-map".into());
-    base_args.push("[vout]".into());
+    base_args.push(video_map.into());
     if let Some(am) = final_a_map {
         base_args.push("-map".into());
         base_args.push(am.to_string());
@@ -1229,7 +1778,11 @@ pub async fn render_master_mp4(
 
     // Write atomically to a temp file and rename ONLY after FFmpeg exits 0 so
     // interrupted/cancelled renders NEVER corrupt the playable final MP4!
-    let tmp_out_path = renders_dir.join(format!(".rendering_{filename}"));
+    let tmp_out_path = if is_preview {
+        scratch_dir.join(format!(".rendering_preview_{preview_stamp}.png"))
+    } else {
+        renders_dir.join(format!(".rendering_{filename}"))
+    };
     let _ = std::fs::remove_file(&tmp_out_path);
 
     let detected_enc = tokio::task::spawn_blocking(crate::ffmpeg::detect_h264_encoder)
@@ -1238,15 +1791,35 @@ pub async fn render_master_mp4(
     let run_ffmpeg_with = |enc: crate::ffmpeg::H264Encoder| {
         let mut c = Command::new("ffmpeg");
         c.args(&base_args);
-        c.args(["-r", &cfg.project.fps.to_string()]);
-        c.args(crate::ffmpeg::h264_encode_args(enc, req.draft));
-        c.args(["-movflags", "+faststart", tmp_out_path.to_string_lossy().as_ref()]);
+        if let Some(lim) = opts.limit_ms {
+            let dur_ms = lim.saturating_sub(opts.start_ms.unwrap_or(0));
+            c.args(["-t", &format!("{:.3}", dur_ms as f64 / 1000.0)]);
+        }
+        if is_preview {
+            c.args(["-fps_mode", "vfr", "-frames:v", "1", "-update", "1", "-f", "image2"]);
+        } else {
+            c.args(["-r", &cfg.project.fps.to_string()]);
+            if opts.intermediate {
+                // Fast near-lossless x264 intermediate (matte base): never a deliverable.
+                c.args(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p", "-an"]);
+            } else if req.draft && enc == crate::ffmpeg::H264Encoder::Libx264 {
+                c.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p"]);
+            } else {
+                c.args(crate::ffmpeg::h264_encode_args(enc, req.draft));
+            }
+            c.args(["-movflags", "+faststart"]);
+        }
+        c.arg(tmp_out_path.to_string_lossy().as_ref());
         #[cfg(windows)]
         c.creation_flags(0x0800_0000);
         c
     };
 
-    let mut used_enc = detected_enc;
+    let mut used_enc = if opts.intermediate || is_preview {
+        crate::ffmpeg::H264Encoder::Libx264
+    } else {
+        detected_enc
+    };
     let mut out = run_ffmpeg_with(used_enc).output().await?;
     // If a hardware GPU encoder fails on an unusual filtergraph, fall back seamlessly to software libx264.
     if !out.status.success() && used_enc.is_hardware() {
@@ -1272,8 +1845,14 @@ pub async fn render_master_mp4(
         filter_parts.join(";\n"),
         stderr_text
     );
-    let _ = std::fs::write(logs_dir.join("render_latest.log"), log_content);
+    let log_name = if is_preview { "preview_latest.log" } else { "render_latest.log" };
+    let _ = std::fs::write(logs_dir.join(log_name), log_content);
     let _ = std::fs::remove_file(&filter_script);
+    if let Some(ass) = &ass_path {
+        if is_preview {
+            let _ = std::fs::remove_file(ass);
+        }
+    }
 
     if !out.status.success() {
         let _ = std::fs::remove_file(&tmp_out_path);
@@ -1283,13 +1862,70 @@ pub async fn render_master_mp4(
         });
     }
 
+    if let Some(pv) = &opts.preview {
+        std::fs::rename(&tmp_out_path, &preview_png)?;
+        return Ok(MasterRenderResult {
+            output_path: preview_png.to_string_lossy().into_owned(),
+            filename: preview_png.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            aspect_ratio: req.aspect_ratio.clone(),
+            width: out_w,
+            height: out_h,
+            segments_kept: if segments.is_empty() { 1 } else { segments.len() },
+            broll_applied: valid_brolls.len(),
+            overlays_applied: valid_overlays.len(),
+            sfx_applied: 0,
+            burned_subtitles: ass_path.is_some(),
+            applied_zooms: active_zooms.len(),
+            normalized_lufs: cfg.providers.audio.target_lufs,
+            qa_contact_sheet: Some(preview_png.to_string_lossy().into_owned()),
+            qa_contact_times_ms: pv.times_ms.clone(),
+        });
+    }
+
     // Atomic swap onto final MP4 path
     let _ = std::fs::remove_file(&out_path);
     std::fs::rename(&tmp_out_path, &out_path)?;
 
     // 7. Generate 6-frame Visual QA contact sheet for agent/user inspection
-    let qa_png = project_dir.join("qa").join(format!("contact_{stem}_{aspect_slug}{variant}.png"));
-    let qa_sheet = generate_qa_contact_sheet(&out_path, &qa_png).await;
+    if opts.video_only {
+        // Intermediate (matte base): no contact sheet, no audio.
+        return Ok(MasterRenderResult {
+            output_path: out_path.to_string_lossy().into_owned(),
+            filename,
+            aspect_ratio: req.aspect_ratio.clone(),
+            width: out_w,
+            height: out_h,
+            segments_kept: if segments.is_empty() { 1 } else { segments.len() },
+            broll_applied: valid_brolls.len(),
+            overlays_applied: valid_overlays.len(),
+            sfx_applied: 0,
+            burned_subtitles: ass_path.is_some(),
+            applied_zooms: active_zooms.len(),
+            normalized_lufs: cfg.providers.audio.target_lufs,
+            qa_contact_sheet: None,
+            qa_contact_times_ms: vec![],
+        });
+    }
+    let draft_tag = if req.draft { "_draft" } else { "" };
+    let qa_png = project_dir.join("qa").join(format!("contact_{stem}_{aspect_slug}{variant}{draft_tag}.png"));
+    crate::progress::report(project_dir, "render_composite", "Building the contact sheet", 2, 2);
+    // Frames are picked at the hook, zoom peaks and landed type cards so QA sees the risky moments.
+    let out_dur_ms = (probe_duration_sec(&out_path).await * 1000.0) as u64;
+    let zoom_spans: Vec<(u64, u64, f64)> =
+        active_zooms.iter().map(|z| (z.start_ms, z.end_ms, z.scale)).collect();
+    let overlay_spans: Vec<(u64, u64)> =
+        req.motion_overlays.iter().map(|o| (o.start_ms, o.end_ms)).collect();
+    let qa_times = pick_contact_times(out_dur_ms, &zoom_spans, &overlay_spans);
+    let qa_sheet = generate_qa_contact_sheet_at(&out_path, &qa_png, &qa_times).await;
+    if !opts.video_only {
+        append_render_log(
+            project_dir,
+            "render_composite",
+            req.draft,
+            render_started.elapsed().as_millis() as u64,
+            &rel_to_project(project_dir, &out_path),
+        );
+    }
 
     Ok(MasterRenderResult {
         output_path: out_path.to_string_lossy().into_owned(),
@@ -1305,12 +1941,95 @@ pub async fn render_master_mp4(
         applied_zooms: active_zooms.len(),
         normalized_lufs: cfg.providers.audio.target_lufs,
         qa_contact_sheet: qa_sheet,
+        qa_contact_times_ms: qa_times,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_transcript() -> Transcript {
+        Transcript::from_srt(
+            "1\n00:00:00,000 --> 00:00:02,000\nUm hello world\n\n2\n00:00:04,000 --> 00:00:06,000\nCutroom works.\n",
+            "raw/a.mp4",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn picture_lock_signature_changes_with_cuts_and_policy() {
+        let mut t = sample_transcript();
+        let a = cut_signature(&t, (1200, 150));
+        assert_eq!(a, cut_signature(&t, (1200, 150)));
+        assert_ne!(a, cut_signature(&t, (450, 90)));
+        t.words[0].cut = true;
+        assert_ne!(a, cut_signature(&t, (1200, 150)));
+        let b = cut_signature(&t, (1200, 150));
+        // Retiming a CUT word does not matter; retiming a kept word does.
+        t.words[0].start_ms += 10;
+        assert_eq!(b, cut_signature(&t, (1200, 150)));
+        t.words[1].start_ms += 10;
+        assert_ne!(b, cut_signature(&t, (1200, 150)));
+    }
+
+    #[test]
+    fn picture_lock_warns_only_after_cuts_change() {
+        let dir = std::env::temp_dir().join(format!("vh_lock_{}", unix_ms()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut t = sample_transcript();
+        let policy = (1200, 150);
+        assert!(!picture_lock_broken(&dir, Some(&t), policy)); // nothing recorded
+        record_picture_lock(&dir, Some(&t), policy);
+        assert!(!picture_lock_broken(&dir, Some(&t), policy));
+        t.words[2].cut = true;
+        assert!(picture_lock_broken(&dir, Some(&t), policy));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_select_expr_and_tile_dims() {
+        let e = build_select_expr(&[1_000, 2_500]);
+        assert_eq!(
+            e,
+            "gte(t,1.000)*(lt(prev_t,1.000)+isnan(prev_t))+gte(t,2.500)*(lt(prev_t,2.500)+isnan(prev_t))"
+        );
+        let line = "[3:v]scale=540:960,crop=540:960,format=rgba,setpts=PTS-STARTPTS+6.000/TB[broll0]";
+        let d = decimate_placed_input(line, "W");
+        assert_eq!(d, "[3:v]setpts=PTS-STARTPTS+6.000/TB,select='W',scale=540:960,crop=540:960,format=rgba[broll0]");
+        // A-roll (input 0) and non-placement lines are untouched.
+        assert_eq!(decimate_placed_input("[0:v]trim=start=1:end=2,setpts=PTS-STARTPTS[v]", "W"), "[0:v]trim=start=1:end=2,setpts=PTS-STARTPTS[v]");
+        assert_eq!(dims_for_width("9:16", 540), (540, 960));
+        assert_eq!(dims_for_width("16:9", 540), (540, 304));
+        assert_eq!(draft_dims("16:9"), (960, 540));
+        assert_eq!(draft_dims("9:16"), (540, 960));
+        assert_eq!(draft_dims("4:5"), (540, 676));
+    }
+
+    #[test]
+    fn draft_filename_never_collides_with_final() {
+        assert_eq!(draft_filename("final_aroll_9x16.mp4"), "final_aroll_9x16_draft.mp4");
+        assert_ne!(draft_filename("final_a_9x16_x.mp4"), "final_a_9x16_x.mp4");
+    }
+
+    #[test]
+    fn truncate_segments_bounds_output_timeline() {
+        let segs = vec![
+            KeepSegment { start_ms: 0, end_ms: 2_000 },
+            KeepSegment { start_ms: 5_000, end_ms: 9_000 },
+            KeepSegment { start_ms: 12_000, end_ms: 15_000 },
+        ];
+        let t = truncate_segments(&segs, 3_000);
+        assert_eq!(t.len(), 2);
+        assert_eq!((t[1].start_ms, t[1].end_ms), (5_000, 6_000));
+        assert_eq!(truncate_segments(&segs, 99_000).len(), 3);
+    }
+
+    #[test]
+    fn draft_flag_not_serialized_when_false() {
+        let plan: MasterRenderRequest = serde_json::from_str(r#"{"source_file":"a.mp4"}"#).unwrap();
+        assert!(!serde_json::to_string(&plan).unwrap().contains("draft"));
+    }
 
     #[test]
     fn keep_segments_trim_cut_words_and_remap_timings() {
@@ -1325,6 +2044,66 @@ mod tests {
         assert_eq!(remapped.words.len(), 4);
         assert!(remapped.words[0].text.contains("hello"));
         assert!(remapped.duration_ms < 5000);
+    }
+
+    #[test]
+    fn cut_word_always_forces_a_jump_cut_and_padding_never_leaks_into_it() {
+        // "so [um] then" with tiny gaps: even under a 1.2s natural threshold the um must go.
+        let mut t = Transcript::from_srt(
+            "1\n00:00:00,000 --> 00:00:01,500\nso um then\n",
+            "raw/a.mp4",
+        )
+        .unwrap();
+        t.words[1].cut = true;
+        let um = (t.words[1].start_ms, t.words[1].end_ms);
+        let (segs, remapped) = compute_keep_segments_and_remap(&t, 1200, 150);
+        assert_eq!(segs.len(), 2, "cut word must split the segment");
+        assert!(segs[0].end_ms <= um.0, "padding leaked into the cut word");
+        assert!(segs[1].start_ms >= um.1, "padding leaked into the cut word");
+        assert_eq!(remapped.words.len(), 2);
+    }
+
+    #[test]
+    fn natural_pacing_keeps_short_pauses() {
+        let req: MasterRenderRequest = serde_json::from_str(r#"{"source_file":"clip.mp4"}"#).unwrap();
+        assert_eq!(req.silence_policy(), (1200, 150));
+        let tight: MasterRenderRequest =
+            serde_json::from_str(r#"{"source_file":"clip.mp4","pacing":"tight"}"#).unwrap();
+        assert_eq!(tight.silence_policy(), (450, 90));
+        let legacy: MasterRenderRequest =
+            serde_json::from_str(r#"{"source_file":"clip.mp4","trim_silences_ms":550}"#).unwrap();
+        assert_eq!(legacy.silence_policy(), (550, 90));
+    }
+
+    #[test]
+    fn contact_sheet_lands_on_hook_zoom_peaks_and_cards() {
+        let times = pick_contact_times(90_000, &[(20_000, 24_000, 1.2), (50_000, 52_000, 1.15)], &[(30_000, 33_000), (70_000, 72_000)]);
+        assert_eq!(times.len(), 6);
+        assert!(times.windows(2).all(|w| w[0] < w[1]));
+        assert!(times.contains(&1_000), "hook frame");
+        assert!(times.contains(&22_000), "biggest zoom peak");
+        assert!(times.contains(&51_000), "second zoom peak");
+        assert!(times.iter().any(|t| (31_000..33_000).contains(t)), "landed card");
+        // Very short clip still yields 6 frames.
+        assert_eq!(pick_contact_times(3_000, &[], &[]).len(), 6);
+    }
+
+    #[test]
+    fn plan_review_flags_unmotivated_and_mismatched_sfx() {
+        let plan: MasterRenderRequest = serde_json::from_str(
+            r#"{"source_file":"aroll.mp4",
+                "effects":[{"kind":"flash","at_ms":5000,"duration_ms":120}],
+                "sfx_cues":[{"kind":"whoosh_real","at_ms":5050},{"kind":"pop_real","at_ms":12000}]}"#,
+        )
+        .unwrap();
+        let w = review_edit_plan(&plan, &[], Some(30_000));
+        assert!(w.iter().any(|m| m.contains("Heavy sounds on subtle visuals") && m.contains("whoosh_real")));
+        assert!(w.iter().any(|m| m.contains("nothing moving") && m.contains("pop_real")));
+        let clean: MasterRenderRequest = serde_json::from_str(
+            r#"{"source_file":"aroll.mp4","effects":[{"kind":"whip-zoom","at_ms":5000}],"sfx_cues":[{"kind":"whoosh_real","at_ms":5000}]}"#,
+        )
+        .unwrap();
+        assert!(review_edit_plan(&clean, &[], Some(30_000)).is_empty());
     }
 
     #[test]
@@ -1407,4 +2186,206 @@ mod tests {
         assert_eq!(trans.transition_out.as_deref(), Some("fade"));
         assert_eq!(trans.transition_ms, 400);
     }
+}
+
+/// How busy the edit is meant to be. Chosen from the user's request or the style
+/// (a calm documentary vs a meme edit), never assumed to be "tasteful".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Energy {
+    Calm,
+    Standard,
+    High,
+    /// Meme / chaos edits: maximal on purpose, so no density or matching warnings.
+    Max,
+}
+
+impl Energy {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("calm") | Some("low") | Some("minimal") => Self::Calm,
+            Some("high") | Some("hype") | Some("energetic") => Self::High,
+            Some("max") | Some("chaos") | Some("meme") | Some("maximal") => Self::Max,
+            _ => Self::Standard,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Calm => "calm",
+            Self::Standard => "standard",
+            Self::High => "high",
+            Self::Max => "max",
+        }
+    }
+    fn multiplier(self) -> f64 {
+        match self {
+            Self::Calm => 0.6,
+            Self::Standard => 1.0,
+            Self::High => 2.0,
+            Self::Max => f64::INFINITY,
+        }
+    }
+}
+
+/// Upper limits for a video of a given length and energy, shown to the director *before* it
+/// plans (`list_project_state.edit_budget`) and used by the save-time review. Generous on
+/// purpose: they mark "over-edited for this energy", not a target to fill. `None` = unlimited.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct EditBudget {
+    pub energy: Energy,
+    pub duration_s: f64,
+    /// Face (talking-head) zooms; screen-recording zooms are not counted.
+    pub max_face_zooms: Option<usize>,
+    pub max_face_zoom_scale: f64,
+    pub max_sfx: Option<usize>,
+    /// whoosh / boom / riser / glitch type sounds.
+    pub max_heavy_sfx: Option<usize>,
+    pub max_overlays: Option<usize>,
+}
+
+pub fn edit_budget(duration_ms: u64, energy: Energy) -> EditBudget {
+    let s = (duration_ms as f64 / 1000.0).max(5.0);
+    let m = energy.multiplier();
+    let lim = |base: f64, floor: usize| -> Option<usize> {
+        if m.is_finite() {
+            Some(((base * m).round() as usize).max(floor))
+        } else {
+            None
+        }
+    };
+    EditBudget {
+        energy,
+        duration_s: (s * 10.0).round() / 10.0,
+        max_face_zooms: lim(s / 12.0, 2),
+        max_face_zoom_scale: crate::zoom::ZoomSubject::Face.max_scale_for(energy),
+        max_sfx: lim(s / 7.5, 3),
+        max_heavy_sfx: lim((s / 20.0).clamp(1.0, 4.0), 1),
+        max_overlays: lim(s / 4.0, 3),
+    }
+}
+
+/// SFX names that read as big physical moves. On a subtle flicker or a fade they feel wrong.
+const HEAVY_SFX: &[&str] = &["whoosh", "swoosh", "boom", "impact", "riser", "glitch", "thud", "vine_boom", "slam"];
+/// Effects / layouts that are big enough moves to earn a heavy SFX.
+const BIG_MOVES: &[&str] = &["whip-zoom", "shake", "punch-cut", "wipe-reveal"];
+
+/// Cheap edit-plan review run when the plan is saved: flags over-editing before any render
+/// (SFX spam, SFX with nothing moving on screen, heavy whooshes on subtle effects, too many
+/// zooms or overlays). Returns plain-language warnings; never changes the plan.
+pub fn review_edit_plan(
+    plan: &MasterRenderRequest,
+    zooms: &[crate::zoom::ZoomKeyframe],
+    video_ms: Option<u64>,
+) -> Vec<String> {
+    let mut w = Vec::new();
+    let fmt = |ms: u64| format!("{:.1}s", ms as f64 / 1000.0);
+    let span = video_ms
+        .or_else(|| {
+            let mut m = 0u64;
+            for b in &plan.broll_clips { m = m.max(b.end_ms); }
+            for o in &plan.motion_overlays { m = m.max(o.end_ms); }
+            for s in &plan.sfx_cues { m = m.max(s.at_ms); }
+            for z in zooms { m = m.max(z.end_ms); }
+            (m > 0).then_some(m)
+        })
+        .unwrap_or(0)
+        .max(1);
+    let energy = Energy::parse(plan.energy.as_deref());
+    if energy == Energy::Max {
+        // Meme / chaos edit: maximal on purpose. Nothing to flag.
+        return w;
+    }
+    let budget = edit_budget(span, energy);
+    let over = |n: usize, lim: Option<usize>| lim.map(|l| n > l).unwrap_or(false);
+    let lim_s = |lim: Option<usize>| lim.map(|l| l.to_string()).unwrap_or_else(|| "none".into());
+
+    // Visual events a sound could be synced to: (time, is_big_move, description)
+    let mut events: Vec<(u64, bool, String)> = Vec::new();
+    for b in &plan.broll_clips {
+        let big = b.layout == "fullscreen" || BIG_MOVES.contains(&b.layout.as_str());
+        events.push((b.start_ms, big, format!("B-roll ({})", b.layout)));
+        events.push((b.end_ms, false, "B-roll end".into()));
+    }
+    for o in &plan.motion_overlays {
+        events.push((o.start_ms, false, "overlay entrance".into()));
+    }
+    for e in &plan.effects {
+        events.push((e.at_ms, BIG_MOVES.contains(&e.kind.as_str()), format!("{} effect", e.kind)));
+    }
+    for z in zooms {
+        events.push((z.start_ms, z.scale >= 1.3, "zoom".into()));
+    }
+
+    let n_sfx = plan.sfx_cues.len();
+    if over(n_sfx, budget.max_sfx) {
+        w.push(format!(
+            "{n_sfx} SFX in {:.0}s is over the {} budget of {}. Keep sounds for real visible moments, or raise `energy` if a busy edit is the goal.",
+            budget.duration_s, energy.as_str(), lim_s(budget.max_sfx)
+        ));
+    }
+    let mut unmotivated = Vec::new();
+    let mut mismatched = Vec::new();
+    let mut heavy = 0usize;
+    for s in &plan.sfx_cues {
+        let kind = s.kind.to_ascii_lowercase();
+        let is_heavy = HEAVY_SFX.iter().any(|h| kind.contains(h));
+        if is_heavy {
+            heavy += 1;
+        }
+        let near: Vec<&(u64, bool, String)> = events.iter().filter(|e| e.0.abs_diff(s.at_ms) <= 250).collect();
+        // A sound during an overlay may be synced to animation inside it (a tick, a pop-in),
+        // which this review can't see, so it is never called "unmotivated".
+        let inside_overlay = plan
+            .motion_overlays
+            .iter()
+            .any(|o| s.at_ms >= o.start_ms && s.at_ms <= o.end_ms);
+        if near.is_empty() {
+            if !inside_overlay {
+                unmotivated.push(format!("{} at {}", s.kind, fmt(s.at_ms)));
+            }
+            continue;
+        }
+        // Several events at once (bw-punch + shake): any big move earns a heavy sound.
+        let any_big = near.iter().any(|e| e.1);
+        // High-energy edits may hit subtle visuals hard on purpose.
+        if is_heavy && !any_big && energy != Energy::High {
+            let what = &near.iter().min_by_key(|e| e.0.abs_diff(s.at_ms)).unwrap().2;
+            mismatched.push(format!("{} at {} (on a {what})", s.kind, fmt(s.at_ms)));
+        }
+    }
+    if !unmotivated.is_empty() {
+        w.push(format!(
+            "SFX with nothing moving on screen within 0.25s: {}. Sync each sound to a visible event or remove it.",
+            unmotivated.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if !mismatched.is_empty() {
+        w.push(format!(
+            "Heavy sounds on subtle visuals: {}. Use a soft tick/pop, or nothing, for flickers, fades and card entrances.",
+            mismatched.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if over(heavy, budget.max_heavy_sfx) {
+        w.push(format!(
+            "{heavy} whoosh/boom-type sounds ({} budget {}); save them for the real transitions.",
+            energy.as_str(), lim_s(budget.max_heavy_sfx)
+        ));
+    }
+
+    let is_face = crate::zoom::ZoomSubject::resolve(None, &plan.source_file) == crate::zoom::ZoomSubject::Face;
+    let face_zooms = zooms.iter().filter(|z| z.scale > 1.02).count();
+    if is_face && over(face_zooms, budget.max_face_zooms) {
+        w.push(format!(
+            "{face_zooms} face zooms in {:.0}s ({} budget {}). Keep them for the key lines, or raise `energy`.",
+            budget.duration_s, energy.as_str(), lim_s(budget.max_face_zooms)
+        ));
+    }
+    let n_ov = plan.motion_overlays.len();
+    if over(n_ov, budget.max_overlays) {
+        w.push(format!(
+            "{n_ov} overlays in {:.0}s ({} budget {}). Illustrate the point being made, not each word, or raise `energy`.",
+            budget.duration_s, energy.as_str(), lim_s(budget.max_overlays)
+        ));
+    }
+    w
 }

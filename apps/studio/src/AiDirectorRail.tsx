@@ -28,7 +28,7 @@ import {
   Zap,
 } from "lucide-react";
 import { ChatMarkdown } from "./ChatMarkdown";
-import type { AgentActivityStep, AgentUsage, ChatMsg, CliAgent, DirectorContextPin, MediaRole } from "./types";
+import type { AgentActivityStep, AgentUsage, ChatMsg, RunMetrics, CliAgent, DirectorContextPin, MediaRole } from "./types";
 import { formatTimecode, MEDIA_ROLES, mediaRoleLabel } from "./types";
 import { referencePrompt } from "./MediaBin";
 import { Menu } from "./ui";
@@ -103,6 +103,46 @@ function formatUsageSummary(usage?: AgentUsage): { label: string; title: string 
     cacheWrite ? `Cache write: ${cacheWrite.toLocaleString()}` : null,
     output ? `Output: ${output.toLocaleString()}` : null,
     typeof usage.total_cost_usd === "number" ? `Cost: $${usage.total_cost_usd.toFixed(4)}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return { label: parts.join(" · "), title };
+}
+
+function formatRunDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  if (total < 60) return `${total}s`;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m`;
+  return `${m}m ${String(s).padStart(2, "0")}s`;
+}
+
+/** "1 full render · 1 draft · 4 previews · rendering 3m 12s of 6m 40s" (zero parts omitted). */
+function formatRunMetrics(m?: RunMetrics): { label: string; title: string } | null {
+  if (!m?.renders) return null;
+  const r = m.renders;
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const parts: string[] = [];
+  if (r.full.count) parts.push(plural(r.full.count, "full render", "full renders"));
+  if (r.draft.count) parts.push(plural(r.draft.count, "draft", "drafts"));
+  if (r.preview.count) parts.push(plural(r.preview.count, "preview", "previews"));
+  if (r.matte_base.count) parts.push(plural(r.matte_base.count, "matte", "mattes"));
+  if (r.scene.count) parts.push(plural(r.scene.count, "scene", "scenes"));
+  if (m.render_ms_total > 0) {
+    parts.push(`rendering ${formatRunDuration(m.render_ms_total)} of ${formatRunDuration(m.duration_ms)}`);
+  } else if (m.duration_ms > 0 && parts.length > 0) {
+    parts.push(`${formatRunDuration(m.duration_ms)} total`);
+  }
+  if (parts.length === 0) return null;
+  const title = [
+    `Full: ${r.full.count} (${formatRunDuration(r.full.ms)})`,
+    `Draft: ${r.draft.count} (${formatRunDuration(r.draft.ms)})`,
+    `Preview: ${r.preview.count} (${formatRunDuration(r.preview.ms)})`,
+    `Matte: ${r.matte_base.count} (${formatRunDuration(r.matte_base.ms)})`,
+    `Scene: ${r.scene.count} (${formatRunDuration(r.scene.ms)})`,
+    m.model ? `Model: ${m.model}` : null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -194,9 +234,25 @@ function firstLine(text: string): string {
   return (t.split(/\r?\n/).find((l) => l.trim()) ?? "").trim();
 }
 
+/** Steps running longer than this get a "still working" reassurance and a guarded Stop. */
+const LONG_STEP_MS = 20_000;
+
+/** "Rendering type card (3 of 10)" -> 0.3, for a slim progress bar. */
+function progressFraction(text?: string): number | null {
+  const m = text?.match(/\((\d+) of (\d+)\)\s*$/);
+  if (!m) return null;
+  const step = Number(m[1]);
+  const total = Number(m[2]);
+  if (!total || step < 1) return null;
+  // The current item is in flight, so show it half done.
+  return Math.min(1, (step - 0.5) / total);
+}
+
 const StepRow: React.FC<{
   step: AgentActivityStep;
   live?: boolean;
+  /** Run-elapsed ms right now, so a running step can show its own live timer. */
+  nowMs?: number;
   apiBase?: string;
   projectName?: string;
   onPreviewFile?: (path: string, line?: number) => void;
@@ -204,7 +260,7 @@ const StepRow: React.FC<{
   directorPin?: DirectorContextPin | null;
   onClearDirectorPin?: () => void;
   focusComposerSeq?: number;
-}> = ({ step, live, apiBase, projectName, onPreviewFile, onRevealPath }) => {
+}> = ({ step, live, nowMs, apiBase, projectName, onPreviewFile, onRevealPath }) => {
   const [open, setOpen] = useState(false);
   if (step.kind === "note") {
     return (
@@ -246,6 +302,12 @@ const StepRow: React.FC<{
   }
   const timeTag = formatStepMs(step.elapsed_ms);
   const hasMore = Boolean(step.detail || step.output);
+  const isLiveRunning = Boolean(live && step.status === "running");
+  const runningMs =
+    isLiveRunning && nowMs !== undefined && step.elapsed_ms !== undefined
+      ? Math.max(0, nowMs - step.elapsed_ms)
+      : 0;
+  const fraction = isLiveRunning ? progressFraction(step.progress) : null;
   return (
     <div className={`step-row status-${step.status}`}>
       <span className="step-icon">
@@ -269,6 +331,21 @@ const StepRow: React.FC<{
           <span className="step-label">{step.label}</span>
           {hasMore && (open ? <ChevronDown size={12} /> : <ChevronRight size={12} />)}
         </button>
+        {isLiveRunning && step.progress && (
+          <span className="step-progress">
+            <span className="step-progress-text">{step.progress}</span>
+            {fraction !== null && (
+              <span className="step-progress-bar" aria-hidden="true">
+                <span style={{ width: `${Math.round(fraction * 100)}%` }} />
+              </span>
+            )}
+          </span>
+        )}
+        {isLiveRunning && runningMs >= LONG_STEP_MS && (
+          <span className="step-still-working">
+            Still working. Renders like this can take a few minutes; stopping now throws away this step's progress.
+          </span>
+        )}
         {!open && step.detail && <span className="step-detail">{firstLine(step.detail)}</span>}
         {open && step.detail && <pre className="step-pre">{step.detail}</pre>}
         {open && step.output && (
@@ -278,7 +355,10 @@ const StepRow: React.FC<{
           </>
         )}
       </span>
-      {timeTag && !(live && step.status === "running") && <span className="step-time">{timeTag}</span>}
+      {timeTag && !isLiveRunning && <span className="step-time">{timeTag}</span>}
+      {isLiveRunning && runningMs >= 1000 && (
+        <span className="step-time is-live">{formatElapsedTimer(Math.floor(runningMs / 1000))}</span>
+      )}
     </div>
   );
 };
@@ -356,6 +436,33 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   const referenceInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
   const [dragOver, setDragOver] = useState(false);
+  // Guard Stop while a long step (render, matte, transcription) is mid-flight: first click asks, second stops.
+  const [confirmStop, setConfirmStop] = useState(false);
+  const nowRunMs = liveElapsedSec * 1000;
+  const longStepRunning = liveSteps.some(
+    (s) =>
+      s.status === "running" &&
+      (s.kind ?? "tool") === "tool" &&
+      s.elapsed_ms !== undefined &&
+      nowRunMs - s.elapsed_ms >= LONG_STEP_MS
+  );
+  useEffect(() => {
+    if (!confirmStop) return;
+    const t = window.setTimeout(() => setConfirmStop(false), 4000);
+    return () => window.clearTimeout(t);
+  }, [confirmStop]);
+  useEffect(() => {
+    if (!chatBusy) setConfirmStop(false);
+  }, [chatBusy]);
+  const handleStopClick = () => {
+    if (!onCancelAgent) return;
+    if (longStepRunning && !confirmStop) {
+      setConfirmStop(true);
+      return;
+    }
+    setConfirmStop(false);
+    onCancelAgent();
+  };
   const [uploading, setUploading] = useState(false);
   const [attachedFiles, setAttachedFiles] = useState<{ name: string; role: MediaRole }[]>([]);
   const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({});
@@ -559,8 +666,9 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
             const isExpanded = Boolean(expandedSteps[i]);
             return (
               <div key={i} className={`msg ${m.role}`}>
-                {m.role === "assistant" && (m.driver || m.duration_ms || m.usage || m.checkpoint_id) && (() => {
+                {m.role === "assistant" && (m.driver || m.duration_ms || m.usage || m.metrics || m.checkpoint_id) && (() => {
                   const usageInfo = formatUsageSummary(m.usage);
+                  const metricsInfo = formatRunMetrics(m.metrics);
                   return (
                     <div className="msg-meta">
                       <Bot size={12} />
@@ -574,6 +682,11 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                       {usageInfo && (
                         <span className="msg-usage" title={usageInfo.title}>
                           · {usageInfo.label}
+                        </span>
+                      )}
+                      {metricsInfo && (
+                        <span className="msg-usage msg-metrics" title={metricsInfo.title}>
+                          · {metricsInfo.label}
                         </span>
                       )}
                       <span className="spacer" />
@@ -664,8 +777,13 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
               </span>
               <span className="spacer" />
               {onCancelAgent && (
-                <button type="button" className="btn sm ghost" onClick={onCancelAgent}>
-                  <Square size={11} fill="currentColor" /> Stop
+                <button
+                  type="button"
+                  className={`btn sm ghost ${confirmStop ? "is-danger" : ""}`}
+                  onClick={handleStopClick}
+                  title={longStepRunning ? "A long step is still working. Click twice to stop it." : "Stop the director"}
+                >
+                  <Square size={11} fill="currentColor" /> {confirmStop ? "Stop anyway?" : "Stop"}
                 </button>
               )}
             </div>
@@ -679,6 +797,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                       key={step.id}
                       step={step}
                       live
+                      nowMs={liveElapsedSec * 1000}
                       apiBase={apiBase}
                       projectName={projectName}
                       onPreviewFile={onPreviewFile}
@@ -1117,7 +1236,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                     <ArrowUp size={15} />
                   </button>
                 )}
-                <button type="button" className="send-btn stop" onClick={onCancelAgent} title="Stop" aria-label="Stop">
+                <button type="button" className={`send-btn stop ${confirmStop ? "is-confirm" : ""}`} onClick={handleStopClick} title={confirmStop ? "Click again to stop" : "Stop"} aria-label={confirmStop ? "Click again to stop" : "Stop"}>
                   <Square size={12} fill="currentColor" />
                 </button>
               </>

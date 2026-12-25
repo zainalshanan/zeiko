@@ -49,7 +49,7 @@ A modern, ultra-clean 9:16 (`1080x1920`, 30fps) creator short-form format engine
 
 ## 3. Pacing & Sound Restraint
 
-- **Jump-Cut Polish:** Trim dead air and filler words (`cut_fillers`) cleanly; alternate framing slightly (`1.00x` -> `1.10x` subtle punch-in) on topic pivots to prevent visual fatigue.
+- **Jump-Cut Polish:** Cut mistakes, restarts and filler words (`cut_fillers`); keep natural beats and reactions (default `pacing: natural`). A subtle `1.00x` -> `1.10x` punch-in on real topic pivots only (a few per minute) prevents visual fatigue.
 - **Foley-Matched Audio:**
   - App card slide-in: `assets/sfx/swoosh_transition.mp3` (`0.26`)
   - Behind-head display text lock: `assets/sfx/papercut_thump.wav` or `assets/sfx/boom_impact_real.mp3` (`0.34`, sparingly)

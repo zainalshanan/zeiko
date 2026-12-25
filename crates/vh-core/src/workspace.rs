@@ -498,7 +498,10 @@ pub fn build_style_catalog_prompt_block(harness_root: &Path) -> String {
             .and_then(Value::as_array)
             .map(|f| f.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
             .unwrap_or_default();
-        style_lines.push(format!("  * `{id}` (skill `{skill}`) — {name}: {tagline} [{formats}]"));
+        let energy = item.get("energy").and_then(Value::as_str).unwrap_or("standard");
+        style_lines.push(format!(
+            "  * `{id}` (skill `{skill}`) — {name}: {tagline} [{formats}] energy: {energy}"
+        ));
     }
 
     let mut workflow_lines = Vec::new();
