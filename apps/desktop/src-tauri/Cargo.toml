@@ -1,6 +1,6 @@
 [package]
 name = "cutroom-studio"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Cutroom Native Desktop Studio (Windows & macOS)"
 
