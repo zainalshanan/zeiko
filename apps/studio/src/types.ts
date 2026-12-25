@@ -89,6 +89,8 @@ export interface EditPlan {
   apply_zooms: boolean;
   flip_horizontal: boolean;
   caption_style: CaptionPreset;
+  /** Ripple cuts: source-time ranges of the A-roll left out. Everything after each was moved earlier. */
+  cuts?: Array<{ start_ms: number; end_ms: number }>;
   /** Set by the director: when captions make way for on-screen text, and how high they sit. */
   caption_suppress_ranges?: Array<{ start_ms: number; end_ms: number }>;
   caption_y?: number;
@@ -526,6 +528,7 @@ export function normalizeEditPlan(raw: unknown, fallbackSource = ""): EditPlan {
     apply_zooms: typeof obj.apply_zooms === "boolean" ? obj.apply_zooms : true,
     flip_horizontal: typeof obj.flip_horizontal === "boolean" ? obj.flip_horizontal : true,
     caption_style,
+    cuts: Array.isArray(obj.cuts) ? (obj.cuts as EditPlan["cuts"]) : undefined,
     caption_suppress_ranges: Array.isArray(obj.caption_suppress_ranges)
       ? (obj.caption_suppress_ranges as EditPlan["caption_suppress_ranges"])
       : undefined,

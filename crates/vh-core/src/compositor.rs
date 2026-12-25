@@ -115,6 +115,11 @@ pub struct MasterRenderRequest {
     /// CapCut-style caption preset: "hormozi-pop" | "karaoke-read" | "box-pill" | "viral-bounce" | "minimal-clean" | "editorial-sub" | "editorial-thin"
     #[serde(default)]
     pub caption_style: Option<String>,
+    /// Source-time ranges of the A-roll left out of the edit (ripple cuts). Applied after word cuts
+    /// and pacing, with or without a transcript; everything placed after a cut was already pulled
+    /// earlier by `ripple_cut`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cuts: Vec<crate::ripple::SourceCut>,
     /// Optional `[start_ms, end_ms]` windows where burned captions are muted (prevents doubling up over kinetic typography or title cards!)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub caption_suppress_ranges: Vec<CaptionSuppressRange>,
@@ -452,6 +457,21 @@ async fn probe_has_video(media_path: &Path) -> bool {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).contains("video"),
         _ => false,
     }
+}
+
+/// Length of a media file in ms, or `None` when it is missing or ffprobe can't read it.
+pub async fn media_duration_ms(media_path: &Path) -> Option<u64> {
+    if !media_path.exists() {
+        return None;
+    }
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
+        .arg(media_path)
+        .output()
+        .await
+        .ok()?;
+    let sec: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+    (sec > 0.0).then(|| (sec * 1000.0).round() as u64)
 }
 
 async fn probe_duration_sec(media_path: &Path) -> f64 {
@@ -925,25 +945,32 @@ fn intermediate_key(args: &[String], graph: &[String], window: (Option<u64>, Opt
     hex::encode(h.finalize())
 }
 
-/// Hash of the cut state: every word's cut flag + start/end of uncut words + the silence policy.
-pub fn cut_signature(transcript: &Transcript, policy: (u64, u64)) -> String {
+/// Hash of the cut state: every word's cut flag + start/end of uncut words + the silence policy +
+/// the plan's source-time cuts. `None` when nothing can be cut (no transcript and no cuts).
+pub fn cut_signature(transcript: Option<&Transcript>, policy: (u64, u64), cuts: &[crate::ripple::SourceCut]) -> Option<String> {
     use std::hash::{Hash, Hasher};
+    let cuts = crate::ripple::normalize_cuts(cuts);
+    if transcript.is_none() && cuts.is_empty() {
+        return None;
+    }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     policy.hash(&mut h);
-    for w in &transcript.words {
+    for w in transcript.map(|t| t.words.as_slice()).unwrap_or_default() {
         w.cut.hash(&mut h);
         if !w.cut {
             w.start_ms.hash(&mut h);
             w.end_ms.hash(&mut h);
         }
     }
-    format!("{:016x}", h.finish())
+    for c in &cuts {
+        (c.start_ms, c.end_ms).hash(&mut h);
+    }
+    Some(format!("{:016x}", h.finish()))
 }
 
 /// Record the current cut signature (call when overlays are placed). Best-effort.
-pub fn record_picture_lock(project_dir: &Path, transcript: Option<&Transcript>, policy: (u64, u64)) {
-    let Some(t) = transcript else { return };
-    let sig = cut_signature(t, policy);
+pub fn record_picture_lock(project_dir: &Path, transcript: Option<&Transcript>, plan: &MasterRenderRequest) {
+    let Some(sig) = cut_signature(transcript, plan.silence_policy(), &plan.cuts) else { return };
     let _ = fs::write(
         project_dir.join(PICTURE_LOCK_FILE),
         serde_json::json!({ "signature": sig, "recorded_ms": unix_ms() }).to_string(),
@@ -951,12 +978,12 @@ pub fn record_picture_lock(project_dir: &Path, transcript: Option<&Transcript>, 
 }
 
 /// True when overlays/B-roll were timed against a different cut state than the current one.
-pub fn picture_lock_broken(project_dir: &Path, transcript: Option<&Transcript>, policy: (u64, u64)) -> bool {
-    let Some(t) = transcript else { return false };
+pub fn picture_lock_broken(project_dir: &Path, transcript: Option<&Transcript>, plan: &MasterRenderRequest) -> bool {
+    let Some(sig) = cut_signature(transcript, plan.silence_policy(), &plan.cuts) else { return false };
     let Ok(raw) = fs::read_to_string(project_dir.join(PICTURE_LOCK_FILE)) else { return false };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { return false };
     match v["signature"].as_str() {
-        Some(rec) => rec != cut_signature(t, policy),
+        Some(rec) => rec != sig,
         None => false,
     }
 }
@@ -970,7 +997,7 @@ pub fn picture_lock_warning(
     if plan.motion_overlays.is_empty() && plan.broll_clips.is_empty() {
         return None;
     }
-    if picture_lock_broken(project_dir, transcript, plan.silence_policy()) {
+    if picture_lock_broken(project_dir, transcript, plan) {
         Some(PICTURE_LOCK_WARNING.to_string())
     } else {
         None
@@ -1117,21 +1144,13 @@ pub async fn render_master_with(
     let has_audio = probe_has_audio(&input).await;
     let has_video = probe_has_video(&input).await;
 
-    // 1. Compute rough-cut segments (excising cut words AND dead air per `pacing` / trim_silences_ms)
-    let (segments, effective_transcript) = match (req.trim_cuts, transcript) {
-        (true, Some(t)) if !t.words.is_empty() => {
-            let (gap, pad) = req.silence_policy();
-            let has_cuts = t.words.iter().any(|w| w.cut);
-            let (segs, remapped) = compute_keep_segments_and_remap(t, gap, pad);
-            if has_cuts || segs.len() > 1 {
-                (segs, Some(remapped))
-            } else {
-                (vec![], Some(t.clone()))
-            }
-        }
-        (_, Some(t)) => (vec![], Some(t.clone())),
-        _ => (vec![], None),
-    };
+    // 1. Compute rough-cut segments (cut words, dead air per `pacing` / trim_silences_ms, then
+    //    the plan's source-time ripple cuts)
+    let source_ms = if req.cuts.is_empty() { 0 } else { (probe_duration_sec(&input).await * 1000.0) as u64 };
+    let (segments, effective_transcript) = crate::ripple::output_timeline(transcript, req, source_ms);
+    if segments.is_empty() && !crate::ripple::normalize_cuts(&req.cuts).is_empty() {
+        return Err(VhError::Validation("The edit's cuts remove the whole video".into()));
+    }
 
     // Bounded renders (preview / matte base) only need the first `limit_ms` of output.
     let mut input_limit_sec: Option<f64> = None;
@@ -2035,17 +2054,23 @@ mod tests {
     #[test]
     fn picture_lock_signature_changes_with_cuts_and_policy() {
         let mut t = sample_transcript();
-        let a = cut_signature(&t, (1200, 150));
-        assert_eq!(a, cut_signature(&t, (1200, 150)));
-        assert_ne!(a, cut_signature(&t, (450, 90)));
+        let sig = |t: &Transcript, p: (u64, u64)| cut_signature(Some(t), p, &[]).unwrap();
+        let a = sig(&t, (1200, 150));
+        assert_eq!(a, sig(&t, (1200, 150)));
+        assert_ne!(a, sig(&t, (450, 90)));
         t.words[0].cut = true;
-        assert_ne!(a, cut_signature(&t, (1200, 150)));
-        let b = cut_signature(&t, (1200, 150));
+        assert_ne!(a, sig(&t, (1200, 150)));
+        let b = sig(&t, (1200, 150));
         // Retiming a CUT word does not matter; retiming a kept word does.
         t.words[0].start_ms += 10;
-        assert_eq!(b, cut_signature(&t, (1200, 150)));
+        assert_eq!(b, sig(&t, (1200, 150)));
         t.words[1].start_ms += 10;
-        assert_ne!(b, cut_signature(&t, (1200, 150)));
+        assert_ne!(b, sig(&t, (1200, 150)));
+        // Ripple cuts count too, with or without a transcript.
+        let cut = [crate::ripple::SourceCut { start_ms: 100, end_ms: 900 }];
+        assert_ne!(b, cut_signature(Some(&t), (1200, 150), &cut).unwrap());
+        assert!(cut_signature(None, (1200, 150), &[]).is_none());
+        assert!(cut_signature(None, (1200, 150), &cut).is_some());
     }
 
     #[test]
@@ -2053,12 +2078,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vh_lock_{}", unix_ms()));
         fs::create_dir_all(&dir).unwrap();
         let mut t = sample_transcript();
-        let policy = (1200, 150);
-        assert!(!picture_lock_broken(&dir, Some(&t), policy)); // nothing recorded
-        record_picture_lock(&dir, Some(&t), policy);
-        assert!(!picture_lock_broken(&dir, Some(&t), policy));
+        let mut plan: MasterRenderRequest = serde_json::from_value(serde_json::json!({ "source_file": "a.mp4" })).unwrap();
+        assert!(!picture_lock_broken(&dir, Some(&t), &plan)); // nothing recorded
+        record_picture_lock(&dir, Some(&t), &plan);
+        assert!(!picture_lock_broken(&dir, Some(&t), &plan));
         t.words[2].cut = true;
-        assert!(picture_lock_broken(&dir, Some(&t), policy));
+        assert!(picture_lock_broken(&dir, Some(&t), &plan));
+        record_picture_lock(&dir, Some(&t), &plan);
+        plan.cuts.push(crate::ripple::SourceCut { start_ms: 0, end_ms: 500 });
+        assert!(picture_lock_broken(&dir, Some(&t), &plan));
         let _ = fs::remove_dir_all(&dir);
     }
 

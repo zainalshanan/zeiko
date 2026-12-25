@@ -637,14 +637,14 @@ fn build_harness_prompt(project_dir: &Path, harness_root: &Path, user_prompt: &s
          - One style named -> load its skill via `read_skill` and follow it. Multiple styles / \"variants\" -> render one version per style (`output_name: \"<style-id>\"`, settings in `variants/<style-id>.json`). None specified -> choose or blend the best fit and state why in one line. Styles guide, never cage.\n\n\
          CUTROOM TOOLS (load only what this task needs):\n\
          - `cutroom_search`: inspect ops, presets & providers on demand.\n\
-         - `cutroom_execute`: batch ops (`list_project_state`, `list_skills`, `read_skill`, `read_brand_memory`, `save_brand_memory`, `cut_fillers`, `fix_subtitles`, `tts_kokoro`, `beat_detect`, `shot_sheets`, `review_takes`, `transcribe`, `check_eyeline`, `subject_matte`, `analyze_reference`, `fetch_wikimedia`, `fetch_sfx`, `capture_url`, `preview_scene`, `write_overlay_scene`, `render_scene_video`, `stack_type`, `join_takes`, `render_slides`, `set_zooms`, `save_edit_plan`, `preview_frames`, `render_composite`, `qa_guardrails`, `export_otio`).\n\
+         - `cutroom_execute`: batch ops (`list_project_state`, `list_skills`, `read_skill`, `read_brand_memory`, `save_brand_memory`, `cut_fillers`, `fix_subtitles`, `tts_kokoro`, `beat_detect`, `shot_sheets`, `review_takes`, `transcribe`, `check_eyeline`, `subject_matte`, `analyze_reference`, `fetch_wikimedia`, `fetch_sfx`, `capture_url`, `preview_scene`, `write_overlay_scene`, `render_scene_video`, `stack_type`, `join_takes`, `render_slides`, `set_zooms`, `save_edit_plan`, `ripple_cut`, `preview_frames`, `render_composite`, `qa_guardrails`, `export_otio`).\n\
          - Skills on demand via `read_skill`: `'motion-craft'` for motion graphics, `'director-storyboard'` for planning, or any style skill.\n\n\
          GOOD HABITS (a default playbook, not a state machine; skip passes that do not apply):\n\
          1. Inspect first (`list_project_state`; respect the media tags; ask up to 3 questions only if a critical decision is missing). Set edit_plan `energy` from the request and style: `calm` (documentary), `standard` (default), `high` (hype, ads), `max` (meme/chaos). Plan inside `edit_budget`; every zoom, sound and overlay needs a reason, and SFX sit on a visible event matching its weight.\n\
          2. Edit sheet before any render: write `edit_sheet.md`, one line per beat (output time, spoken line, what happens: cut/zoom/card/B-roll/SFX/nothing, and why). Re-read it and strike what a human editor would not do. A speaker saying \"recording\" does not need a REC overlay; a clean speaker is a valid choice.\n\
          3. Passes, cheapest check first. Cut & lock: for talking heads choose takes on picture AND sound: run `review_takes` BEFORE picking (words with times, marked where the speaker looks away; a transcript alone cannot show someone reading a script) and prefer the take where they face the camera, even if another reads slightly better; it only reports, so judge each one: trim or replace script-reading, keep deliberate turns (a look away that cuts into the next clip), and if unsure keep it and tell the user the time. Then `cut_fillers`, retakes, `pacing` (default `natural`: keep beats, punchline pauses, laughs; `tight` only for rapid-fire); check by reading the remapped transcript. If cuts change later, re-time overlays (watch for the \"picture lock broken\" warning). Structure: B-roll, zooms, FX; check with `preview_frames`. Colour: leave footage ungraded (`color_grade: \"none\"`) by default, even if a style names a grade; phone and indoor footage usually looks best as shot. Grade only when the user asks or a `preview_frames` comparison with and without it is clearly better on skin and neutral walls. Graphics: put all `write_overlay_scene`/`render_scene_video` in ONE `cutroom_execute` (they render in parallel), then check scene previews and `preview_frames`. Sound last: SFX + music; fix the `review` warnings from `save_edit_plan`; `volumedetect` if needed.\n\
          4. `preview_frames {{times_ms, width?}}` tiles real composite frames into one PNG in seconds with no encode; use it at zoom peaks, B-roll entrances and landed overlays. Final: one `render_composite`, read its contact sheet once; `draft: true` (540p) only to judge motion/timing. Max 2 full renders per turn unless asked.\n\
-         5. Batch independent ops in one call, do not re-read big state, view one tiled image rather than many. For a revision, redo only the affected pass, check it with `preview_frames`, then render once.\n\
+         5. Batch independent ops in one call, do not re-read big state, view one tiled image rather than many. For a revision, redo only the affected pass, check it with `preview_frames`, then render once. To drop a section or end the video earlier, `ripple_cut {{ start_ms, end_ms }}` (output time; any video, words or not) removes it and moves every later overlay, card, B-roll, SFX and zoom with its picture: no rebuilt A-roll, no hand-shifting, no re-rendered cards. Look at its `check` list and preview its `next` frames.\n\
          6. If a batch fails, its error lists what `finished` and what was `not_run`: carry on from there. Lock cuts, zooms and B-roll before `stack_type`; after that, card changes are quick.\n\
          7. The app lists the files you leave in `renders/` under your last message, with buttons to open them. Name each output once by its project path in backticks (`renders/...`) so it is clickable, say which one to watch, and give output times for anything the user should check.\n\
          USER REQUEST:\n{req}",
@@ -1053,6 +1053,22 @@ fn describe_cutroom_op(action: &serde_json::Value) -> (String, Option<String>) {
         }
         "save_storyboard" => ("Saving structured storyboard beat sheet".to_string(), None),
         "list_edit_versions" => ("Listing saved edit plan versions".to_string(), None),
+        "ripple_cut" => {
+            let secs = |k: &str| args.get(k).and_then(|v| v.as_u64()).map(|ms| format!("{:.1}s", ms as f64 / 1000.0));
+            let label = match (secs("start_ms"), secs("end_ms")) {
+                (Some(a), Some(b)) => format!("Removing {a}-{b} and closing the gap"),
+                _ => {
+                    let n = args.get("ranges").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+                    format!("Removing {n} section{} and closing the gaps", if n == 1 { "" } else { "s" })
+                }
+            };
+            let label = if args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false) {
+                format!("Checking: {}", label.to_lowercase())
+            } else {
+                label
+            };
+            (label, None)
+        }
         "restore_edit_version" => {
             let v = arg_str(&["version"]).unwrap_or_else(|| "version".to_string());
             (format!("Restoring edit plan snapshot ({v})"), None)

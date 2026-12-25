@@ -175,7 +175,7 @@ fn code_mode_tools() -> Value {
         },
         {
             "name": "cutroom_execute",
-            "description": "Optional shortcuts: run a batch of Cutroom editing ops in ONE round-trip. Mix freely with direct ffmpeg/scripts/file edits whenever those give a better result. Ops: (list_project_state, set_media_role, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, audio_envelope, shot_sheets, review_takes (every take's words with times plus where the speaker looks away: use it to choose takes), check_eyeline, transcribe, subject_matte, fetch_wikimedia, fetch_stock, fetch_icon, analyze_reference, check_timeline, qa_guardrails, fetch_sfx, synth_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, stack_type, join_takes, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_storyboard, save_edit_plan, list_edit_versions, restore_edit_version, preview_frames (cheap stills of the real composite at times_ms, no audio/MP4: check before rendering), render_composite (draft:true = fast 540p preview render), add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
+            "description": "Optional shortcuts: run a batch of Cutroom editing ops in ONE round-trip. Mix freely with direct ffmpeg/scripts/file edits whenever those give a better result. Ops: (list_project_state, set_media_role, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, audio_envelope, shot_sheets, review_takes (every take's words with times plus where the speaker looks away: use it to choose takes), check_eyeline, transcribe, subject_matte, fetch_wikimedia, fetch_stock, fetch_icon, analyze_reference, check_timeline, qa_guardrails, fetch_sfx, synth_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, stack_type, join_takes, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_storyboard, save_edit_plan, ripple_cut (remove an output-time range and pull everything after it earlier; any video, with or without a transcript), list_edit_versions, restore_edit_version, preview_frames (cheap stills of the real composite at times_ms, no audio/MP4: check before rendering), render_composite (draft:true = fast 540p preview render), add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_dir", "actions"],
@@ -261,6 +261,7 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
                     "save_edit_plan",
                     "list_edit_versions",
                     "restore_edit_version",
+                    "ripple_cut",
                     "preview_frames",
                     "render_composite",
                     "qa",
@@ -758,8 +759,14 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             let transcript_summary = if want("transcript") || want("words") {
                 if let Ok(snap) = load_project(dir) {
                     if let Some(t) = snap.transcript {
-                        let (segs, remapped) =
-                            compute_keep_segments_and_remap(&t, silence_gap_ms, silence_pad_ms);
+                        // The output timeline: word cuts, pacing and the plan's ripple cuts.
+                        let (segs, remapped) = match &edit_plan {
+                            Some(p) => {
+                                let (segs, eff) = vh_core::ripple::output_timeline(Some(&t), p, t.duration_ms);
+                                (segs, eff.unwrap_or_else(|| t.clone()))
+                            }
+                            None => compute_keep_segments_and_remap(&t, silence_gap_ms, silence_pad_ms),
+                        };
                         let cut_words = t.words.iter().filter(|w| w.cut).count();
                         let keep_segments: Vec<Value> = segs
                             .iter()
@@ -2560,7 +2567,7 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                     vh_core::compositor::record_picture_lock(
                         dir,
                         lock_snap.as_ref().and_then(|s| s.transcript.as_ref()),
-                        plan.silence_policy(),
+                        &plan,
                     );
                     return Ok(json!({
                         "applied_to": "edit_plan.json",
@@ -2637,7 +2644,8 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             let plan_val = args.get("edit_plan").cloned().unwrap_or(args);
             let mut plan: MasterRenderRequest = serde_json::from_value(plan_val)?;
             plan.draft = false; // draft is a per-render switch, never part of the saved plan
-            let prev_fp = MasterRenderRequest::load_edit_plan(dir).map(|p| placement_fingerprint(&p));
+            let prev_plan = MasterRenderRequest::load_edit_plan(dir);
+            let prev_fp = prev_plan.as_ref().map(placement_fingerprint);
             let version_id = snapshot_edit_plan_version(&abs_dir, &plan, note.as_deref())?;
             plan.save_edit_plan(dir)?;
             let zoom_plan = ZoomPlan::load(&dir.join("zoom_keyframes.json")).unwrap_or_default();
@@ -2656,12 +2664,19 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             if !plan.motion_overlays.is_empty()
                 && (!lock_file.exists() || prev_fp.as_deref() != Some(placement_fingerprint(&plan).as_str()))
             {
-                vh_core::compositor::record_picture_lock(dir, lock_t, plan.silence_policy());
+                vh_core::compositor::record_picture_lock(dir, lock_t, &plan);
             }
             if let Some(w) = vh_core::compositor::picture_lock_warning(dir, lock_t, &plan) {
                 review.push(w);
             }
             review.extend(vh_core::compositor::missing_media(dir, &plan));
+            if !plan.cuts.is_empty() && prev_plan.as_ref().is_some_and(|p| p.source_file != plan.source_file) {
+                review.push(format!(
+                    "`cuts` are times in the previous A-roll ({}), not in {}: clear them, or ripple_cut again on the new one.",
+                    prev_plan.as_ref().map(|p| p.source_file.as_str()).unwrap_or(""),
+                    plan.source_file
+                ));
+            }
             Ok(json!({
                 "saved": "edit_plan.json",
                 "version": version_id,
@@ -2691,32 +2706,40 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| anyhow::anyhow!("Missing 'version' (e.g. 'v2') for restore_edit_version"))?;
-            let safe_ver: String = ver
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-                .collect();
-            let vpath = abs_dir
-                .join("versions")
-                .join(format!("edit_plan_{safe_ver}.json"));
-            if !vpath.exists() {
-                anyhow::bail!("Edit plan version '{safe_ver}' not found");
-            }
-            // Snapshot current edit_plan before restoring so rollback is always reversible!
-            if let Some(cur) = MasterRenderRequest::load_edit_plan(&abs_dir) {
-                let _ = snapshot_edit_plan_version(&abs_dir, &cur, Some("pre-restore backup"));
-            }
-            let raw = fs::read_to_string(&vpath)?;
-            let parsed: Value = serde_json::from_str(&raw)?;
-            let plan_val = parsed.get("edit_plan").cloned().unwrap_or(parsed);
-            let plan: MasterRenderRequest = serde_json::from_value(plan_val)?;
-            plan.save_edit_plan(dir)?;
+            // The current plan is kept as a version first, so a restore can be undone too.
+            let plan = vh_core::ripple::restore_version(&abs_dir, ver)?;
             Ok(json!({
-                "restored": safe_ver,
+                "restored": ver,
                 "saved": "edit_plan.json",
                 "broll_clips": plan.broll_clips.len(),
                 "motion_overlays": plan.motion_overlays.len(),
-                "sfx_cues": plan.sfx_cues.len()
+                "sfx_cues": plan.sfx_cues.len(),
+                "cuts": plan.cuts.len()
             }))
+        }
+        "ripple_cut" => {
+            // Remove output-time ranges and pull everything after them earlier (NLE ripple delete).
+            let mut ranges: Vec<(u64, u64)> = args
+                .get("ranges")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|r| Some((r["start_ms"].as_u64()?, r["end_ms"].as_u64()?)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let (Some(s), Some(e)) = (args["start_ms"].as_u64(), args["end_ms"].as_u64()) {
+                ranges.push((s, e));
+            }
+            let dry_run = args["dry_run"].as_bool().unwrap_or(false);
+            let plan = MasterRenderRequest::load_edit_plan(dir)
+                .ok_or_else(|| anyhow::anyhow!("ripple_cut needs an edit_plan.json: save_edit_plan first"))?;
+            let src = abs_dir.join("raw").join(&plan.source_file);
+            let source_ms = vh_core::compositor::media_duration_ms(&src)
+                .await
+                .ok_or_else(|| anyhow::anyhow!("Can't read the A-roll raw/{} to ripple it", plan.source_file))?;
+            let transcript = load_project(dir).ok().and_then(|s| s.transcript);
+            Ok(vh_core::ripple::ripple_cut_project(dir, transcript.as_ref(), source_ms, &ranges, dry_run)?)
         }
         "preview_frames" => {
             let snap = load_project(dir)?;
@@ -2852,10 +2875,7 @@ fn picture_fingerprint(dir: &Path, matte_source: Option<&Path>) -> Result<Value>
     };
     let media = |file: &str| file_stamp(&resolve_project_or_asset_path(dir, dir, file, &["raw"], false));
     let broll: Vec<Value> = plan.broll_clips.iter().map(|b| media(&b.file)).collect();
-    let cuts = load_project(dir)?
-        .transcript
-        .as_ref()
-        .map(|t| vh_core::compositor::cut_signature(t, plan.silence_policy()));
+    let cuts = vh_core::compositor::cut_signature(load_project(dir)?.transcript.as_ref(), plan.silence_policy(), &plan.cuts);
     let mut look = serde_json::to_value(&plan)?;
     if let Some(o) = look.as_object_mut() {
         for k in [
@@ -3141,36 +3161,7 @@ fn snapshot_edit_plan_version(
     plan: &MasterRenderRequest,
     note: Option<&str>,
 ) -> Result<String> {
-    let ver_dir = project_dir.join("versions");
-    fs::create_dir_all(&ver_dir)?;
-    let mut max_n: u64 = 0;
-    if let Ok(entries) = fs::read_dir(&ver_dir) {
-        for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                if let Some(rest) = name
-                    .strip_prefix("edit_plan_v")
-                    .and_then(|s| s.strip_suffix(".json"))
-                {
-                    if let Ok(n) = rest.parse::<u64>() {
-                        max_n = max_n.max(n);
-                    }
-                }
-            }
-        }
-    }
-    let next_n = max_n + 1;
-    let ver_id = format!("v{next_n}");
-    let payload = json!({
-        "version": ver_id,
-        "saved_at_unix": unix_secs_stamp(),
-        "note": note.unwrap_or(""),
-        "edit_plan": plan
-    });
-    fs::write(
-        ver_dir.join(format!("edit_plan_{ver_id}.json")),
-        serde_json::to_string_pretty(&payload)?,
-    )?;
-    Ok(ver_id)
+    Ok(vh_core::ripple::snapshot_version(project_dir, plan, note, None)?)
 }
 
 /// List non-destructive edit plan snapshots in chronological order (newest first).
@@ -3247,6 +3238,7 @@ mod tests {
             "save_storyboard",
             "list_edit_versions",
             "restore_edit_version",
+            "ripple_cut",
             "qa_guardrails",
             "read_brand_memory",
             "save_brand_memory",

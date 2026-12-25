@@ -11,6 +11,7 @@ pub mod progress;
 pub mod project;
 pub mod qa;
 pub mod recorder;
+pub mod ripple;
 pub mod router;
 pub mod setup;
 pub mod style_pack;

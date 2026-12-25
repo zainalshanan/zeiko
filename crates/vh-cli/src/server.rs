@@ -739,6 +739,7 @@ pub async fn run_server(projects_dir: PathBuf, port: u16) -> Result<()> {
         .route("/api/projects/{name}/edit-plan", get(get_edit_plan_api).post(save_edit_plan_api))
         .route("/api/projects/{name}/versions", get(list_edit_versions_api))
         .route("/api/projects/{name}/versions/{ver}/restore", post(restore_edit_version_api))
+        .route("/api/projects/{name}/ripple", post(ripple_cut_api))
         .route("/api/projects/{name}/waveform", get(get_waveform_api))
         .route("/api/projects/{name}/remix-audio", post(remix_audio_api))
         .route("/api/projects/{name}/render-master", post(render_master_api))
@@ -3632,6 +3633,12 @@ async fn auto_produce_api(
         apply_zooms: true,
         flip_horizontal: existing_plan.as_ref().map(|p| p.flip_horizontal).unwrap_or(false),
         caption_style: existing_plan.as_ref().and_then(|p| p.caption_style.clone()),
+        // Ripple cuts are source time on this A-roll only.
+        cuts: existing_plan
+            .as_ref()
+            .filter(|p| p.source_file == req.source_file)
+            .map(|p| p.cuts.clone())
+            .unwrap_or_default(),
         caption_suppress_ranges: existing_plan
             .as_ref()
             .map(|p| p.caption_suppress_ranges.clone())
@@ -3939,6 +3946,7 @@ async fn get_edit_plan_api(
         apply_zooms: true,
         flip_horizontal: false,
         caption_style: None,
+        cuts: vec![],
         caption_suppress_ranges: vec![],
         caption_y: None,
         broll_clips: vec![],
@@ -3962,11 +3970,21 @@ async fn get_edit_plan_api(
 async fn save_edit_plan_api(
     State(state): State<Arc<AppState>>,
     AxumPath(name): AxumPath<String>,
-    Json(plan): Json<MasterRenderRequest>,
+    Json(raw): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let dir = state.projects_dir.join(&name);
     if !dir.exists() {
         return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
+    }
+    let has_cuts_key = raw.get("cuts").is_some();
+    let mut plan: MasterRenderRequest =
+        serde_json::from_value(raw).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+    // A client that doesn't know about ripple cuts must not drop them: everything after a cut
+    // was already moved earlier, so losing the cut would put the picture out of step.
+    if !has_cuts_key {
+        if let Some(prev) = MasterRenderRequest::load_edit_plan(&dir).filter(|p| p.source_file == plan.source_file) {
+            plan.cuts = prev.cuts;
+        }
     }
     plan.save_edit_plan(&dir)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -4137,24 +4155,43 @@ async fn restore_edit_version_api(
     if !dir.exists() {
         return Err((StatusCode::NOT_FOUND, format!("Project '{name}' not found")));
     }
-    let safe_ver: String = ver
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-        .collect();
-    let vpath = dir.join("versions").join(format!("edit_plan_{safe_ver}.json"));
-    if !vpath.exists() {
-        return Err((StatusCode::NOT_FOUND, format!("Version '{safe_ver}' not found")));
-    }
-    let raw = fs::read_to_string(&vpath)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let parsed: serde_json::Value = serde_json::from_str(&raw)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let plan_val = parsed.get("edit_plan").cloned().unwrap_or(parsed);
-    let plan: MasterRenderRequest = serde_json::from_value(plan_val)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    plan.save_edit_plan(&dir)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(serde_json::json!({ "ok": true, "restored": safe_ver, "edit_plan": plan })))
+    let plan = vh_core::ripple::restore_version(&dir, &ver).map_err(|e| match e {
+        vh_core::VhError::NotFound(m) => (StatusCode::NOT_FOUND, m),
+        other => (StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
+    })?;
+    Ok(Json(serde_json::json!({ "ok": true, "restored": ver, "edit_plan": plan })))
+}
+
+#[derive(Deserialize)]
+struct RippleRange {
+    start_ms: u64,
+    end_ms: u64,
+}
+
+#[derive(Deserialize)]
+struct RippleReq {
+    ranges: Vec<RippleRange>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// Ripple delete from the timeline: remove output-time ranges and pull everything after them in.
+async fn ripple_cut_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<RippleReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dir = state.projects_dir.join(&name);
+    let plan = MasterRenderRequest::load_edit_plan(&dir)
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "This project has no edit yet".to_string()))?;
+    let source_ms = vh_core::compositor::media_duration_ms(&dir.join("raw").join(&plan.source_file))
+        .await
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("Can't read the A-roll raw/{}", plan.source_file)))?;
+    let transcript = load_project(&dir).ok().and_then(|s| s.transcript);
+    let ranges: Vec<(u64, u64)> = req.ranges.iter().map(|r| (r.start_ms, r.end_ms)).collect();
+    let out = vh_core::ripple::ripple_cut_project(&dir, transcript.as_ref(), source_ms, &ranges, req.dry_run)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true, "result": out })))
 }
 
 #[derive(Deserialize)]

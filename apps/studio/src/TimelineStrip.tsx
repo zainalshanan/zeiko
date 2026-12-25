@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   formatTimecode,
   type BrollLayout,
@@ -49,6 +49,15 @@ interface TimelineStripProps {
   remixingAudio?: boolean;
   onQuickRemixAudio?: (musicVolume: number) => void;
   onDirectItem?: (pin: DirectorContextPin) => void;
+  /** Ripple delete an output-time range (remove it and pull everything after it in). */
+  onRippleDelete?: (startMs: number, endMs: number) => Promise<boolean>;
+}
+
+const MIN_RIPPLE_MS = 100;
+
+function isTypingTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  return el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
 }
 
 type ZoomDragMode = "move" | "resize-left" | "resize-right";
@@ -155,6 +164,7 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
   remixingAudio,
   onQuickRemixAudio,
   onDirectItem,
+  onRippleDelete,
 }) => {
   const tracksRef = useRef<HTMLDivElement>(null);
   const cameraLaneRef = useRef<HTMLDivElement>(null);
@@ -167,6 +177,10 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
   const [scrubMs, setScrubMs] = useState<number | null>(null);
   const [hoverPos, setHoverPos] = useState<{ pct: number; ms: number } | null>(null);
   const [localSelected, setLocalSelected] = useState<TimelineItemRef | null>(null);
+  // In / out marks for a ripple delete (output time).
+  const [markIn, setMarkIn] = useState<number | null>(null);
+  const [markOut, setMarkOut] = useState<number | null>(null);
+  const [rippling, setRippling] = useState(false);
   const [activeZoomDrag, setActiveZoomDrag] = useState<{
     idx: number;
     mode: ZoomDragMode;
@@ -490,6 +504,71 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
     Boolean(onDeleteSelectedItem) ||
     (Boolean(onUpdateEditPlan) && activeSelection !== null && activeSelection.kind !== "zoom");
 
+  const markedRange =
+    markIn !== null && markOut !== null && Math.abs(markOut - markIn) >= MIN_RIPPLE_MS
+      ? { start: Math.min(markIn, markOut), end: Math.max(markIn, markOut) }
+      : null;
+  const clearMarks = () => {
+    setMarkIn(null);
+    setMarkOut(null);
+  };
+  const runRipple = async () => {
+    if (!markedRange || !onRippleDelete || rippling) return;
+    setRippling(true);
+    try {
+      const ok = await onRippleDelete(markedRange.start, markedRange.end);
+      if (ok) clearMarks();
+    } finally {
+      setRippling(false);
+    }
+  };
+  const markSelectedRange = () => {
+    if (!activeSelection) return;
+    const { kind, index } = activeSelection;
+    const span =
+      kind === "zoom"
+        ? zooms[index]
+        : kind === "broll"
+          ? brollClips[index]
+          : kind === "overlay"
+            ? motionOverlays[index]
+            : null;
+    if (!span) return;
+    setMarkIn(span.start_ms);
+    setMarkOut(span.end_ms);
+  };
+
+  // NLE keys: I / O mark in and out at the playhead, Shift+Delete ripple deletes, Esc clears.
+  const keyStateRef = useRef({ displayPlayheadMs: 0, runRipple, clearMarks, hasMarks: false });
+  keyStateRef.current = {
+    displayPlayheadMs: scrubMs ?? playheadMs,
+    runRipple,
+    clearMarks,
+    hasMarks: markIn !== null || markOut !== null,
+  };
+  useEffect(() => {
+    if (!onRippleDelete) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target)) return;
+      const k = keyStateRef.current;
+      const key = e.key.toLowerCase();
+      if (key === "i" && !e.shiftKey) {
+        setMarkIn(Math.round(k.displayPlayheadMs));
+      } else if (key === "o" && !e.shiftKey) {
+        setMarkOut(Math.round(k.displayPlayheadMs));
+      } else if ((key === "delete" || key === "backspace") && e.shiftKey) {
+        void k.runRipple();
+      } else if (key === "escape" && k.hasMarks) {
+        k.clearMarks();
+      } else {
+        return;
+      }
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onRippleDelete]);
+
   const activeDragMidPct = activeZoomDrag
     ? Math.max(
         8,
@@ -628,6 +707,37 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
             {formatTimecode(totalMs)}
           </span>
 
+          {onRippleDelete && (markIn !== null || markOut !== null) && (
+            <div className="tl-range-bar" role="group" aria-label="Marked range">
+              <span className="tl-range-readout">
+                {markIn !== null ? formatTimecode(Math.min(markIn, markOut ?? markIn)) : "In ?"}
+                <span className="tl-time-sep">–</span>
+                {markOut !== null ? formatTimecode(Math.max(markOut, markIn ?? markOut)) : "Out ?"}
+                {markedRange && (
+                  <span className="tl-range-len">{formatSecShort(markedRange.end - markedRange.start)}</span>
+                )}
+              </span>
+              <button
+                type="button"
+                className="tl-ripple-btn"
+                disabled={!markedRange || rippling}
+                onClick={() => void runRipple()}
+                title="Remove this part of the video and move everything after it earlier (Shift+Delete)"
+              >
+                {rippling ? "Cutting…" : "Ripple delete"}
+              </button>
+              <button
+                type="button"
+                className="tl-sel-close"
+                onClick={clearMarks}
+                title="Clear in and out (Esc)"
+                aria-label="Clear in and out"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
           {activeZoomDrag ? (
             <span className="tl-drag-readout">
               Zoom {formatTimecode(activeZoomDrag.startMs)}–{formatTimecode(activeZoomDrag.endMs)}
@@ -703,6 +813,19 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
                   Ask Director
                 </button>
               )}
+              {onRippleDelete &&
+                (activeSelection.kind === "broll" ||
+                  activeSelection.kind === "overlay" ||
+                  activeSelection.kind === "zoom") && (
+                  <button
+                    type="button"
+                    className="tl-sel-direct"
+                    onClick={markSelectedRange}
+                    title="Mark this item's time as the in and out, to ripple delete that part of the video"
+                  >
+                    Mark range
+                  </button>
+                )}
               {canDeleteSelected && (
                 <button
                   type="button"
@@ -724,6 +847,26 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
             </div>
           ) : (
             <div className="tl-stats">
+              {onRippleDelete && (
+                <div className="tl-mark-btns" role="group" aria-label="Mark a range to cut">
+                  <button
+                    type="button"
+                    className={`tl-cap-toggle ${markIn !== null ? "is-on" : ""}`}
+                    onClick={() => setMarkIn(Math.round(displayPlayheadMs))}
+                    title="Mark in at the playhead (I)"
+                  >
+                    In
+                  </button>
+                  <button
+                    type="button"
+                    className={`tl-cap-toggle ${markOut !== null ? "is-on" : ""}`}
+                    onClick={() => setMarkOut(Math.round(displayPlayheadMs))}
+                    title="Mark out at the playhead (O)"
+                  >
+                    Out
+                  </button>
+                </div>
+              )}
               {onUpdateEditPlan && typeof burnSubtitles === "boolean" && (
                 <button
                   type="button"
@@ -779,6 +922,18 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
       </div>
 
       <div ref={tracksRef} className="tl-body">
+        {markedRange && (
+          <div
+            className="tl-range-shade"
+            aria-hidden
+            style={
+              {
+                "--p0": Math.max(0, Math.min(1, markedRange.start / totalMs)),
+                "--p1": Math.max(0, Math.min(1, markedRange.end / totalMs)),
+              } as React.CSSProperties
+            }
+          />
+        )}
         {/* Interactive Timecode Ruler */}
         <div className="tl-row tl-ruler-row">
           <div className="tl-label tl-ruler-label">Time</div>
@@ -799,6 +954,9 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
                 {t.pctVal < 95 && <span className="tl-ruler-text">{t.label}</span>}
               </span>
             ))}
+
+            {markIn !== null && <span className="tl-mark in" style={{ left: pct(markIn) }} />}
+            {markOut !== null && <span className="tl-mark out" style={{ left: pct(markOut) }} />}
 
             {hoverPos && !activeZoomDrag && (
               <div

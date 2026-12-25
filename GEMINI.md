@@ -20,6 +20,7 @@ Cutroom (`VideoHarness`) is a Rust-core multi-track AI video editor with a 2-too
    - `subject_matte` — Cut the speaker out of a clip window (`start_ms`, `duration_ms`, `model`: `u2net_human_seg` | `birefnet-portrait`) to an alpha `.mov`.
    - `set_zooms` / `add_zoom` — Save `zoom_keyframes.json` for smooth camera zoom and multi-point pan/follow. Face zooms are capped by `energy` (1.25x at standard; `subject: "screen"` allows deep UI zooms; `max_scale` overrides) and return `warnings`.
    - `save_edit_plan` — Save the full multi-track recipe to `edit_plan.json`. Returns `review` warnings (SFX with nothing moving on screen, heavy whooshes on subtle visuals, over-budget zooms/SFX/overlays) before you spend a render.
+   - `ripple_cut` — `{ start_ms, end_ms }` or `{ ranges: [...] }` in output time (`dry_run: true` to look first) → removes that part of the video and moves every later B-roll, overlay, type card, caption mute, SFX, FX and zoom earlier with its picture; items across it are trimmed, items inside it dropped. Works on any A-roll (talking head, screen recording, generated motion graphics), with or without a transcript; stored as source-time `cuts` in `edit_plan.json`. Returns a `check` list, `preview_frames` times around each join and an `undo` version.
    - `preview_frames` — `{ times_ms: [...], width?: 540 }` → one tiled PNG of the real composite at those times, no video encode (seconds, not minutes). Use it for checks instead of rendering.
    - `render_composite` — (`draft: true` = fast 540p `*_draft.mp4` for judging motion/timing.) Composite A-roll, B-roll, alpha overlays, captions, SFX, auto-ducked BGM, FX, color grade, and zooms into final MP4 + 6-frame `qa/contact_*.png`.
    - `qa` / `export_otio` / `switch_provider` / `doctor`
@@ -49,7 +50,7 @@ Skip passes that do not apply (faceless, carousel). Check each pass with the che
 4. **Sound.** SFX and music last, synced to visuals that now exist. Fix the `review` warnings from `save_edit_plan`; check levels with `volumedetect` if needed.
 5. **Final.** One `render_composite`, read its contact sheet once. Use `draft: true` (540p, fast) only when motion or timing must be watched in motion. At most 2 full-quality renders per turn unless asked; prefer `preview_frames`.
 
-Put independent ops in one `cutroom_execute` call, avoid re-reading big state, and view one tiled sheet instead of many frames. For a revision to an existing edit, change only the affected pass, check it with `preview_frames` at the affected times, then render once.
+Put independent ops in one `cutroom_execute` call, avoid re-reading big state, and view one tiled sheet instead of many frames. For a revision to an existing edit, change only the affected pass, check it with `preview_frames` at the affected times, then render once. To drop a section or end earlier, use `ripple_cut` rather than rebuilding the A-roll and shifting items by hand; cards and overlays keep their rendered files.
 
 ## Key Paths
 

@@ -93,6 +93,8 @@ export interface EditPlan {
   flip_horizontal?: boolean;
   focus_x?: number;
   caption_style?: CaptionStyle;
+  /** Source-time ranges of the A-roll left out (written by `ripple_cut`; times in the A-roll file, not the output). Cleared when the A-roll changes. */
+  cuts?: Array<{ start_ms: number; end_ms: number }>;
   /** Optional `[start_ms, end_ms]` windows where burned captions are suppressed to prevent double-text over kinetic type or title cards. */
   caption_suppress_ranges?: Array<{ start_ms: number; end_ms: number }>;
   /** Caption height, 0 (top) to 1 (bottom). Default: the style's own. Keep captions off the mouth and chin (`check_eyeline` reports `chin_y`). */
@@ -214,12 +216,31 @@ export interface CutroomAction {
     | "save_storyboard"
     | "save_edit_plan"
     | "list_edit_versions"
-    | "restore_edit_version"
+    | "restore_edit_version" // also restores the zooms a ripple_cut changed
+    | "ripple_cut" // RippleCutArgs: remove output-time range(s), pull everything after them earlier
     | "preview_frames" // PreviewFramesArgs: cheap stills of the real composite, no audio/MP4
     | "render_composite" // RenderCompositeArgs: { draft: true } = fast 540p preview render
     | "qa"
     | "export_otio";
   args?: Record<string, unknown>;
+}
+
+/**
+ * Ripple delete, as in an NLE. Times are OUTPUT time (the edit as it plays now). The picture there
+ * is left out via `edit_plan.cuts` (source time, so later filler/pacing changes keep it right) and
+ * every later B-roll, overlay/type card, caption mute, SFX, FX and zoom moves earlier by the same
+ * amount; items across the range are trimmed, items inside it dropped. Works on any A-roll
+ * (talking head, screen recording, a generated motion-graphics video), with or without words.
+ * No re-render of overlays is needed. Returns what moved/trimmed/dropped, `joins_ms`, `check`
+ * (items worth a look), `next` (a preview_frames call around each join) and `undo`.
+ */
+export interface RippleCutArgs {
+  start_ms?: number;
+  end_ms?: number;
+  /** Several ranges at once, all in the current output time (merged if they overlap). */
+  ranges?: Array<{ start_ms: number; end_ms: number }>;
+  /** Report only; save nothing. */
+  dry_run?: boolean;
 }
 
 /**

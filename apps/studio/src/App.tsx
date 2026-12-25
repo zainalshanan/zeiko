@@ -1389,6 +1389,56 @@ export const App: React.FC = () => {
     }
   };
 
+  /** Ripple delete: remove a stretch of the video and pull everything after it in. */
+  const handleRippleDelete = async (startMs: number, endMs: number): Promise<boolean> => {
+    if (!activeName) return false;
+    if (chatBusy || runningProjects.includes(activeName)) {
+      notify("The director is working on this video. You can cut it when it's finished.");
+      return false;
+    }
+    try {
+      await persistEditPlan(editPlanRef.current);
+      const r = await fetch(`${API}/api/projects/${encodeURIComponent(activeName)}/ripple`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ranges: [{ start_ms: Math.round(startMs), end_ms: Math.round(endMs) }] }),
+      });
+      const text = await r.text();
+      let d: { ok?: boolean; result?: Record<string, unknown> } | null = null;
+      try {
+        d = JSON.parse(text);
+      } catch {
+        d = null;
+      }
+      if (!r.ok || !d?.ok || !d.result) throw new Error(text || "Couldn't cut that section");
+      const res = d.result as {
+        edits?: Array<{ removed?: { ms: number }; moved_items?: number; removed_items?: string[]; skipped?: string }>;
+        undo?: { args?: { version?: string } };
+      };
+      const edit = res.edits?.[0];
+      if (!edit?.removed) {
+        notify(edit?.skipped ? `Nothing to cut: ${edit.skipped}` : "Nothing to cut there");
+        return false;
+      }
+      await loadProject(activeName, { resetDirty: true });
+      setPlayheadMs(Math.round(startMs));
+      const secs = (edit.removed.ms / 1000).toFixed(1);
+      const moved = edit.moved_items ?? 0;
+      const dropped = edit.removed_items?.length ?? 0;
+      const undo = res.undo?.args?.version;
+      notify(
+        `Cut ${secs}s and closed the gap` +
+          (moved ? `, ${moved} item${moved === 1 ? "" : "s"} moved` : "") +
+          (dropped ? `, ${dropped} removed` : "") +
+          `. Render to see it${undo ? `; undo with version ${undo}` : ""}.`
+      );
+      return true;
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e));
+      return false;
+    }
+  };
+
   const handleDeleteSelectedItem = (item: NonNullable<SelectedTimelineItem>) => {
     const plan = editPlanRef.current;
     if (item.kind === "zoom") {
@@ -1433,7 +1483,9 @@ export const App: React.FC = () => {
       notify("The director is still working on this video. You can render when it's finished.");
       return;
     }
-    const planToRender: EditPlan = normalizeEditPlan({ ...currentPlan, source_file: src }, src);
+    // Ripple cuts are times in one A-roll file; they don't carry over to another.
+    const keptCuts = currentPlan.source_file === src ? currentPlan.cuts : undefined;
+    const planToRender: EditPlan = normalizeEditPlan({ ...currentPlan, source_file: src, cuts: keptCuts }, src);
     setBusy(true);
     setBusyLabel(`Rendering Final ${planToRender.aspect_ratio} MP4…`);
     notify(`Rendering Final ${planToRender.aspect_ratio} MP4...`);
@@ -3077,6 +3129,7 @@ export const App: React.FC = () => {
                 remixingAudio={remixingAudio}
                 onQuickRemixAudio={(v) => void handleQuickRemixAudio(v)}
                 onDirectItem={handlePinToDirector}
+                onRippleDelete={handleRippleDelete}
               />
             </div>
 
