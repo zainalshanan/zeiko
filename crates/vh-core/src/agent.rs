@@ -134,6 +134,40 @@ struct AgentSessionStore {
     last_driver: Option<String>,
     #[serde(default)]
     sessions: std::collections::HashMap<String, String>,
+    /// Claude reports `total_cost_usd` for the whole session so far; the last total per session id
+    /// turns that into what each turn cost.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    session_costs: std::collections::HashMap<String, f64>,
+}
+
+/// Make `turn.usage.total_cost_usd` this turn's cost. Claude's figure covers the whole session
+/// (a resumed conversation keeps adding to it), so subtract what the session had cost before.
+fn keep_turn_cost_only(project_dir: &Path, resumed_from: Option<&str>, turn: &mut AgentTurnResult) {
+    let Some(total) = turn.usage.as_ref().and_then(|u| u.total_cost_usd) else { return };
+    let path = session_store_path(project_dir);
+    let mut store: AgentSessionStore = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let before = resumed_from
+        .or(turn.session_id.as_deref())
+        .and_then(|sid| store.session_costs.get(sid).copied())
+        .filter(|prev| *prev <= total + 1e-9);
+    if let Some(u) = turn.usage.as_mut() {
+        u.total_cost_usd = Some((total - before.unwrap_or(0.0)).max(0.0));
+    }
+    for sid in [resumed_from, turn.session_id.as_deref()].into_iter().flatten() {
+        store.session_costs.insert(sid.to_string(), total);
+    }
+    // Only sessions this project can still resume matter.
+    if store.session_costs.len() > 50 {
+        let keep: Vec<String> = store.sessions.values().cloned().collect();
+        store.session_costs.retain(|k, _| keep.contains(k));
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&path, serde_json::to_string_pretty(&store).unwrap_or_default());
 }
 
 fn session_store_path(project_dir: &Path) -> std::path::PathBuf {
@@ -775,6 +809,13 @@ fn build_cli_command(bin: &str) -> Command {
     } else {
         Command::new(bin)
     }
+}
+
+/// An agent CLI ready to spawn quietly (no console window, managed PATH).
+pub(crate) fn cli_command(bin: &str) -> Command {
+    let mut c = build_cli_command(bin);
+    configure_cli_env_and_flags(&mut c);
+    c
 }
 
 fn configure_cli_env_and_flags(cmd: &mut Command) {
@@ -3118,6 +3159,10 @@ pub async fn stream_cli_agent_turn_resumable(
             false,
         )
         .await?;
+        let mut attempt = attempt;
+        if driver == "claude" {
+            keep_turn_cost_only(project_dir, Some(&sid), &mut attempt);
+        }
 
         let was_cancelled = !attempt.ok && attempt.stderr == "Cancelled by user";
         if attempt.ok || was_cancelled || !attempt.output.trim().is_empty() {
@@ -3166,6 +3211,10 @@ pub async fn stream_cli_agent_turn_resumable(
         true,
     )
     .await?;
+    let mut fresh = fresh;
+    if driver == "claude" {
+        keep_turn_cost_only(project_dir, None, &mut fresh);
+    }
 
     let was_cancelled = !fresh.ok && fresh.stderr == "Cancelled by user";
     if fresh.ok {
@@ -3542,6 +3591,9 @@ async fn run_stream_once(
                 match line_res {
                     Ok(Some(line)) => {
                         let elapsed = started.elapsed().as_millis() as u64;
+                        if driver == "claude" {
+                            crate::usage::note_claude_line(harness_root, &line);
+                        }
                         let events = parse_agent_stdout_line(&line, is_stream_json, elapsed, &mut parse_state);
                         // The turn is over: close stdin so Claude exits; later messages are queued instead.
                         if steer_stdin.is_some() && is_result_line(&line) {
@@ -3699,6 +3751,24 @@ mod tests {
             .unwrap_or(0);
         let tmp = std::env::temp_dir().join(format!("zeiko_sess_{}_{}", std::process::id(), nonce));
         std::fs::create_dir_all(&tmp).unwrap();
+        // Claude's cost covers the whole session; each turn keeps only its own share.
+        let turn = |sid: &str, total: f64| AgentTurnResult {
+            ok: true,
+            driver: "claude".into(),
+            output: String::new(),
+            stderr: String::new(),
+            duration_ms: 1,
+            session_id: Some(sid.into()),
+            usage: Some(AgentUsage { total_cost_usd: Some(total), ..Default::default() }),
+            resumed: false,
+        };
+        let mut first = turn("sess_cost", 3.0);
+        keep_turn_cost_only(&tmp, None, &mut first);
+        assert_eq!(first.usage.as_ref().unwrap().total_cost_usd, Some(3.0));
+        let mut second = turn("sess_cost", 3.75);
+        keep_turn_cost_only(&tmp, Some("sess_cost"), &mut second);
+        assert!((second.usage.as_ref().unwrap().total_cost_usd.unwrap() - 0.75).abs() < 1e-9);
+
         save_driver_session(&tmp, "claude", Some("sess_abc123"));
         assert_eq!(
             load_resumable_session(&tmp, "claude").as_deref(),

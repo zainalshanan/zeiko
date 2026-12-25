@@ -17,6 +17,7 @@ pub mod setup;
 pub mod style_pack;
 pub mod timeline;
 pub mod transcript;
+pub mod usage;
 pub mod worker;
 pub mod workspace;
 pub mod zoom;

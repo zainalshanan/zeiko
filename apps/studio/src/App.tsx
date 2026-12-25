@@ -34,6 +34,7 @@ import { SettingsView, ShortcutsTable, type PermissionMode, type SettingsSection
 import { Sidebar, type AppView } from "./Sidebar";
 import { StageViewport } from "./StageViewport";
 import { StyleGalleryDrawer } from "./StyleGalleryDrawer";
+import { usePlanLimits } from "./UsageSection";
 import { TimelineStrip } from "./TimelineStrip";
 import { ConfirmHost, confirmDialog, Dialog, readPref, writePref } from "./ui";
 import {
@@ -2600,6 +2601,11 @@ export const App: React.FC = () => {
       : `${API}${selectedVideoUrl}`
     : "";
   const activeAgentInfo = agents.find((a) => a.id === activeAgent);
+  const planLimits = usePlanLimits(
+    API,
+    activeAgentInfo?.id === "claude" && !!activeAgentInfo.available,
+    chatBusy || runningProjects.length > 0
+  );
   const activeKind = kindById(projectDetails.find((p) => p.name === activeName)?.kind);
   const inProject = view === "project" && Boolean(activeName);
   const tauriWindow = getTauriWindow();
@@ -2702,6 +2708,7 @@ export const App: React.FC = () => {
         agent={activeAgentInfo}
         agents={agents}
         agentBusy={chatBusy || runningProjects.length > 0}
+        planLimits={planLimits}
         runningProjects={runningProjects}
         onToggleCollapse={() =>
           setSidebarCollapsed((c) => {

@@ -673,6 +673,8 @@ pub async fn run_server(projects_dir: PathBuf, port: u16) -> Result<()> {
         .route("/api/setup/sign-in", post(open_sign_in_api))
         .route("/api/agents", get(get_agents))
         .route("/api/agents/update", post(update_agent_api))
+        .route("/api/usage", get(usage_api))
+        .route("/api/usage/limits", post(usage_limits_refresh_api))
         .route("/api/agents/register-mcp", post(register_agent_mcp_api))
         .route("/api/providers", get(providers))
         .route("/api/skills/catalog", get(get_skills_catalog_api))
@@ -806,6 +808,48 @@ async fn start_setup_install_api(
 }
 
 /// Update one installed AI CLI. Waits for the director, whose run uses that same program.
+#[derive(Deserialize)]
+struct UsageQuery {
+    /// How far back to return runs (default 90 days).
+    days: Option<u64>,
+}
+
+/// Usage page: every director run (cost, tokens, time) and the plan limits last seen.
+async fn usage_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<UsageQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let days = q.days.unwrap_or(90).clamp(1, 3650);
+    let since = epoch_ms().saturating_sub(days * 86_400_000);
+    let root = state.harness_root.clone();
+    let projects = state.projects_dir.clone();
+    let runs = tokio::task::spawn_blocking(move || vh_core::usage::load_runs(&root, &projects, since))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "runs": runs,
+        "limits": vh_core::usage::cached_limits(&state.harness_root),
+        "now_ms": epoch_ms(),
+    })))
+}
+
+/// Ask the Claude CLI for the plan's current limits (free, ~2 s) and save them.
+async fn usage_limits_refresh_api(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let limits = vh_core::usage::probe_claude_limits().await;
+    // A failed check keeps the last good numbers visible, with the error alongside.
+    let mut saved = vh_core::usage::cached_limits(&state.harness_root).remove("claude");
+    match (&limits.error, saved.as_mut()) {
+        (Some(err), Some(prev)) if !prev.windows.is_empty() => prev.error = Some(err.clone()),
+        _ => saved = Some(limits.clone()),
+    }
+    if let Some(s) = &saved {
+        vh_core::usage::save_limits(&state.harness_root, "claude", s);
+    }
+    Ok(Json(serde_json::json!({ "limits": vh_core::usage::cached_limits(&state.harness_root) })))
+}
+
 async fn update_agent_api(
     State(state): State<Arc<AppState>>,
     Json(req): Json<SignInReq>,
@@ -1288,6 +1332,20 @@ async fn agent_prompt_stream(
             m_usage.as_ref(),
             m_ok,
             m_cancelled,
+        );
+        // The Usage page's ledger (recorded before the chat history, which it backfills from once).
+        vh_core::usage::record_run(
+            &state_bg.harness_root,
+            &state_bg.projects_dir,
+            &vh_core::usage::RunUsage::from_usage(
+                run_started_ms,
+                &project_name,
+                &driver,
+                run_model.clone(),
+                epoch_ms().saturating_sub(run_started_ms),
+                m_ok,
+                m_usage.as_ref(),
+            ),
         );
         let _ = agent_tx
             .send(AgentStreamEvent {

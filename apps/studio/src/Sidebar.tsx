@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { KindIcon } from "./projectKinds";
 import type { CliAgent, ProjectSummary } from "./types";
+import { fmtUntil, limitSeverity, type PlanLimits } from "./UsageSection";
 import { Menu, readPref, timeAgo, writePref } from "./ui";
 
 export type AppView = "home" | "project" | "settings";
@@ -29,6 +30,8 @@ interface SidebarProps {
   /** Every detected AI agent, to point out updates. */
   agents: CliAgent[];
   agentBusy: boolean;
+  /** Claude Code plan limits, when Claude is the director. */
+  planLimits?: PlanLimits | null;
   /** Projects where the director is working right now (possibly in the background). */
   runningProjects: string[];
   onToggleCollapse: () => void;
@@ -49,6 +52,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   agent,
   agents,
   agentBusy,
+  planLimits,
   runningProjects,
   onToggleCollapse,
   onNewProject,
@@ -65,6 +69,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     : agent?.available && agent?.signed_in !== false
       ? "ok"
       : "warn";
+
+  // The plan window closest to running out is the one worth showing.
+  const limitWindow =
+    agent?.id === "claude" && planLimits?.windows.length
+      ? planLimits.windows.reduce((a, b) => (b.used_percent > a.used_percent ? b : a))
+      : null;
+  const limitSev = limitWindow ? limitSeverity(limitWindow.used_percent, planLimits?.warn_percent) : "ok";
+  const limitResets = limitWindow ? fmtUntil(limitWindow.resets_at, Date.now()) : null;
 
   // Hidden per version, so the next release shows up again.
   const [hiddenUpdates, setHiddenUpdates] = useState<Record<string, string>>({});
@@ -255,6 +267,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : "Ready"}
           </span>
         </button>
+        {limitWindow && (
+          <button
+            type="button"
+            className="sidebar-limit"
+            onClick={() => onOpenSettings("usage")}
+            title={`${limitWindow.label}: ${Math.round(limitWindow.used_percent)}% used${limitResets ? `, resets ${limitResets}` : ""}. Open usage`}
+          >
+            <span className="sidebar-limit-text">
+              <span>{limitWindow.label}</span>
+              <span className={`usage-limit-pct sev-${limitSev}`}>{Math.round(limitWindow.used_percent)}%</span>
+            </span>
+            <span className="usage-meter" aria-hidden>
+              <span className={`usage-meter-fill sev-${limitSev}`} style={{ width: `${Math.min(100, limitWindow.used_percent)}%` }} />
+            </span>
+          </button>
+        )}
       </div>
     </aside>
   );

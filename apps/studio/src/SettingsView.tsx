@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Folder,
   FolderPlus,
+  Gauge,
   Image as ImageIcon,
   Palette,
   Info,
@@ -28,12 +29,14 @@ import type {
   ProviderCap,
 } from "./types";
 import { CommandBox, confirmDialog, Dialog, Switch } from "./ui";
+import { UsageSection } from "./UsageSection";
 
-export type SettingsSection = "ai" | "integrations" | "brand" | "engines" | "system" | "shortcuts" | "about";
+export type SettingsSection = "ai" | "usage" | "integrations" | "brand" | "engines" | "system" | "shortcuts" | "about";
 export type PermissionMode = "full-access" | "supervised";
 
 const SECTIONS: Array<{ id: SettingsSection; label: string; icon: React.ReactNode; group: string }> = [
   { id: "ai", label: "AI director", icon: <Bot size={15} />, group: "Workspace" },
+  { id: "usage", label: "Usage", icon: <Gauge size={15} />, group: "Workspace" },
   { id: "integrations", label: "Integrations", icon: <Plug size={15} />, group: "Workspace" },
   { id: "brand", label: "Brand kit", icon: <Palette size={15} />, group: "Workspace" },
   { id: "engines", label: "Engines", icon: <Boxes size={15} />, group: "Workspace" },
@@ -166,6 +169,12 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
       <div className="settings-content">
         <div className="settings-page">
           {section === "ai" && <AiSection {...props} />}
+          {section === "usage" && (
+            <UsageSection
+              apiBase={props.apiBase}
+              claudeInstalled={props.agents.some((a) => a.id === "claude" && a.available)}
+            />
+          )}
           {section === "integrations" && <IntegrationsSection apiBase={props.apiBase} onNotify={props.onNotify} />}
           {section === "brand" && <BrandSection {...props} />}
           {section === "engines" && <EnginesSection {...props} />}
