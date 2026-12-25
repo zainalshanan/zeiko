@@ -14,9 +14,14 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-export function referencePrompt(names: string[]): string {
+/** `hasFootage` false: study only, since there is nothing to edit yet. */
+export function referencePrompt(names: string[], hasFootage: boolean): string {
   const list = names.map((n) => `raw/${n}`).join(", ");
-  return `Study the reference ${names.length === 1 ? "video" : "videos"} ${list}: pull frames and measure the pacing, then tell me in a few lines what makes it work (cuts, captions, framing, colour, motion, sound). Then edit my A-roll to match that style.`;
+  return `Study the reference ${names.length === 1 ? "video" : "videos"} ${list}: pull frames and measure the pacing, then tell me in a few lines what makes it work (cuts, captions, framing, colour, motion, sound). ${
+    hasFootage
+      ? "Then edit my A-roll to match that style."
+      : "I haven't added my own footage yet, so stop there and tell me what to add. Don't build or render anything."
+  }`;
 }
 
 interface MediaBinProps {
@@ -39,6 +44,7 @@ export function MediaBin({ apiBase, files, selectedSource, onSetRole, onUseAsMai
   const media = files.filter((f) => VIDEO_RE.test(f.name) || AUDIO_RE.test(f.name) || IMAGE_RE.test(f.name));
   const other = files.filter((f) => !media.includes(f));
   const references = media.filter((f) => f.role === "reference");
+  const hasFootage = media.some((f) => f.role !== "reference");
 
   const upload = async (list: FileList | File[], role: MediaRole) => {
     const arr = Array.from(list);
@@ -102,7 +108,7 @@ export function MediaBin({ apiBase, files, selectedSource, onSetRole, onUseAsMai
         <button
           type="button"
           className="media-bin-ref-cta"
-          onClick={() => onAskDirector(referencePrompt(references.map((r) => r.name)))}
+          onClick={() => onAskDirector(referencePrompt(references.map((r) => r.name), hasFootage))}
         >
           <Sparkles size={14} />
           <span>Match {references.length === 1 ? "the reference" : `${references.length} references`}</span>

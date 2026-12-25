@@ -1,17 +1,21 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Check, Plus, Wand2, X } from "lucide-react";
+import { Check, Plus, X } from "lucide-react";
 import type {
   ExtraSkillItem,
   MixOptionItem,
   SkillsCatalog,
   StyleCatalogItem,
+  StyleRecipe,
 } from "./types";
 
 interface StyleGalleryDrawerProps {
   open: boolean;
   apiBase: string;
   onClose: () => void;
-  onDispatchRecipe: (prompt: string, mode: "grill" | "auto") => void;
+  /** The project's current recipe, so reopening the gallery shows what is picked. */
+  current: StyleRecipe | null;
+  /** Attach the look to the project. This never starts the director. */
+  onUseStyle: (recipe: StyleRecipe, planFirst: boolean) => void;
 }
 
 const FALLBACK_STYLES: StyleCatalogItem[] = [
@@ -337,7 +341,8 @@ export const StyleGalleryDrawer: React.FC<StyleGalleryDrawerProps> = ({
   open,
   apiBase,
   onClose,
-  onDispatchRecipe,
+  current,
+  onUseStyle,
 }) => {
   const [catalog, setCatalog] = useState<SkillsCatalog>(FALLBACK_CATALOG);
   const [catalogLoadedFromApi, setCatalogLoadedFromApi] = useState(false);
@@ -345,11 +350,24 @@ export const StyleGalleryDrawer: React.FC<StyleGalleryDrawerProps> = ({
   const [formatFilter, setFormatFilter] = useState<string>("All");
 
   // Selection state (1 primary style OR blend up to 2 styles; optional mix pills)
-  const [selectedStyles, setSelectedStyles] = useState<string[]>(["apple-product-demo"]);
-  const [outputFormat, setOutputFormat] = useState<string>("9:16-short");
+  const [selectedStyles, setSelectedStyles] = useState<string[]>([]);
+  // "" = the director matches the footage
+  const [outputFormat, setOutputFormat] = useState<string>("");
   const [motionDevices, setMotionDevices] = useState<string[]>([]);
   const [audioModes, setAudioModes] = useState<string[]>([]);
   const [selectedExtraSkills, setSelectedExtraSkills] = useState<string[]>([]);
+
+  // Open on this project's own pick, never on one left over from another project.
+  useEffect(() => {
+    if (!open) return;
+    const sel = current?.selection;
+    setSelectedStyles(sel?.styles ?? []);
+    setOutputFormat(sel?.format ?? "");
+    setMotionDevices(sel?.motion ?? []);
+    setAudioModes(sel?.audio ?? []);
+    setSelectedExtraSkills(sel?.extras ?? []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -399,8 +417,8 @@ export const StyleGalleryDrawer: React.FC<StyleGalleryDrawerProps> = ({
   };
 
   const handleReset = () => {
-    setSelectedStyles(["apple-product-demo"]);
-    setOutputFormat("9:16-short");
+    setSelectedStyles([]);
+    setOutputFormat("");
     setMotionDevices([]);
     setAudioModes([]);
     setSelectedExtraSkills([]);
@@ -455,8 +473,6 @@ export const StyleGalleryDrawer: React.FC<StyleGalleryDrawerProps> = ({
     const parts: string[] = [];
     if (selectedStyleObjs.length > 0) {
       parts.push(selectedStyleObjs.map((s) => s.name).join(" + "));
-    } else {
-      parts.push("Custom Mix");
     }
     if (selectedFormatObj) parts.push(selectedFormatObj.label);
     if (selectedDeviceObjs.length > 0) {
@@ -468,10 +484,17 @@ export const StyleGalleryDrawer: React.FC<StyleGalleryDrawerProps> = ({
     if (selectedExtraObjs.length > 0) {
       parts.push(`+${selectedExtraObjs.length} community skill${selectedExtraObjs.length === 1 ? "" : "s"}`);
     }
-    return parts.join(" · ");
+    return parts.join(" · ") || "Nothing selected yet";
   }, [selectedStyleObjs, selectedFormatObj, selectedDeviceObjs, selectedAudioObjs, selectedExtraObjs]);
 
-  const buildPrompt = (mode: "grill" | "auto"): string => {
+  const hasSelection =
+    selectedStyleObjs.length > 0 ||
+    Boolean(selectedFormatObj) ||
+    selectedDeviceObjs.length > 0 ||
+    selectedAudioObjs.length > 0 ||
+    selectedExtraObjs.length > 0;
+
+  const buildRecipe = (): StyleRecipe => {
     const skillIds = Array.from(
       new Set([
         "director-storyboard",
@@ -487,7 +510,7 @@ export const StyleGalleryDrawer: React.FC<StyleGalleryDrawerProps> = ({
           : "Custom Style Mix";
     const formatDesc = selectedFormatObj
       ? `Output Format: ${selectedFormatObj.label}${selectedFormatObj.detail ? ` (${selectedFormatObj.detail})` : ""}`
-      : "Output Format: 9:16 Short";
+      : "Output Format: match the footage and the style";
     const devicesDesc =
       selectedDeviceObjs.length > 0
         ? `Motion Devices: ${selectedDeviceObjs.map((d) => d.label).join(", ")}`
@@ -501,19 +524,35 @@ export const StyleGalleryDrawer: React.FC<StyleGalleryDrawerProps> = ({
         ? `\n- Community Skills: ${selectedExtraObjs.map((e) => e.name).join(", ")}`
         : "";
 
-    const recipeBlock = [
-      "STYLE & MIX RECIPE:",
-      `- ${styleDesc}`,
-      `- ${formatDesc}`,
-      `- ${devicesDesc}`,
-      `- ${audioDesc}${extraDesc}`,
-    ].join("\n");
-
-    if (mode === "grill") {
-      return `${recipeBlock}\n\nLoad skills [${skillIds.join(", ")}] via cutroom_execute read_skill, inspect list_project_state (and read brand memory / NOTES.md). Do NOT render yet. First audit my current footage/voice/assets silently, then ask at most 3 sharp Grill-Me questions (Goal/CTA, any repo/URL/brand assets to pull, and pacing/hook angle — or let me reply 'Auto'), then show a tight 5–7 beat Storyboard Table matching this exact mix and wait for 'Go'.`;
-    }
-
-    return `${recipeBlock}\n\nLoad skills [${skillIds.join(", ")}] via cutroom_execute read_skill, inspect list_project_state, and execute end-to-end in Auto Fast-Lane: fix subtitle spellings & trim retakes/fillers if audio/video is present, build the requested format/motion devices with crisp visual taste and anti-slop restraint, render the final master MP4 or slide/cover deck, and visually verify the output contact sheet.`;
+    // Brackets and pipes delimit the directive in the chat, so keep them out of names.
+    const clean = (s: string) => s.replace(/[[\]|]/g, " ").trim();
+    const label = clean(
+      selectedStyleObjs.map((s) => s.name).join(" + ") ||
+        selectedExtraObjs.map((e) => e.name).join(" + ") ||
+        "Custom mix"
+    );
+    const details = clean(
+      [
+        "The user chose this look for the project; use it instead of picking another.",
+        `- ${styleDesc}`,
+        `- ${formatDesc}`,
+        `- ${devicesDesc}`,
+        `- ${audioDesc}${extraDesc}`,
+        `- Skills to load via read_skill: ${skillIds.join(", ")}`,
+        "If the project has no footage, voice, script or topic to work from yet, ask for it and stop instead of building or rendering anything.",
+      ].join("\n")
+    );
+    return {
+      label,
+      directive: `[Style recipe: ${label} | ${details}]\n\n`,
+      selection: {
+        styles: selectedStyles,
+        format: outputFormat,
+        motion: motionDevices,
+        audio: audioModes,
+        extras: selectedExtraSkills,
+      },
+    };
   };
 
   if (!open) return null;
@@ -527,7 +566,7 @@ export const StyleGalleryDrawer: React.FC<StyleGalleryDrawerProps> = ({
             <div className="sg-header-copy">
               <strong>Styles</strong>
               <span className="muted">
-                Pick a look for this project. Select a second one to blend them.
+                Pick a look for this project, or two to blend them. Nothing starts until you send a message to the director.
               </span>
             </div>
           </div>
@@ -657,7 +696,7 @@ export const StyleGalleryDrawer: React.FC<StyleGalleryDrawerProps> = ({
                       type="button"
                       className={`sg-mix-pill format ${active ? "active" : ""}`}
                       title={opt.detail}
-                      onClick={() => setOutputFormat(opt.id)}
+                      onClick={() => setOutputFormat(active ? "" : opt.id)}
                     >
                       <span>{opt.label}</span>
                       {opt.detail && <span className="sg-pill-sub">{opt.detail}</span>}
@@ -764,22 +803,26 @@ export const StyleGalleryDrawer: React.FC<StyleGalleryDrawerProps> = ({
             <button
               type="button"
               className="btn"
+              disabled={!hasSelection}
+              title="Adds the style and writes a planning message for you to send"
               onClick={() => {
-                onDispatchRecipe(buildPrompt("grill"), "grill");
+                onUseStyle(buildRecipe(), true);
                 onClose();
               }}
             >
-              Plan it with me first
+              Use and plan with me
             </button>
             <button
               type="button"
               className="btn primary"
+              disabled={!hasSelection}
+              title="Adds the style to this project. Nothing starts yet."
               onClick={() => {
-                onDispatchRecipe(buildPrompt("auto"), "auto");
+                onUseStyle(buildRecipe(), false);
                 onClose();
               }}
             >
-              <Wand2 size={14} /> Apply style
+              <Check size={14} /> Use this style
             </button>
           </div>
         </footer>
