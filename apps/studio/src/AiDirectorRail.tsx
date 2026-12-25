@@ -14,6 +14,8 @@ import {
   Clock,
   Crosshair,
   FileText,
+  FolderPlus,
+  Link2,
   Loader2,
   MessageSquareText,
   Palette,
@@ -29,6 +31,8 @@ import {
   Wand2,
   X,
   Zap,
+  CircleMinus,
+  CornerDownRight,
 } from "lucide-react";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { RunOutputs } from "./RunOutputs";
@@ -59,6 +63,8 @@ interface AiDirectorRailProps {
   liveElapsedSec?: number;
   queuedPrompts?: string[];
   onQueuePrompt?: (text: string) => void;
+  /** Send a message into the running turn; resolves false (and queues it) when the agent can't take it now. */
+  onSteerPrompt?: (text: string) => Promise<boolean>;
   onRemoveQueuedPrompt?: (idx: number) => void;
   onRestoreCheckpoint?: (checkpointId: string) => void;
   onCancelAgent?: () => void;
@@ -303,7 +309,12 @@ const StepRow: React.FC<{
   const [open, setOpen] = useState(false);
   if (step.kind === "note") {
     return (
-      <div className={`step-note ${step.status === "error" ? "is-error" : ""}`}>
+      <div className={`step-note ${step.status === "error" ? "is-error" : ""} ${step.steer ? "is-steer" : ""}`}>
+        {step.steer && (
+          <span className="steer-tag">
+            <CornerDownRight size={11} /> You, mid-run
+          </span>
+        )}
         <ChatMarkdown
           text={step.label}
           apiBase={apiBase}
@@ -354,6 +365,8 @@ const StepRow: React.FC<{
           <Loader2 size={13} className="spin" />
         ) : step.status === "error" ? (
           <CircleAlert size={13} />
+        ) : step.status === "skipped" ? (
+          <CircleMinus size={13} aria-label="Not run" />
         ) : (
           <Check size={13} />
         )}
@@ -368,6 +381,7 @@ const StepRow: React.FC<{
           title={hasMore ? (open ? "Hide details" : "Show the full command and result") : undefined}
         >
           <span className="step-label">{step.label}</span>
+          {step.status === "skipped" && <span className="step-sub"> · not run</span>}
           {hasMore && (open ? <ChevronDown size={12} /> : <ChevronRight size={12} />)}
         </button>
         {isLiveRunning && step.progress && (
@@ -435,6 +449,71 @@ function stylePrefix(selected: StyleOption[]): string {
   return `[Style packs selected: ${list}. Make one separate version per style, rendering each with output_name set to its style id.]\n\n`;
 }
 
+/** Never worth sending to the director: dependencies, build output, caches, version control. */
+const SKIP_DIRS = new Set([
+  "node_modules", ".git", ".next", ".nuxt", ".svelte-kit", ".turbo", ".vercel", ".cache", ".parcel-cache",
+  "dist", "build", "out", "coverage", "__pycache__", ".venv", "venv", "target", ".idea", ".vscode",
+]);
+const MAX_CONTEXT_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_CONTEXT_FILES = 3000;
+
+type PathedFile = { file: File; path: string };
+
+const keepContextFile = ({ file, path }: PathedFile) =>
+  file.size <= MAX_CONTEXT_FILE_BYTES && !path.split("/").some((seg) => SKIP_DIRS.has(seg) || seg === ".DS_Store");
+
+/** Split a drop into loose files and the files inside dropped folders (the plain File list has no folder contents). */
+async function collectDropped(dt: DataTransfer): Promise<{ loose: File[]; inFolders: PathedFile[] }> {
+  // Entries must be read before the first await: the browser empties the DataTransfer after the event.
+  const entries = Array.from(dt.items ?? [])
+    .map((it) => it.webkitGetAsEntry?.())
+    .filter((e): e is FileSystemEntry => Boolean(e));
+  const plainFiles = Array.from(dt.files ?? []);
+  if (!entries.some((e) => e.isDirectory)) return { loose: plainFiles, inFolders: [] };
+  const loose: File[] = [];
+  const inFolders: PathedFile[] = [];
+  const fileOf = (f: FileSystemFileEntry) => new Promise<File | null>((resolve) => f.file(resolve, () => resolve(null)));
+  const readAll = (dir: FileSystemDirectoryEntry) =>
+    new Promise<FileSystemEntry[]>((resolve) => {
+      const reader = dir.createReader();
+      const out: FileSystemEntry[] = [];
+      const next = () =>
+        reader.readEntries(
+          (batch) => {
+            if (!batch.length) resolve(out);
+            else {
+              out.push(...batch);
+              next();
+            }
+          },
+          () => resolve(out)
+        );
+      next();
+    });
+  const walk = async (entry: FileSystemEntry, prefix: string): Promise<void> => {
+    if (inFolders.length >= MAX_CONTEXT_FILES) return;
+    const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory) {
+      if (SKIP_DIRS.has(entry.name)) return;
+      for (const child of await readAll(entry as FileSystemDirectoryEntry)) await walk(child, path);
+    } else {
+      const file = await fileOf(entry as FileSystemFileEntry);
+      if (file) inFolders.push({ file, path });
+    }
+  };
+  for (const entry of entries) {
+    if (entry.isDirectory) await walk(entry, "");
+    else {
+      const file = await fileOf(entry as FileSystemFileEntry);
+      if (file) loose.push(file);
+    }
+  }
+  return { loose, inFolders };
+}
+
+/** Something to read alongside the next message: an uploaded folder copy or a linked folder on this computer. */
+type ContextItem = { key: string; label: string; note: string; linked?: boolean };
+
 export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   apiBase,
   projectName = "",
@@ -457,6 +536,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   liveElapsedSec = 0,
   queuedPrompts = [],
   onQueuePrompt,
+  onSteerPrompt,
   onRemoveQueuedPrompt,
   onRestoreCheckpoint,
   onCancelAgent,
@@ -516,6 +596,10 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   const [attachUploading, setUploading] = useState(false);
   const uploading = attachUploading || mediaUploading;
   const [attachedFiles, setAttachedFiles] = useState<{ name: string; role: MediaRole }[]>([]);
+  const [contextItems, setContextItems] = useState<ContextItem[]>([]);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkPath, setLinkPath] = useState("");
   const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({});
   const [styleOptions, setStyleOptions] = useState<StyleOption[]>([]);
   const selectedStyles = projectStyle.packs;
@@ -650,6 +734,80 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
     }
   };
 
+  /** Upload a copy of one or more folders into context/, keeping their layout (code, docs, brand files). */
+  const uploadFolders = async (files: PathedFile[]) => {
+    if (!files.length || !projectName) return;
+    const kept = files.filter(keepContextFile).slice(0, MAX_CONTEXT_FILES);
+    const skipped = files.length - kept.length;
+    if (!kept.length) {
+      onNotify("Nothing to upload: that folder only had dependencies, build output or files over 10 MB.");
+      return;
+    }
+    setUploading(true);
+    const perRoot = new Map<string, number>();
+    let failed = 0;
+    try {
+      const queue = [...kept];
+      const worker = async () => {
+        for (let next = queue.shift(); next; next = queue.shift()) {
+          try {
+            const res = await fetch(`${apiBase}/api/projects/${encodeURIComponent(projectName)}/upload`, {
+              method: "POST",
+              headers: { "x-filename": "file", "x-relative-path": encodeURIComponent(next.path) },
+              body: next.file,
+            });
+            if (!res.ok) throw new Error(await res.text());
+            const root = next.path.split("/")[0];
+            perRoot.set(root, (perRoot.get(root) ?? 0) + 1);
+          } catch {
+            failed += 1;
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: 6 }, worker));
+    } finally {
+      setUploading(false);
+    }
+    const added: ContextItem[] = Array.from(perRoot, ([root, count]) => ({
+      key: `context/${root}/`,
+      label: `${root}/ · ${count} file${count === 1 ? "" : "s"}`,
+      note: `context/${root}/ (a copy of the folder "${root}", ${count} files)`,
+    }));
+    setContextItems((prev) => [...prev.filter((p) => !added.some((a) => a.key === p.key)), ...added]);
+    const left = [
+      skipped ? `skipped ${skipped} (dependencies, build output or over 10 MB)` : "",
+      failed ? `${failed} failed to upload` : "",
+    ].filter(Boolean);
+    if (left.length) onNotify(`Folder added; ${left.join(", ")}.`);
+  };
+
+  /** Let the director read and edit a folder where it is (e.g. the website's code), without copying it. */
+  const linkFolder = async () => {
+    const path = linkPath.trim().replace(/^["']|["']$/g, "");
+    if (!path) return;
+    try {
+      const cur = await fetch(`${apiBase}/api/workspace/settings`).then((r) => (r.ok ? r.json() : { folders: [] }));
+      const folders: string[] = cur.folders ?? [];
+      const res = await fetch(`${apiBase}/api/workspace/settings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ folders: folders.includes(path) ? folders : [...folders, path] }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const saved: string[] = (await res.json()).folders ?? [];
+      const clean = saved.find((f) => f.toLowerCase() === path.replace(/[\\/]+$/, "").toLowerCase()) ?? path;
+      const name = clean.split(/[\\/]/).filter(Boolean).pop() ?? clean;
+      setContextItems((prev) => [
+        ...prev.filter((p) => p.key !== clean),
+        { key: clean, label: name, linked: true, note: `${clean} (linked folder on this computer: work on it in place)` },
+      ]);
+      setLinkPath("");
+      setLinkOpen(false);
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const changeAttachedRole = (name: string, role: MediaRole) => {
     setAttachedFiles((prev) => prev.map((p) => (p.name === name ? { ...p, role } : p)));
     void onSetMediaRole?.(name, role);
@@ -660,9 +818,12 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
     textareaRef.current?.focus();
   }, [focusComposerSeq]);
 
-  const submit = (rawText: string, opts: PresetRules & { fromComposer?: boolean } = {}) => {
+  const submit = (
+    rawText: string,
+    opts: PresetRules & { fromComposer?: boolean; whileBusy?: "steer" | "queue" } = {}
+  ) => {
     const trimmed = rawText.trim();
-    if (!trimmed && attachedFiles.length === 0) return;
+    if (!trimmed && attachedFiles.length === 0 && contextItems.length === 0) return;
     if (uploading) {
       onNotify("Your files are still uploading. Send this once they're in.");
       return;
@@ -677,9 +838,18 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
       onOpenMedia();
       return;
     }
+    const mediaFiles = attachedFiles.filter((f) => !f.name.startsWith("context/"));
+    const contextNotes = [
+      ...attachedFiles.filter((f) => f.name.startsWith("context/")).map((f) => f.name),
+      ...contextItems.map((c) => c.note),
+    ];
+    const contextNote =
+      contextNotes.length > 0
+        ? `[Context to read (not media, never cut in): ${contextNotes.join("; ")}]\n\n`
+        : "";
     const attachNote =
-      attachedFiles.length > 0
-        ? `[Attached files in raw/: ${attachedFiles
+      mediaFiles.length > 0
+        ? `[Attached files in raw/: ${mediaFiles
             .map((f) =>
               f.role === "reference"
                 ? `${f.name} (REFERENCE: study and match its style, never cut it in)`
@@ -689,8 +859,13 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
             )
             .join(", ")}]\n\n`
         : "";
-    const onlyReferences = attachedFiles.length > 0 && attachedFiles.every((f) => f.role === "reference");
-    const fallbackPrompt = onlyReferences ? referencePrompt(attachedFiles.map((f) => f.name), hasMaterial) : UPLOAD_PROMPT;
+    const onlyReferences = mediaFiles.length > 0 && mediaFiles.every((f) => f.role === "reference");
+    const fallbackPrompt =
+      mediaFiles.length === 0 && contextNotes.length > 0
+        ? "Read the attached context and tell me what you can make from it."
+        : onlyReferences
+          ? referencePrompt(mediaFiles.map((f) => f.name), hasMaterial)
+          : UPLOAD_PROMPT;
     let pinNote = "";
     if (directorPin) {
       const tc = formatTimecode(directorPin.timeMs);
@@ -707,27 +882,32 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
       pinNote = `[Pinned ${directorPin.kind} @ ${tc}${range}${coords}${fileBit}${detailBit}]\n`;
     }
     const styleNote = opts.ownStyle ? "" : styleRecipe ? styleRecipe.directive : stylePrefix(chosenStyles);
-    const composed = `${styleNote}${pinNote}${attachNote}${trimmed || fallbackPrompt}`;
+    // A mid-run message is about the current job, so it skips the style recipe that starts a new one.
+    const composed = chatBusy
+      ? `${pinNote}${attachNote}${contextNote}${trimmed || fallbackPrompt}`
+      : `${styleNote}${pinNote}${attachNote}${contextNote}${trimmed || fallbackPrompt}`;
     setAttachedFiles([]);
+    setContextItems([]);
     onClearDirectorPin?.();
     // Presets leave whatever is being typed alone.
     if (opts.fromComposer) onChangeChatInput("");
     if (chatBusy) {
-      onQueuePrompt?.(composed);
+      if (opts.whileBusy !== "queue" && onSteerPrompt) void onSteerPrompt(composed);
+      else onQueuePrompt?.(composed);
       return;
     }
     setFollowing(true);
     onSendPrompt(composed);
   };
 
-  const submitComposer = () => {
+  const submitComposer = (whileBusy: "steer" | "queue" = "steer") => {
     // The untouched style message says nothing about the content, so there must be files to work from.
     if (!uploading && !hasMaterial && chatInput.trim() === STYLE_START_TEXT) {
       onNotify("Add your files first, or say what this should be about.");
       textareaRef.current?.focus();
       return;
     }
-    submit(chatInput, { fromComposer: true });
+    submit(chatInput, { fromComposer: true, whileBusy });
   };
 
   return (
@@ -754,14 +934,18 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
         e.preventDefault();
         dragDepthRef.current = 0;
         setDragOver(false);
-        if (e.dataTransfer?.files?.length) void handleFilesAdded(e.dataTransfer.files);
+        if (!e.dataTransfer) return;
+        void collectDropped(e.dataTransfer).then(({ loose, inFolders }) => {
+          if (loose.length) void handleFilesAdded(loose);
+          if (inFolders.length) void uploadFolders(inFolders);
+        });
       }}
     >
       {dragOver && (
         <div className="drop-overlay-shield">
           <div className="drop-overlay-card">
             <strong>Drop to add to this project</strong>
-            <span className="muted">Video, audio, images or text. They're attached to your next message.</span>
+            <span className="muted">Any files or folders. Media goes to your footage; code and documents are kept as context.</span>
           </div>
         </div>
       )}
@@ -991,6 +1175,19 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                   <Clock size={11} className="queue-icon" />
                   <span className="queue-tag">Queued</span>
                   <span className="queue-text" title={q}>{q}</span>
+                  {chatBusy && onSteerPrompt && onRemoveQueuedPrompt && (
+                    <button
+                      type="button"
+                      className="queue-send-now"
+                      title="Send it now: the agent reads it at its next step"
+                      onClick={() => {
+                        onRemoveQueuedPrompt(idx);
+                        void onSteerPrompt(q);
+                      }}
+                    >
+                      Send now
+                    </button>
+                  )}
                   {onRemoveQueuedPrompt && (
                     <button
                       type="button"
@@ -1005,7 +1202,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
               ))}
             </div>
           )}
-          {(directorPin || styleRecipe || attachedFiles.length > 0 || uploading) && (
+          {(directorPin || styleRecipe || attachedFiles.length > 0 || contextItems.length > 0 || uploading || linkOpen) && (
             <div className="composer-attachments">
               {directorPin && (
                 <span className="pin-context-chip" title="Attached stage/timeline target for your next instruction">
@@ -1048,10 +1245,52 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                 </span>
               )}
               {uploading && <span className="badge"><Loader2 size={11} className="spin" /> Uploading…</span>}
+              {contextItems.map((c) => (
+                <span key={c.key} className="insp-chip" style={{ height: 24 }} title={c.note}>
+                  {c.linked ? <Link2 size={12} /> : <FolderPlus size={12} />}
+                  {c.label}
+                  <button
+                    type="button"
+                    className="chip-x"
+                    aria-label={`Remove ${c.label}`}
+                    onClick={() => setContextItems((prev) => prev.filter((x) => x.key !== c.key))}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+              {linkOpen && (
+                <span className="link-folder-row">
+                  <Link2 size={12} />
+                  <input
+                    autoFocus
+                    className="link-folder-input"
+                    value={linkPath}
+                    placeholder="Paste a folder path, e.g. C:\\Users\\you\\code\\client-site"
+                    aria-label="Folder path to link"
+                    onChange={(e) => setLinkPath(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void linkFolder();
+                      } else if (e.key === "Escape") {
+                        setLinkOpen(false);
+                      }
+                    }}
+                  />
+                  <button type="button" className="btn sm" disabled={!linkPath.trim()} onClick={() => void linkFolder()}>
+                    Link
+                  </button>
+                  <button type="button" className="chip-x" aria-label="Cancel linking a folder" onClick={() => setLinkOpen(false)}>
+                    <X size={11} />
+                  </button>
+                </span>
+              )}
               {attachedFiles.map(({ name: fname, role }) => (
                 <span key={fname} className="insp-chip" style={{ height: 24 }}>
                   {role === "reference" ? <Clapperboard size={12} /> : <Paperclip size={12} />}
                   {fname}
+                  {!fname.startsWith("context/") && (
                   <select
                     className="attach-role-select"
                     value={role}
@@ -1065,6 +1304,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                       </option>
                     ))}
                   </select>
+                  )}
                   <button
                     type="button"
                     className="chip-x"
@@ -1082,7 +1322,9 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
             rows={1}
             placeholder={
               chatBusy
-                ? "Working… press Enter to queue your next message"
+                ? onSteerPrompt
+                  ? "Working… Enter sends it now, Alt+Enter queues it for after"
+                  : "Working… press Enter to queue your next message"
                 : "Ask for an edit, or drop files here"
             }
             value={chatInput}
@@ -1090,7 +1332,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                submitComposer();
+                submitComposer(e.altKey ? "queue" : "steer");
               }
             }}
           />
@@ -1099,9 +1341,23 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
             type="file"
             multiple
             hidden
-            accept="video/*,audio/*,image/*,.srt,.csv,.txt,.md"
             onChange={(e) => {
               if (e.target.files?.length) void handleFilesAdded(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <input
+            ref={folderInputRef}
+            type="file"
+            multiple
+            hidden
+            {...({ webkitdirectory: "" } as React.InputHTMLAttributes<HTMLInputElement>)}
+            onChange={(e) => {
+              const picked = Array.from(e.target.files ?? []).map((file) => ({
+                file,
+                path: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
+              }));
+              if (picked.length) void uploadFolders(picked);
               e.target.value = "";
             }}
           />
@@ -1128,6 +1384,57 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
               >
                 <Paperclip size={15} />
               </button>
+            )}
+            {onUploadFiles && (
+              <Menu
+                placement="up-left"
+                width={270}
+                trigger={({ toggle }) => (
+                  <button
+                    type="button"
+                    className="icon-btn sm"
+                    disabled={uploading}
+                    title="Add a folder, such as a website's code"
+                    aria-label="Add a folder"
+                    onClick={toggle}
+                  >
+                    <FolderPlus size={15} />
+                  </button>
+                )}
+              >
+                {(close) => (
+                  <>
+                    <button
+                      type="button"
+                      className="menu-item"
+                      onClick={() => {
+                        close();
+                        setLinkOpen(true);
+                      }}
+                    >
+                      <Link2 size={14} />
+                      <span>
+                        Link a folder on this computer
+                        <span className="menu-sub">The director works on it in place, e.g. your website's code</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="menu-item"
+                      onClick={() => {
+                        close();
+                        folderInputRef.current?.click();
+                      }}
+                    >
+                      <FolderPlus size={14} />
+                      <span>
+                        Upload a copy of a folder
+                        <span className="menu-sub">Saved in this project; skips node_modules and build output</span>
+                      </span>
+                    </button>
+                  </>
+                )}
+              </Menu>
             )}
             {onUploadFiles && (
               <button
@@ -1215,11 +1522,11 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                     type="button"
                     className={`composer-pill ${modelPillLabel ? "is-set" : ""}`}
                     onClick={toggle}
-                    title="Choose model and reasoning effort"
+                    title={modelPillLabel ? `Model: ${modelPillLabel}` : "Choose model and reasoning effort"}
                   >
                     <SlidersHorizontal size={13} />
-                    {modelPillLabel || "Model"}
-                    <ChevronDown size={13} />
+                    <span className="pill-text">{modelPillLabel || "Model"}</span>
+                    <ChevronDown size={13} className="pill-chevron" />
                   </button>
                 )}
               >
@@ -1348,7 +1655,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                 }
               >
                 {permissionMode === "full-access" ? <ShieldCheck size={14} /> : <Shield size={14} />}
-                {permissionMode === "full-access" ? "Full access" : "Ask first"}
+                <span className="pill-text">{permissionMode === "full-access" ? "Full access" : "Ask first"}</span>
               </button>
             )}
             <Menu
@@ -1359,11 +1666,11 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                   type="button"
                   className={`composer-pill ${styleRecipe || chosenStyles.length ? "is-set" : ""}`}
                   onClick={toggle}
-                  title="Which style the director should use"
+                  title={`Style: ${styleLabel}`}
                 >
                   <Palette size={14} />
-                  {styleLabel}
-                  <ChevronDown size={13} />
+                  <span className="pill-text">{styleLabel}</span>
+                  <ChevronDown size={13} className="pill-chevron" />
                 </button>
               )}
             >
@@ -1449,12 +1756,23 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
             </Menu>
             {chatBusy && onCancelAgent ? (
               <>
-                {(chatInput.trim() || attachedFiles.length > 0) && onQueuePrompt && (
+                {(chatInput.trim() || attachedFiles.length > 0 || contextItems.length > 0) && onQueuePrompt && (
+                  <button
+                    type="button"
+                    className="send-btn queue-later"
+                    onClick={() => submitComposer("queue")}
+                    title="Queue it for after this run (Alt+Enter)"
+                    aria-label="Queue for after this run"
+                  >
+                    <Clock size={14} />
+                  </button>
+                )}
+                {(chatInput.trim() || attachedFiles.length > 0 || contextItems.length > 0) && onSteerPrompt && (
                   <button
                     type="submit"
                     className="send-btn queue"
-                    title="Queue next message (Enter)"
-                    aria-label="Queue next message"
+                    title="Send now: the agent reads it at its next step (Enter)"
+                    aria-label="Send now"
                   >
                     <ArrowUp size={15} />
                   </button>
@@ -1467,7 +1785,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
               <button
                 type="submit"
                 className="send-btn"
-                disabled={!chatInput.trim() && attachedFiles.length === 0}
+                disabled={!chatInput.trim() && attachedFiles.length === 0 && contextItems.length === 0}
                 title="Send (Enter)"
                 aria-label="Send"
               >

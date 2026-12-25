@@ -191,9 +191,30 @@ fn steps_from_events(events: &[AgentStreamEvent]) -> Vec<serde_json::Value> {
                             None => true,
                         }
                 });
-                if let Some(idx) = target {
+                let target_tid = target.and_then(|idx| steps[idx]["tool_id"].as_str().map(str::to_string));
+                // A batch that stopped part way: ops before the failure succeeded, ops after it never ran.
+                let batch: Vec<usize> = match (&target_tid, ev.ok, ev.batch_done) {
+                    (Some(tid), Some(false), Some(_)) => (0..steps.len())
+                        .filter(|&j| steps[j]["tool_id"].as_str() == Some(tid.as_str()) && steps[j]["status"] == "running")
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                if batch.len() > 1 {
+                    let done = ev.batch_done.unwrap_or(0).min(batch.len() - 1);
+                    for (k, &j) in batch.iter().enumerate() {
+                        let s = &mut steps[j];
+                        s["status"] = serde_json::json!(match k.cmp(&done) {
+                            std::cmp::Ordering::Less => "done",
+                            std::cmp::Ordering::Equal => "error",
+                            std::cmp::Ordering::Greater => "skipped",
+                        });
+                        s["elapsed_ms"] = serde_json::json!(ev.elapsed_ms);
+                        if k == done && ev.detail.is_some() {
+                            s["output"] = serde_json::json!(ev.detail);
+                        }
+                    }
+                } else if let Some(idx) = target {
                     let status_val = if ev.ok == Some(false) { "error" } else { "done" };
-                    let target_tid = steps[idx]["tool_id"].as_str().map(str::to_string);
                     for (j, s) in steps.iter_mut().enumerate() {
                         let same_batch = target_tid
                             .as_deref()
@@ -216,6 +237,18 @@ fn steps_from_events(events: &[AgentStreamEvent]) -> Vec<serde_json::Value> {
                     "kind": "note",
                     "label": ev.label,
                     "status": if ev.ok == Some(false) { "error" } else { "done" },
+                    "elapsed_ms": ev.elapsed_ms,
+                }));
+            }
+            "steer" => {
+                // A message the user sent mid-run; shown in the activity where the agent picked it up.
+                finalize_open_thought(&mut steps, ev.elapsed_ms);
+                steps.push(serde_json::json!({
+                    "id": format!("u{i}"),
+                    "kind": "note",
+                    "steer": true,
+                    "label": ev.label,
+                    "status": "done",
                     "elapsed_ms": ev.elapsed_ms,
                 }));
             }
@@ -668,6 +701,7 @@ pub async fn run_server(projects_dir: PathBuf, port: u16) -> Result<()> {
         .route("/api/projects/{name}/agent/prompt", post(agent_prompt))
         .route("/api/projects/{name}/agent/stream", post(agent_prompt_stream))
         .route("/api/projects/{name}/agent/cancel", post(agent_cancel_api))
+        .route("/api/projects/{name}/agent/steer", post(agent_steer_api))
         .route("/api/projects/{name}/agent/run", get(get_agent_run_api))
         .route("/api/projects/{name}/run-metrics", get(get_run_metrics_api))
         .route("/api/projects/{name}/save-style", post(save_style_api))
@@ -1208,6 +1242,7 @@ async fn agent_prompt_stream(
                     ok: None,
                     usage: None,
                     resumed: None,
+                    batch_done: None,
                 };
                 if progress_tx.send(ev).await.is_err() {
                     break;
@@ -1265,6 +1300,7 @@ async fn agent_prompt_stream(
                 ok: Some(m_ok),
                 usage: None,
                 resumed: None,
+                batch_done: None,
             })
             .await;
         match res {
@@ -1319,6 +1355,7 @@ async fn agent_prompt_stream(
                         ok: Some(false),
                         usage: None,
                         resumed: None,
+                        batch_done: None,
                     })
                     .await;
             }
@@ -1503,6 +1540,24 @@ async fn agent_cancel_api(
         }
     };
     Json(serde_json::json!({ "ok": true, "cancelled": cancelled }))
+}
+
+#[derive(Deserialize)]
+struct SteerReq {
+    text: String,
+}
+
+/// Send a message into the running director turn; it reads it at its next step without stopping.
+/// `delivered: false` (nothing running, agent can't take mid-run messages, or the turn just ended)
+/// means the Studio should queue it as the next message instead.
+async fn agent_steer_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<SteerReq>,
+) -> Json<serde_json::Value> {
+    let text = req.text.trim();
+    let delivered = !text.is_empty() && vh_core::agent::steer_agent(&state.projects_dir.join(&name), text).await;
+    Json(serde_json::json!({ "delivered": delivered }))
 }
 
 async fn providers() -> Json<serde_json::Value> {
@@ -2613,6 +2668,29 @@ async fn upload_media(
         .get("x-filename")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("recording.mp4");
+
+    // Folders (code, docs, brand assets) and files that aren't footage go to context/ with their
+    // folder layout kept, so the director can read them without them showing up as media.
+    let relative = headers
+        .get("x-relative-path")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode_path)
+        .filter(|r| !r.trim().is_empty());
+    if relative.is_some() || !is_media_upload(raw_name) {
+        let rel = context_relative_path(relative.as_deref().unwrap_or(raw_name))
+            .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("Can't save '{raw_name}'")))?;
+        let dest = dir.join("context").join(&rel);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        }
+        fs::write(&dest, &body).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        return Ok(Json(serde_json::json!({
+            "ok": true,
+            "kind": "context",
+            "filename": format!("context/{rel}"),
+            "size_bytes": body.len(),
+        })));
+    }
     let safe_name: String = raw_name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
@@ -2671,6 +2749,38 @@ async fn upload_media(
         "auto_subtitled": auto_subtitled,
         "role": role
     })))
+}
+
+/// Footage, audio, stills, subtitles and plain notes stay in raw/ as media; anything else is context.
+fn is_media_upload(name: &str) -> bool {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "mp4" | "mov" | "webm" | "mkv" | "m4v" | "avi" | "mp3" | "wav" | "m4a" | "ogg" | "flac" | "aac"
+            | "png" | "jpg" | "jpeg" | "webp" | "gif" | "heic" | "srt" | "txt" | "md" | "csv"
+    )
+}
+
+/// A safe path under context/: keeps folder names and code file names (`[slug].tsx`), drops `..`,
+/// drive letters and characters Windows can't store. None when nothing usable is left.
+fn context_relative_path(raw: &str) -> Option<String> {
+    let parts: Vec<String> = raw
+        .split(['/', '\\'])
+        .map(|seg| {
+            seg.chars()
+                .filter(|c| !c.is_control() && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+                .collect::<String>()
+                .trim()
+                .trim_end_matches('.')
+                .to_string()
+        })
+        .filter(|seg| !seg.is_empty() && seg != "..")
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
 }
 
 #[derive(Deserialize)]
@@ -4984,6 +5094,7 @@ mod tests {
             ok,
             usage: None,
             resumed: None,
+            batch_done: None,
         };
         let steps = steps_from_events(&[
             ev("status", "Starting", None, None, None),
@@ -5000,6 +5111,32 @@ mod tests {
         assert_eq!(steps[1]["output"], "boom");
         assert_eq!(steps[2]["output"], "b.mp4");
         assert_eq!(steps[3]["status"], "done");
+
+        // A batch of 4 ops that stopped at the 3rd: 2 done, the 3rd failed, the 4th never ran.
+        let mut failed = ev("tool_done", "Tool finished with error", Some("read_skill failed"), Some("b1"), Some(false));
+        failed.batch_done = Some(2);
+        let steps = steps_from_events(&[
+            ev("tool_start", "Inspect", None, Some("b1"), None),
+            ev("tool_start", "Review takes", None, Some("b1"), None),
+            ev("tool_start", "Load skill", None, Some("b1"), None),
+            ev("tool_start", "Load skill 2", None, Some("b1"), None),
+            failed,
+        ]);
+        let status: Vec<_> = steps.iter().map(|s| s["status"].as_str().unwrap()).collect();
+        assert_eq!(status, ["done", "done", "error", "skipped"]);
+        assert_eq!(steps[2]["output"], "read_skill failed");
+
+        let steps = steps_from_events(&[ev("steer", "Use the hero font from the site", None, None, None)]);
+        assert_eq!((steps[0]["kind"].as_str(), steps[0]["steer"].as_bool()), (Some("note"), Some(true)));
+    }
+
+    #[test]
+    fn non_media_uploads_go_to_context_with_their_folders() {
+        assert!(is_media_upload("take1.MOV") && is_media_upload("script.md") && is_media_upload("logo.png"));
+        assert!(!is_media_upload("App.tsx") && !is_media_upload("deck.pdf") && !is_media_upload("Makefile"));
+        assert_eq!(context_relative_path("site/src/app/[slug]/page.tsx").as_deref(), Some("site/src/app/[slug]/page.tsx"));
+        assert_eq!(context_relative_path("..\\..\\C:\\evil/../x.js").as_deref(), Some("C/evil/x.js"));
+        assert_eq!(context_relative_path("../.."), None);
     }
 
     #[test]

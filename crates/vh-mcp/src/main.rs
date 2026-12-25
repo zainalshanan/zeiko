@@ -613,8 +613,13 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             let raw_name = args
                 .get("name")
                 .or_else(|| args.get("skill"))
+                // Style catalog entries are keyed `id`, so directors often pass that.
+                .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
+            if raw_name.trim().is_empty() {
+                anyhow::bail!("read_skill needs a skill name: {{ \"name\": \"stacked-editorial\" }}");
+            }
             let doc = read_skill_doc(&harness_root, raw_name)?;
             Ok(serde_json::to_value(doc)?)
         }
@@ -3288,6 +3293,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(read_flat["kind"], "file");
+        // Style catalog entries are keyed `id`; directors pass that too.
+        let by_id = run_action(&proj, "read_skill", json!({ "id": "flat-pack" })).await.unwrap();
+        assert_eq!(by_id["kind"], "file");
+        assert!(run_action(&proj, "read_skill", json!({})).await.unwrap_err().to_string().contains("needs a skill name"));
 
         // Brand kit is opt-in: the AI can neither read nor change it until the user shares it.
         let hidden = run_action(&proj, "read_brand_memory", json!({})).await.unwrap();

@@ -613,6 +613,36 @@ kbd, .kbd {
 .panel-tab.active { color: var(--text); background: var(--panel-3); }
 .right-panel-tabs .spacer { flex: 1; }
 .right-panel-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.btn.is-active { background: var(--panel-3); border-color: var(--border-strong); color: var(--text); }
+.btn-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--panel-3); color: var(--text-2); font-size: 11px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.panel-title { display: inline-flex; align-items: center; gap: 7px; padding: 0 6px; font-size: 13px; font-weight: 600; color: var(--text); }
+
+/* Edit layout: Director (left, resizable) | stage + timeline | Media (optional).
+   A blank project shows only the Director, centred, until there is something to edit. */
+.director-col { display: flex; flex-direction: column; flex: none; min-width: 0; min-height: 0; background: var(--panel); }
+.director-col-head { display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 8px 0 10px; border-bottom: 1px solid var(--border); flex: none; }
+.director-col-head .spacer { flex: 1; }
+.director-col-title { display: inline-flex; align-items: center; gap: 7px; padding: 0 6px; font-size: 13px; font-weight: 600; color: var(--text); }
+.director-col-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.director-col.is-focus { flex: 1; }
+.director-col.is-focus .director-col-head { border-bottom-color: transparent; }
+.director-col.is-focus .director { width: 100%; max-width: 820px; margin: 0 auto; }
+.director-col.is-focus .director-thread { padding: 40px 24px 12px; }
+.director-col.is-focus .composer { padding: 10px 24px 24px; }
+.director-col.is-focus .director-empty { gap: 22px; padding-top: 6vh; }
+.director-col.is-focus .director-empty h3 { font-size: 28px; letter-spacing: -0.02em; }
+.director-col.is-focus .director-empty p { font-size: 14px; max-width: 560px; }
+.director-col.is-focus .suggestion-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@media (max-width: 760px) { .director-col.is-focus .suggestion-list { grid-template-columns: 1fr; } }
+.col-resizer { flex: none; width: 7px; margin: 0 -3px; position: relative; z-index: 6; cursor: col-resize; touch-action: none; outline: none; }
+.col-resizer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; background: var(--border); transition: background 0.15s ease, width 0.15s ease, left 0.15s ease; }
+.col-resizer:hover::after, .col-resizer:focus-visible::after, .col-resizer.is-dragging::after { left: 2px; width: 3px; background: var(--accent); }
+.media-col { display: flex; flex-direction: column; flex: none; width: clamp(280px, 22vw, 340px); min-height: 0; background: var(--panel); border-left: 1px solid var(--border); }
+.edit-workspace.director-right { flex-direction: row-reverse; }
+.edit-workspace.director-right .media-col { border-left: 0; border-right: 1px solid var(--border); }
+.edit-workspace.is-director-focus .edit-stage-col,
+.edit-workspace.is-director-focus .col-resizer,
+.edit-workspace.is-director-focus .media-col { display: none; }
 
 /* Inspector (Properties) */
 .inspector { display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -804,6 +834,8 @@ kbd, .kbd {
 .step-row .step-icon { margin-top: 2px; flex: none; color: var(--success); }
 .step-row.status-error .step-icon { color: var(--danger); }
 .step-row.status-running .step-icon { color: var(--accent); }
+.step-row.status-skipped .step-icon,
+.step-row.status-skipped .step-label { color: var(--text-3); }
 .step-row .step-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .step-row .step-label { color: var(--text); }
 .step-row .step-detail { color: var(--text-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); }
@@ -824,7 +856,12 @@ kbd, .kbd {
 .run-head .spacer { flex: 1; }
 .run-card .step-list { background: transparent; border: 0; padding: 0; }
 
-.composer { flex: none; padding: 10px 12px 12px; }
+.composer { flex: none; padding: 10px 12px 12px; container: composer / inline-size; }
+/* Narrow director column: the access pill keeps its icon (and tooltip) so the bar stays on one row. */
+@container composer (max-width: 520px) {
+  .composer-pill .pill-text,
+  .composer-pill .pill-chevron { display: none; }
+}
 .composer-box {
   display: flex;
   flex-direction: column;
@@ -1054,6 +1091,14 @@ kbd, .kbd {
   user-select: text;
 }
 .step-note.is-error { color: var(--danger); }
+.step-note.is-steer { margin-left: 19px; padding-left: 8px; border-left: 2px solid var(--accent); }
+.step-note .steer-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 600; color: var(--accent); margin-bottom: 2px; }
+.queue-send-now { flex: none; height: 20px; padding: 0 7px; border-radius: 5px; border: 1px solid rgba(139, 142, 249, 0.4); background: transparent; color: var(--accent); font-size: 11px; cursor: pointer; }
+.queue-send-now:hover { background: rgba(139, 142, 249, 0.16); }
+.send-btn.queue-later { background: var(--panel-2); color: var(--text-2); border: 1px solid var(--border); }
+.send-btn.queue-later:hover { color: var(--text); border-color: var(--border-strong); }
+.link-folder-row { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 100%; min-width: 0; height: 28px; padding: 0 4px 0 8px; border-radius: 6px; border: 1px solid var(--accent); background: var(--panel-2); color: var(--text-2); }
+.link-folder-input { flex: 1; min-width: 0; height: 22px; border: 0; outline: none; background: transparent; color: var(--text); font-size: 12px; font-family: var(--font-mono); }
 .step-row.step-thought .step-icon { color: var(--text-3); }
 .step-row.step-thought .step-label { color: var(--text-3); font-style: italic; font-size: 12px; }
 .step-pre.step-thought-body {

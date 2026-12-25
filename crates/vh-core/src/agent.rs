@@ -53,6 +53,10 @@ pub struct AgentStreamEvent {
     pub usage: Option<AgentUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed: Option<bool>,
+    /// On a failed `tool_done` for a batched `cutroom_execute`: how many of its ops finished before the
+    /// failing one, so only that op is marked as failed and the ops after it as not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_done: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -854,6 +858,40 @@ fn tool_result_text(content: Option<&serde_json::Value>) -> Option<String> {
     }
 }
 
+/// A `cutroom_execute` batch that stopped part way (`{ok:false, failed, error, finished:[..], not_run:[..]}`):
+/// how many ops finished, plus a short readable result in place of the full JSON of the finished ops.
+fn batch_failure(content: Option<&serde_json::Value>) -> Option<(usize, String)> {
+    let text = match content? {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(parts) => parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    let v: serde_json::Value = serde_json::from_str(&text[text.find('{')?..]).ok()?;
+    let failed = v.get("failed")?.as_str()?;
+    let finished = v.get("finished")?.as_array()?;
+    let names = |list: &[serde_json::Value]| {
+        list.iter()
+            .filter_map(|a| a.get("op").and_then(|o| o.as_str()).or_else(|| a.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut summary = format!(
+        "{failed} failed: {}",
+        v.get("error").and_then(|e| e.as_str()).unwrap_or("unknown error")
+    );
+    if !finished.is_empty() {
+        summary.push_str(&format!("\nFinished before it: {}", names(finished)));
+    }
+    if let Some(rest) = v.get("not_run").and_then(|r| r.as_array()).filter(|r| !r.is_empty()) {
+        summary.push_str(&format!("\nNot run: {}", names(rest)));
+    }
+    Some((finished.len(), clip_str(&summary, RESULT_MAX)))
+}
+
 fn basename_of(path_str: &str) -> String {
     path_str
         .rsplit(['/', '\\'])
@@ -888,7 +926,7 @@ fn describe_cutroom_op(action: &serde_json::Value) -> (String, Option<String>) {
 
     match op {
         "read_skill" => {
-            let name = arg_str(&["name", "skill"]).unwrap_or_else(|| "skill".to_string());
+            let name = arg_str(&["name", "skill", "id"]).unwrap_or_else(|| "skill".to_string());
             (format!("Loading style skill: {name}"), None)
         }
         "list_skills" => ("Listing Cutroom creator skills".to_string(), None),
@@ -1422,6 +1460,7 @@ fn flush_text_buffer(state: &mut StreamParseState, elapsed_ms: u64, events: &mut
         ok: None,
         usage: None,
         resumed: None,
+        batch_done: None,
     });
 }
 
@@ -1447,6 +1486,7 @@ fn emit_agy_status(
         ok: None,
         usage: None,
         resumed: None,
+        batch_done: None,
     });
 }
 
@@ -1581,6 +1621,7 @@ fn parse_agy_stream_event(
                                 ok: None,
                                 usage: None,
                                 resumed: None,
+                                batch_done: None,
                             });
                         }
                     }
@@ -1600,6 +1641,7 @@ fn parse_agy_stream_event(
                                 ok: None,
                                 usage: None,
                                 resumed: None,
+                                batch_done: None,
                             });
                         }
                     }
@@ -1632,6 +1674,7 @@ fn parse_agy_stream_event(
                         ok: Some(!is_err),
                         usage: None,
                         resumed: None,
+                        batch_done: None,
                     });
                     events.push(AgentStreamEvent {
                         kind: "refresh".into(),
@@ -1644,6 +1687,7 @@ fn parse_agy_stream_event(
                         ok: None,
                         usage: None,
                         resumed: None,
+                        batch_done: None,
                     });
                 }
                 return;
@@ -1667,6 +1711,7 @@ fn parse_agy_stream_event(
                             ok: None,
                             usage: None,
                             resumed: None,
+                            batch_done: None,
                         });
                     }
                 } else if is_done {
@@ -1682,6 +1727,7 @@ fn parse_agy_stream_event(
                             ok: None,
                             usage: None,
                             resumed: None,
+                            batch_done: None,
                         });
                     }
                     events.push(AgentStreamEvent {
@@ -1699,6 +1745,7 @@ fn parse_agy_stream_event(
                         ok: Some(!is_failed),
                         usage: None,
                         resumed: None,
+                        batch_done: None,
                     });
                     events.push(AgentStreamEvent {
                         kind: "refresh".into(),
@@ -1711,6 +1758,7 @@ fn parse_agy_stream_event(
                         ok: None,
                         usage: None,
                         resumed: None,
+                        batch_done: None,
                     });
                 }
                 return;
@@ -1757,6 +1805,7 @@ fn parse_agy_stream_event(
                             ok: if is_done { Some(true) } else { None },
                             usage: None,
                             resumed: None,
+                            batch_done: None,
                         });
                     }
                 }
@@ -1821,6 +1870,7 @@ fn parse_agy_stream_event(
                     ok: Some(false),
                     usage: None,
                     resumed: None,
+                    batch_done: None,
                 });
             }
         }
@@ -1843,6 +1893,7 @@ fn parse_agy_stream_event(
                 ok: Some(false),
                 usage: None,
                 resumed: None,
+                batch_done: None,
             });
         }
         _ => {}
@@ -1905,6 +1956,7 @@ fn parse_codex_stream_event(
                 ok: Some(false),
                 usage: None,
                 resumed: None,
+                batch_done: None,
             });
             true
         }
@@ -1945,6 +1997,7 @@ fn parse_codex_stream_event(
                             ok: if is_completed { Some(true) } else { None },
                             usage: None,
                             resumed: None,
+                            batch_done: None,
                         });
                     }
                 }
@@ -1966,6 +2019,7 @@ fn parse_codex_stream_event(
                                     ok: None,
                                     usage: None,
                                     resumed: None,
+                                    batch_done: None,
                                 });
                             }
                         } else if !t.is_empty() {
@@ -2001,6 +2055,7 @@ fn parse_codex_stream_event(
                                 ok: None,
                                 usage: None,
                                 resumed: None,
+                                batch_done: None,
                             });
                         }
                     } else {
@@ -2016,6 +2071,7 @@ fn parse_codex_stream_event(
                                 ok: None,
                                 usage: None,
                                 resumed: None,
+                                batch_done: None,
                             });
                         }
                         let exit_ok = item
@@ -2041,6 +2097,7 @@ fn parse_codex_stream_event(
                             ok: Some(ok),
                             usage: None,
                             resumed: None,
+                            batch_done: None,
                         });
                         events.push(AgentStreamEvent {
                             kind: "refresh".into(),
@@ -2053,6 +2110,7 @@ fn parse_codex_stream_event(
                             ok: None,
                             usage: None,
                             resumed: None,
+                            batch_done: None,
                         });
                     }
                 }
@@ -2111,6 +2169,7 @@ fn parse_codex_stream_event(
                                 ok: None,
                                 usage: None,
                                 resumed: None,
+                                batch_done: None,
                             });
                         }
                     } else {
@@ -2126,6 +2185,7 @@ fn parse_codex_stream_event(
                                 ok: None,
                                 usage: None,
                                 resumed: None,
+                                batch_done: None,
                             });
                         }
                         events.push(AgentStreamEvent {
@@ -2139,6 +2199,7 @@ fn parse_codex_stream_event(
                             ok: Some(!is_failed),
                             usage: None,
                             resumed: None,
+                            batch_done: None,
                         });
                         events.push(AgentStreamEvent {
                             kind: "refresh".into(),
@@ -2151,6 +2212,7 @@ fn parse_codex_stream_event(
                             ok: None,
                             usage: None,
                             resumed: None,
+                            batch_done: None,
                         });
                     }
                 }
@@ -2179,6 +2241,7 @@ fn parse_codex_stream_event(
                                     ok: None,
                                     usage: None,
                                     resumed: None,
+                                    batch_done: None,
                                 });
                             }
                         }
@@ -2197,6 +2260,7 @@ fn parse_codex_stream_event(
                                     ok: None,
                                     usage: None,
                                     resumed: None,
+                                    batch_done: None,
                                 });
                             }
                         }
@@ -2230,6 +2294,7 @@ fn parse_codex_stream_event(
                             ok: Some(!is_err),
                             usage: None,
                             resumed: None,
+                            batch_done: None,
                         });
                         events.push(AgentStreamEvent {
                             kind: "refresh".into(),
@@ -2242,6 +2307,7 @@ fn parse_codex_stream_event(
                             ok: None,
                             usage: None,
                             resumed: None,
+                            batch_done: None,
                         });
                     }
                 }
@@ -2264,6 +2330,7 @@ fn parse_codex_stream_event(
                                 ok: None,
                                 usage: None,
                                 resumed: None,
+                                batch_done: None,
                             });
                         }
                     } else {
@@ -2279,6 +2346,7 @@ fn parse_codex_stream_event(
                                 ok: None,
                                 usage: None,
                                 resumed: None,
+                                batch_done: None,
                             });
                         }
                         events.push(AgentStreamEvent {
@@ -2292,6 +2360,7 @@ fn parse_codex_stream_event(
                             ok: Some(!is_failed),
                             usage: None,
                             resumed: None,
+                            batch_done: None,
                         });
                     }
                 }
@@ -2357,6 +2426,7 @@ fn parse_agent_stdout_line(
             ok: None,
             usage: None,
             resumed: None,
+            batch_done: None,
         });
         return events;
     }
@@ -2375,6 +2445,7 @@ fn parse_agent_stdout_line(
             ok: None,
             usage: None,
             resumed: None,
+            batch_done: None,
         });
         return events;
     };
@@ -2416,6 +2487,7 @@ fn parse_agent_stdout_line(
                     ok: None,
                     usage: None,
                     resumed: None,
+                    batch_done: None,
                 });
             } else if subtype == "compact_boundary" {
                 emit_agy_status(
@@ -2464,6 +2536,7 @@ fn parse_agent_stdout_line(
                                         ok: None,
                                         usage: None,
                                         resumed: None,
+                                        batch_done: None,
                                     });
                                 }
                                 "tool_use" => {
@@ -2509,6 +2582,7 @@ fn parse_agent_stdout_line(
                                             ok: None,
                                             usage: None,
                                             resumed: None,
+                                            batch_done: None,
                                         });
                                     }
                                 }
@@ -2576,6 +2650,7 @@ fn parse_agent_stdout_line(
                                     ok: Some(true),
                                     usage: None,
                                     resumed: None,
+                                    batch_done: None,
                                 });
                             }
                         }
@@ -2600,6 +2675,7 @@ fn parse_agent_stdout_line(
                                     ok: None,
                                     usage: None,
                                     resumed: None,
+                                    batch_done: None,
                                 });
                             }
                         }
@@ -2620,6 +2696,7 @@ fn parse_agent_stdout_line(
                                         ok: None,
                                         usage: None,
                                         resumed: None,
+                                        batch_done: None,
                                     });
                                 }
                             }
@@ -2642,10 +2719,14 @@ fn parse_agent_stdout_line(
                     }
                     saw_tool_result = true;
                     let is_err = block.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let batch = if is_err { batch_failure(block.get("content")) } else { None };
                     events.push(AgentStreamEvent {
                         kind: "tool_done".into(),
                         label: if is_err { "Tool finished with error".into() } else { "Step completed".into() },
-                        detail: tool_result_text(block.get("content")),
+                        detail: match &batch {
+                            Some((_, summary)) => Some(summary.clone()),
+                            None => tool_result_text(block.get("content")),
+                        },
                         tool_name: state.last_tool_name.clone(),
                         tool_id: block.get("tool_use_id").and_then(|v| v.as_str()).map(str::to_string),
                         elapsed_ms,
@@ -2653,6 +2734,7 @@ fn parse_agent_stdout_line(
                         ok: Some(!is_err),
                         usage: None,
                         resumed: None,
+                        batch_done: batch.map(|(done, _)| done),
                     });
                 }
                 if saw_tool_result {
@@ -2667,6 +2749,7 @@ fn parse_agent_stdout_line(
                         ok: None,
                         usage: None,
                         resumed: None,
+                        batch_done: None,
                     });
                 }
             }
@@ -2721,6 +2804,7 @@ fn parse_agent_stdout_line(
                 ok: Some(false),
                 usage: None,
                 resumed: None,
+                batch_done: None,
             });
         }
         // Fallback support for top-level tool_use / tool_result / text events (e.g. Agy variants)
@@ -2750,13 +2834,20 @@ fn parse_agent_stdout_line(
                     ok: None,
                     usage: None,
                     resumed: None,
+                    batch_done: None,
                 });
             }
         }
         "tool_result" => {
             let is_err = val.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false)
                 || val.get("status").and_then(|v| v.as_str()) == Some("error");
-            let detail = tool_result_text(val.get("output").or_else(|| val.get("content"))).or_else(|| {
+            let result_val = val.get("output").or_else(|| val.get("content"));
+            let batch = if is_err { batch_failure(result_val) } else { None };
+            let detail = match &batch {
+                Some((_, summary)) => Some(summary.clone()),
+                None => tool_result_text(result_val),
+            }
+            .or_else(|| {
                 val.get("error")
                     .and_then(|e| e.get("message").or(Some(e)))
                     .and_then(|m| m.as_str())
@@ -2781,6 +2872,7 @@ fn parse_agent_stdout_line(
                 ok: Some(!is_err),
                 usage: None,
                 resumed: None,
+                batch_done: batch.map(|(done, _)| done),
             });
             events.push(AgentStreamEvent {
                 kind: "refresh".into(),
@@ -2793,6 +2885,7 @@ fn parse_agent_stdout_line(
                 ok: None,
                 usage: None,
                 resumed: None,
+                batch_done: None,
             });
         }
         "text" => {
@@ -2815,6 +2908,7 @@ fn parse_agent_stdout_line(
                         ok: None,
                         usage: None,
                         resumed: None,
+                        batch_done: None,
                     });
                 }
             }
@@ -2823,6 +2917,88 @@ fn parse_agent_stdout_line(
     }
 
     events
+}
+
+/// A message typed while a run is working, and where to say whether it reached the agent.
+type SteerMsg = (String, tokio::sync::oneshot::Sender<bool>);
+
+/// Live runs that accept mid-run messages, keyed by project folder. Holds a run id so a run that ends
+/// never removes the entry of a newer run in the same project.
+fn steer_registry(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, (u64, tokio::sync::mpsc::UnboundedSender<SteerMsg>)>> {
+    static REG: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, (u64, tokio::sync::mpsc::UnboundedSender<SteerMsg>)>>,
+    > = std::sync::OnceLock::new();
+    REG.get_or_init(Default::default)
+}
+
+fn steer_key(project_dir: &Path) -> String {
+    let p = std::fs::canonicalize(project_dir).unwrap_or_else(|_| project_dir.to_path_buf());
+    p.to_string_lossy().trim_start_matches(r"\\?\").to_ascii_lowercase()
+}
+
+/// Removes the run's steering entry when the run ends, however it ends.
+struct SteerRegistration {
+    key: String,
+    id: u64,
+}
+
+impl Drop for SteerRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut reg) = steer_registry().lock() {
+            if reg.get(&self.key).map(|(id, _)| *id) == Some(self.id) {
+                reg.remove(&self.key);
+            }
+        }
+    }
+}
+
+fn register_steering(project_dir: &Path) -> (SteerRegistration, tokio::sync::mpsc::UnboundedReceiver<SteerMsg>) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let key = steer_key(project_dir);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    if let Ok(mut reg) = steer_registry().lock() {
+        reg.insert(key.clone(), (id, tx));
+    }
+    (SteerRegistration { key, id }, rx)
+}
+
+/// Send a message into the project's running director turn. The agent reads it at its next step,
+/// without stopping. False when nothing is running, the agent can't take mid-run messages (only Claude
+/// Code can), or the turn has already finished; then queue it as the next message instead.
+pub async fn steer_agent(project_dir: &Path, text: &str) -> bool {
+    let sender = steer_registry()
+        .lock()
+        .ok()
+        .and_then(|reg| reg.get(&steer_key(project_dir)).map(|(_, tx)| tx.clone()));
+    let Some(sender) = sender else { return false };
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    if sender.send((text.to_string(), ack_tx)).is_err() {
+        return false;
+    }
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(10), ack_rx).await,
+        Ok(Ok(true))
+    )
+}
+
+fn is_result_line(line: &str) -> bool {
+    line.contains("\"result\"")
+        && serde_json::from_str::<serde_json::Value>(line)
+            .map(|v| v.get("type").and_then(|t| t.as_str()) == Some("result"))
+            .unwrap_or(false)
+}
+
+/// One stream-json user message line for Claude Code's `--input-format stream-json`.
+fn claude_user_line(text: &str) -> String {
+    let mut line = serde_json::json!({
+        "type": "user",
+        "message": { "role": "user", "content": text }
+    })
+    .to_string();
+    line.push('\n');
+    line
 }
 
 /// Stream a local CLI AI Director turn in real time over an `mpsc` channel, supporting instant cancellation.
@@ -2952,6 +3128,7 @@ pub async fn stream_cli_agent_turn_resumable(
                 ok: None,
                 usage: None,
                 resumed: Some(false),
+                batch_done: None,
             })
             .await;
     }
@@ -3001,6 +3178,7 @@ async fn emit_done_event(tx: &tokio::sync::mpsc::Sender<AgentStreamEvent>, turn:
             ok: Some(turn.ok),
             usage: turn.usage.clone(),
             resumed: Some(turn.resumed),
+            batch_done: None,
         })
         .await;
 }
@@ -3058,6 +3236,7 @@ async fn run_stream_once(
             ok: None,
             usage: None,
             resumed: Some(resumed),
+            batch_done: None,
         })
         .await;
 
@@ -3085,13 +3264,15 @@ async fn run_stream_once(
             } else {
                 c.args(["--permission-mode", "acceptEdits"]);
             }
+            // The prompt goes in on stdin, which stays open so messages typed mid-run reach Claude at its next step.
             c.args([
                 "--output-format",
                 "stream-json",
                 "--verbose",
                 "--include-partial-messages",
+                "--input-format",
+                "stream-json",
                 "-p",
-                &effective_prompt,
             ]);
             c
         }
@@ -3158,9 +3339,10 @@ async fn run_stream_once(
 
     configure_cli_env_and_flags(&mut cmd);
 
+    let steerable = driver == "claude";
     let mut child = cmd
         .current_dir(&clean_dir)
-        .stdin(if stdin_prompt.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if stdin_prompt.is_some() || steerable { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -3168,6 +3350,18 @@ async fn run_stream_once(
             provider: driver.to_string(),
             message: format!("Failed to spawn local CLI '{driver}': {e}"),
         })?;
+
+    // Claude: write the prompt and keep stdin open for mid-run messages until the turn's result arrives.
+    let mut steer_stdin = None;
+    let mut steering = None;
+    if steerable {
+        if let Some(mut pipe) = child.stdin.take() {
+            if pipe.write_all(claude_user_line(&effective_prompt).as_bytes()).await.is_ok() && pipe.flush().await.is_ok() {
+                steer_stdin = Some(pipe);
+                steering = Some(register_steering(project_dir));
+            }
+        }
+    }
 
     if let (Some(prompt_txt), Some(mut stdin_pipe)) = (stdin_prompt, child.stdin.take()) {
         let bytes = prompt_txt.as_bytes().to_vec();
@@ -3241,6 +3435,7 @@ async fn run_stream_once(
                         ok: Some(false),
                         usage: None,
                         resumed: Some(resumed),
+                        batch_done: None,
                     })
                     .await;
                 break;
@@ -3266,11 +3461,41 @@ async fn run_stream_once(
                                     ok: None,
                                     usage: None,
                                     resumed: Some(resumed),
+                                    batch_done: None,
                                 })
                                 .await;
                         }
                     }
                     None => stderr_open = false,
+                }
+            }
+            msg = async { steering.as_mut().unwrap().1.recv().await }, if steering.is_some() && steer_stdin.is_some() => {
+                if let Some((text, ack)) = msg {
+                    let written = match steer_stdin.as_mut() {
+                        Some(pipe) => {
+                            pipe.write_all(claude_user_line(&text).as_bytes()).await.is_ok() && pipe.flush().await.is_ok()
+                        }
+                        None => false,
+                    };
+                    let _ = ack.send(written);
+                    if written {
+                        last_activity = Instant::now();
+                        let _ = tx
+                            .send(AgentStreamEvent {
+                                kind: "steer".into(),
+                                label: text,
+                                detail: None,
+                                tool_name: None,
+                                tool_id: None,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                                output: None,
+                                ok: None,
+                                usage: None,
+                                resumed: Some(resumed),
+                                batch_done: None,
+                            })
+                            .await;
+                    }
                 }
             }
             _ = heartbeat.tick() => {
@@ -3288,6 +3513,7 @@ async fn run_stream_once(
                             ok: None,
                             usage: None,
                             resumed: Some(resumed),
+                            batch_done: None,
                         })
                         .await;
                 }
@@ -3297,6 +3523,17 @@ async fn run_stream_once(
                     Ok(Some(line)) => {
                         let elapsed = started.elapsed().as_millis() as u64;
                         let events = parse_agent_stdout_line(&line, is_stream_json, elapsed, &mut parse_state);
+                        // The turn is over: close stdin so Claude exits; later messages are queued instead.
+                        if steer_stdin.is_some() && is_result_line(&line) {
+                            steer_stdin = None;
+                            if let Some((_, rx)) = steering.as_mut() {
+                                rx.close();
+                                while let Ok((_, ack)) = rx.try_recv() {
+                                    let _ = ack.send(false);
+                                }
+                            }
+                            steering = None;
+                        }
                         if !events.is_empty() {
                             last_activity = Instant::now();
                             for ev in events {
@@ -3365,6 +3602,46 @@ async fn run_stream_once(
 
 #[cfg(test)]
 mod tests {
+
+    /// Live check against the real Claude Code CLI (costs a few Haiku tokens):
+    /// `cargo test -p vh-core steers_a_live_claude_run -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn steers_a_live_claude_run() {
+        let root = std::env::temp_dir().join(format!("cutroom_steer_{}", std::process::id()));
+        let proj = root.join("projects").join("steer");
+        std::fs::create_dir_all(proj.join(".vh-cache")).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(512);
+        let (_cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        let proj_bg = proj.clone();
+        let steer = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+            steer_agent(&proj_bg, "Also end your final reply with the word BANANA.").await
+        });
+        let run = stream_cli_agent_turn_resumable(
+            "claude",
+            &proj,
+            &root,
+            "Use Bash to run `sleep 10 && echo first`, then `sleep 10 && echo second`, one after the other. Then reply in one line.",
+            "Use Bash to run `sleep 10 && echo first`, then `sleep 10 && echo second`, one after the other. Then reply in one line.",
+            "full-access",
+            AgentRunOptions { model: Some("haiku".into()), effort: None },
+            tx,
+            cancel_rx,
+        );
+        let turn = run.await.unwrap();
+        let delivered = steer.await.unwrap();
+        let mut kinds = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            kinds.push(ev.kind.clone());
+        }
+        println!("delivered={delivered} ok={} output={:?}", turn.ok, turn.output);
+        assert!(delivered, "steer was not accepted");
+        assert!(kinds.iter().any(|k| k == "steer"));
+        assert!(turn.output.contains("BANANA"), "reply ignored the steer: {}", turn.output);
+        assert!(!steer_agent(&proj, "after the end").await, "finished runs must refuse steering");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn describes_preview_and_draft_ops() {
@@ -3529,7 +3806,26 @@ mod tests {
         assert_eq!(evs[0].detail.as_deref(), Some("saved assets/pole.png"));
         assert_eq!(evs[1].tool_id.as_deref(), Some("tu_1"));
         assert_eq!(evs[1].ok, Some(false));
+        assert_eq!(evs[1].batch_done, None);
         assert_eq!(evs[2].kind, "refresh");
+
+        let batch_err = serde_json::json!({
+            "ok": false, "failed": "read_skill", "error": "Invalid skill name: ''",
+            "finished": [{ "op": "list_project_state", "result": { "raw": ["a.mov"] } }, { "op": "review_takes", "result": {} }],
+            "not_run": ["read_skill"]
+        });
+        let done = serde_json::json!({
+            "type": "user",
+            "message": { "content": [
+                { "type": "tool_result", "tool_use_id": "tu_3", "is_error": true, "content": [{ "type": "text", "text": batch_err.to_string() }] }
+            ]}
+        });
+        let evs = parse_agent_stdout_line(&done.to_string(), true, 30, &mut st);
+        assert_eq!(evs[0].batch_done, Some(2));
+        assert_eq!(
+            evs[0].detail.as_deref(),
+            Some("read_skill failed: Invalid skill name: ''\nFinished before it: list_project_state, review_takes\nNot run: read_skill")
+        );
     }
 
     #[test]

@@ -370,13 +370,16 @@ export interface AgentActivityStep {
   id: string;
   /** "note" = narration between tool calls; "thought" = collapsible reasoning block; default is a tool call. */
   kind?: "tool" | "note" | "thought";
+  /** A note that is a message the user sent while the run was working. */
+  steer?: boolean;
   label: string;
   /** Tool input (command, arguments, path) or reasoning text for "thought" steps. */
   detail?: string;
   /** Tool result text. */
   output?: string;
   tool_id?: string;
-  status: "running" | "done" | "error";
+  /** "skipped": a later op in a batch that stopped at an earlier op's error, so it never ran. */
+  status: "running" | "done" | "error" | "skipped";
   started_ms?: number;
   elapsed_ms?: number;
   /** Live sub-step of a long op, e.g. "Rendering type card (3 of 10)". */
@@ -423,7 +426,7 @@ export interface RunOutput {
 }
 
 export interface AgentStreamEvent {
-  kind: "status" | "thinking" | "tool_start" | "tool_done" | "text" | "refresh" | "progress" | "metrics" | "done" | "error";
+  kind: "status" | "thinking" | "tool_start" | "tool_done" | "text" | "steer" | "refresh" | "progress" | "metrics" | "done" | "error";
   label: string;
   detail?: string;
   tool_name?: string;
@@ -433,6 +436,8 @@ export interface AgentStreamEvent {
   ok?: boolean;
   usage?: AgentUsage;
   resumed?: boolean;
+  /** Failed batched tool call: how many of its ops finished before the one that failed. */
+  batch_done?: number;
 }
 
 export interface ChatMsg {

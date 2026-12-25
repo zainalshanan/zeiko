@@ -10,6 +10,8 @@ Cutroom extends the director; it never limits it. Edit directly with ffmpeg, Pyt
 
 Users tag each file in `raw/` as `a-roll` (main footage), `b-roll` (cutaways), `reference` (study its style and match it, never cut it in) or `auto` (director decides; tag it with `set_media_role`). Every turn's prompt starts with a `PROJECT MEDIA` list of these tags, and `list_project_state` returns them as `media_roles`.
 
+Code, documents and uploaded folders land in `context/` with their folder layout (never media). A message can also name a linked folder by absolute path (e.g. a client's website code): read and edit it in place. Messages tagged as sent mid-run arrive at your next step; fold them into the current job.
+
 ## MCP Code Mode Tools (`cutroom`)
 
 1. **`cutroom_search`** — Discover all ops, caption/FX/color/layout presets, and swappable providers.

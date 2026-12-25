@@ -7,7 +7,11 @@ import {
   FolderOpen,
   Keyboard,
   Loader2,
+  Maximize2,
+  Minimize2,
   Minus,
+  PanelLeft,
+  PanelRight,
   Redo2,
   Sparkles,
   Square,
@@ -193,6 +197,14 @@ function mergeRawWithAudioFiles(
   return out;
 }
 
+
+const DIRECTOR_MIN_W = 340;
+const DIRECTOR_MAX_W = 760;
+const DIRECTOR_DEFAULT_W = 440;
+/** Keep the director column wide enough to read and the stage wide enough to watch. */
+const clampDirectorWidth = (w: number) =>
+  Math.round(Math.min(Math.min(DIRECTOR_MAX_W, window.innerWidth * 0.5), Math.max(DIRECTOR_MIN_W, w)));
+
 export const App: React.FC = () => {
   const [workspace, setWorkspace] = useState<WorkspaceMode>("edit");
   const [stageMode, setStageMode] = useState<StageMode>("rendered");
@@ -231,7 +243,23 @@ export const App: React.FC = () => {
   );
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("ai");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readPref("cutroom.sidebar", "open") === "collapsed");
-  const [rightTab, setRightTab] = useState<"director" | "media">("director");
+  // Layout: the Director is its own column; Media is a panel on the right that can be hidden.
+  const [mediaOpen, setMediaOpen] = useState(() =>
+    readPref("cutroom.mediaPanel", window.innerWidth >= 1500 ? "open" : "closed") === "open"
+  );
+  const [directorWidth, setDirectorWidth] = useState(() =>
+    clampDirectorWidth(Number(readPref("cutroom.directorWidth", String(DIRECTOR_DEFAULT_W))) || DIRECTOR_DEFAULT_W)
+  );
+  const directorWidthRef = useRef(directorWidth);
+  const [directorDragging, setDirectorDragging] = useState(false);
+  /** Which side of the stage the Director sits on; Media takes the other side. */
+  const [directorSide, setDirectorSide] = useState<"left" | "right">(() =>
+    readPref<"left" | "right">("cutroom.directorSide", "left") === "right" ? "right" : "left"
+  );
+  /** null = automatic: the conversation fills the screen until the project has something to edit. */
+  const [directorFocus, setDirectorFocus] = useState<boolean | null>(null);
+  /** Project whose chat history has arrived; until then an open project isn't judged blank (no layout flash). */
+  const [historyLoadedFor, setHistoryLoadedFor] = useState("");
   const [projectDetails, setProjectDetails] = useState<ProjectSummary[]>([]);
   const [requestedRecMode, setRequestedRecMode] = useState<RecMode | null>(null);
   const [runningProjects, setRunningProjects] = useState<string[]>([]);
@@ -602,7 +630,6 @@ export const App: React.FC = () => {
 
   const handlePinToDirector = (pin: DirectorContextPin) => {
     setDirectorPin(pin);
-    setRightTab("director");
     setFocusComposerSeq((s) => s + 1);
   };
 
@@ -968,6 +995,8 @@ export const App: React.FC = () => {
       setProjectStyleState(readProjectStyle(activeName));
       setDirectorPin(null);
       setMessages([]);
+      setHistoryLoadedFor("");
+      setDirectorFocus(null);
       setRawFiles([]);
       setProject(null);
       setLiveSteps([]);
@@ -1003,9 +1032,10 @@ export const App: React.FC = () => {
           if (activeNameRef.current !== activeName) return;
           const hist = Array.isArray(data?.messages) ? (data.messages as ChatMsg[]) : [];
           setMessages(hist);
+          setHistoryLoadedFor(activeName);
           void attachToRun(activeName);
         })
-        .catch(() => {});
+        .catch(() => setHistoryLoadedFor(activeName));
     }
   }, [activeName]);
 
@@ -1525,6 +1555,27 @@ export const App: React.FC = () => {
     return saved;
   };
 
+  /** Send a message into the running turn. Agents that can't take one mid-run get it queued instead. */
+  const handleSteerPrompt = async (text: string): Promise<boolean> => {
+    if (!activeName) return false;
+    let delivered = false;
+    try {
+      const res = await fetch(`${API}/api/projects/${encodeURIComponent(activeName)}/agent/steer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      delivered = res.ok && Boolean((await res.json()).delivered);
+    } catch {
+      delivered = false;
+    }
+    if (!delivered) {
+      setQueuedPrompts((prev) => [...prev, text]);
+      notify("This agent can't read messages mid-run, so it's queued and sent when this run finishes.");
+    }
+    return delivered;
+  };
+
   const handleSetMediaRole = async (file: string, role: MediaRole) => {
     if (!activeName) return;
     setRawFiles((prev) => prev.map((f) => (f.name === file ? { ...f, role } : f)));
@@ -1767,6 +1818,23 @@ export const App: React.FC = () => {
             if (target === -1) return prev;
             // One tool_use can expand into several labelled steps (batched Cutroom ops); close them all.
             const targetToolId = prev[target].tool_id;
+            const batchIdx = targetToolId
+              ? prev.flatMap((s, idx) => (s.tool_id === targetToolId && s.status === "running" ? [idx] : []))
+              : [];
+            if (ev.ok === false && ev.batch_done !== undefined && batchIdx.length > 1) {
+              // The batch stopped part way: ops before the failure finished, ops after it never ran.
+              const failedAt = Math.min(ev.batch_done, batchIdx.length - 1);
+              return prev.map((s, idx) => {
+                const k = batchIdx.indexOf(idx);
+                if (k === -1) return s;
+                return {
+                  ...s,
+                  status: k < failedAt ? ("done" as const) : k === failedAt ? ("error" as const) : ("skipped" as const),
+                  elapsed_ms: ev.elapsed_ms ?? s.elapsed_ms,
+                  output: k === failedAt ? ev.detail ?? s.output : s.output,
+                };
+              });
+            }
             return prev.map((s, idx) =>
               idx === target || (targetToolId && s.tool_id === targetToolId && s.status === "running")
                 ? {
@@ -1802,6 +1870,24 @@ export const App: React.FC = () => {
             if (!nextSteps.some((s) => s.status === "running")) {
               setLiveStatus("Thinking…");
             }
+          }
+          break;
+        }
+        case "steer": {
+          // A message the user sent mid-run reached the agent; show it where it was picked up.
+          const text = (ev.label || "").trim();
+          if (text) {
+            updateSteps((prev) => [
+              ...closeOpenThought(prev, ev.elapsed_ms),
+              {
+                id: `steer-${++st.stepCounter}-${Date.now()}`,
+                kind: "note" as const,
+                steer: true,
+                label: text,
+                status: "done" as const,
+                elapsed_ms: ev.elapsed_ms,
+              },
+            ]);
           }
           break;
         }
@@ -2211,8 +2297,7 @@ export const App: React.FC = () => {
       setView("project");
       setWorkspace(kind.startStep);
       setRequestedRecMode(kind.recorderMode ?? null);
-      setRightTab("director");
-      if (kind.stageMode) window.setTimeout(() => setStageMode(kind.stageMode!), 50);
+        if (kind.stageMode) window.setTimeout(() => setStageMode(kind.stageMode!), 50);
       if (kind.id === "style" && !hadStyle) setShowStyleGallery(true);
       notify(`Created ${name}`);
       return true;
@@ -2239,7 +2324,6 @@ export const App: React.FC = () => {
     changeProjectStyle({ packs: [], recipe });
     // Someone about to record stays on Capture; the style is waiting in Studio.
     if (planFirst) setWorkspace("edit");
-    setRightTab("director");
     if (planFirst) suggestMessage(PLAN_PROMPT);
     else if (!chatInput.trim()) suggestMessage(STYLE_START_TEXT);
     // In Studio the composer shows the style; on Capture nothing else would confirm it.
@@ -2414,7 +2498,6 @@ export const App: React.FC = () => {
     setPendingPrompt({ project, text });
     if (project !== activeName) openProject(project);
     setWorkspace("edit");
-    setRightTab("director");
   };
 
   // Send a queued prompt once its project is open, its history has loaded and the director is free.
@@ -2502,6 +2585,55 @@ export const App: React.FC = () => {
       )}
     </button>
   );
+
+  const hasEditMaterial =
+    rawFiles.some((f) => f.role !== "reference") || (project?.transcript?.words.length ?? 0) > 0;
+  // A brand-new project has nothing to show on the stage yet, so the conversation takes the screen.
+  const projectIsBlank =
+    project !== null &&
+    historyLoadedFor === activeName &&
+    !hasEditMaterial &&
+    renderFiles.length === 0 &&
+    messages.length === 0 &&
+    !chatBusy &&
+    !mediaUploading;
+  const directorFocused = directorFocus ?? projectIsBlank;
+
+  const setMediaPanel = (open: boolean) => {
+    setMediaOpen(open);
+    writePref("cutroom.mediaPanel", open ? "open" : "closed");
+  };
+  function openMediaPanel() {
+    setDirectorFocus(false);
+    setMediaPanel(true);
+  }
+  const setDirectorWidthPref = (w: number) => {
+    const next = clampDirectorWidth(w);
+    directorWidthRef.current = next;
+    setDirectorWidth(next);
+    return next;
+  };
+  const startDirectorResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const handle = e.currentTarget;
+    const startX = e.clientX;
+    const startW = directorWidthRef.current;
+    handle.setPointerCapture(e.pointerId);
+    setDirectorDragging(true);
+    // Dragging away from the Director's own side widens it.
+    const sign = directorSide === "left" ? 1 : -1;
+    const move = (ev: PointerEvent) => setDirectorWidthPref(startW + sign * (ev.clientX - startX));
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+      setDirectorDragging(false);
+      writePref("cutroom.directorWidth", String(directorWidthRef.current));
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  };
 
   const STEPS: Array<{ id: typeof workspace; label: string }> = [
     { id: "record", label: "Capture" },
@@ -2599,6 +2731,16 @@ export const App: React.FC = () => {
                 {workspace === "edit" && (
                   <>
                     <span className="topbar-divider" />
+                    <button
+                      type="button"
+                      className={`btn ${mediaOpen && !directorFocused ? "is-active" : ""}`}
+                      aria-pressed={mediaOpen && !directorFocused}
+                      onClick={() => (mediaOpen && !directorFocused ? setMediaPanel(false) : openMediaPanel())}
+                      title="Your files, tagged as A-roll, B-roll or reference"
+                    >
+                      <FolderOpen size={14} /> Media
+                      {rawFiles.length > 0 && <span className="btn-count">{rawFiles.length}</span>}
+                    </button>
                     {renderButton}
                     <button
                       type="button"
@@ -2670,8 +2812,7 @@ export const App: React.FC = () => {
                   className="btn"
                   onClick={() => {
                     setWorkspace("edit");
-                    setRightTab("director");
-                    suggestMessage(
+                                    suggestMessage(
                       "Help me research and write a tight, spoken-word script for this project and save it to script.md so I can read it on the teleprompter."
                     );
                   }}
@@ -2715,8 +2856,7 @@ export const App: React.FC = () => {
                   handleUpdateEditPlan({ source_file: fname }, true);
                   setWorkspace("edit");
                   setStageMode("rendered");
-                  setRightTab("director");
-                  if (autoTranscribeOnRecord) {
+                                if (autoTranscribeOnRecord) {
                     void handleExtractSubtitles(fname);
                   }
                 }}
@@ -2726,8 +2866,140 @@ export const App: React.FC = () => {
             </div>
           </>
         ) : (
-          <div className="edit-workspace">
-            <div className="edit-stage-col">
+          <div
+            className={`edit-workspace ${directorFocused ? "is-director-focus" : ""} ${
+              directorSide === "right" ? "director-right" : ""
+            }`}
+          >
+            <aside
+              className={`director-col ${directorFocused ? "is-focus" : ""}`}
+              style={directorFocused ? undefined : { width: directorWidth }}
+              aria-label="Director"
+            >
+              <div className="director-col-head">
+                <span className="director-col-title">
+                  <Bot size={15} /> Director
+                  {chatBusy && <span className="status-dot busy" />}
+                </span>
+                <span className="spacer" />
+                {messages.length > 0 && (
+                  <button
+                    type="button"
+                    className="icon-btn sm"
+                    disabled={chatBusy}
+                    onClick={() => void handleNewConversation()}
+                    title="New conversation"
+                    aria-label="New conversation"
+                  >
+                    <SquarePen size={15} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  onClick={() => setDirectorFocus(!directorFocused)}
+                  title={directorFocused ? "Show the video and timeline" : "Focus on the conversation"}
+                  aria-label={directorFocused ? "Show the video and timeline" : "Focus on the conversation"}
+                >
+                  {directorFocused ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                </button>
+                {!directorFocused && (
+                  <button
+                    type="button"
+                    className="icon-btn sm"
+                    onClick={() => {
+                      const next = directorSide === "left" ? "right" : "left";
+                      setDirectorSide(next);
+                      writePref("cutroom.directorSide", next);
+                    }}
+                    title={directorSide === "left" ? "Move the director to the right" : "Move the director to the left"}
+                    aria-label={directorSide === "left" ? "Move the director to the right" : "Move the director to the left"}
+                  >
+                    {directorSide === "left" ? <PanelRight size={15} /> : <PanelLeft size={15} />}
+                  </button>
+                )}
+              </div>
+              <div className="director-col-body">
+                <AiDirectorRail
+                  key={activeName}
+                  apiBase={API}
+                  projectName={activeName}
+                  agents={agents}
+                  activeAgent={activeAgent}
+                  onChangeAgent={setActiveAgent}
+                  selectedModel={agentModels[activeAgent] || ""}
+                  onChangeModel={(m) => {
+                    setAgentModels((prev) => ({ ...prev, [activeAgent]: m }));
+                    writePref(`cutroom.agentModel.${activeAgent}`, m);
+                  }}
+                  selectedEffort={agentEfforts[activeAgent] || ""}
+                  onChangeEffort={(ef) => {
+                    setAgentEfforts((prev) => ({ ...prev, [activeAgent]: ef }));
+                    writePref(`cutroom.agentEffort.${activeAgent}`, ef);
+                  }}
+                  permissionMode={agentPermissionMode}
+                  onTogglePermissionMode={() =>
+                    changePermissionMode(agentPermissionMode === "full-access" ? "supervised" : "full-access")
+                  }
+                  messages={messages}
+                  chatInput={chatInput}
+                  onChangeChatInput={setChatInput}
+                  chatBusy={chatBusy}
+                  liveDriver={liveDriver}
+                  liveSteps={liveSteps}
+                  liveStatus={liveStatus}
+                  liveElapsedSec={liveElapsedSec}
+                  queuedPrompts={queuedPrompts}
+                  onQueuePrompt={(text) => setQueuedPrompts((prev) => [...prev, text])}
+                  onSteerPrompt={handleSteerPrompt}
+                  onRemoveQueuedPrompt={(idx) =>
+                    setQueuedPrompts((prev) => prev.filter((_, i) => i !== idx))
+                  }
+                  onRestoreCheckpoint={(cpId) => void handleRestoreCheckpoint(cpId)}
+                  onCancelAgent={handleCancelAgent}
+                  onSendPrompt={handleSendAgent}
+                  projectStyle={projectStyle}
+                  onChangeProjectStyle={changeProjectStyle}
+                  hasMaterial={hasEditMaterial}
+                  mediaUploading={mediaUploading}
+                  onNotify={notify}
+                  onOpenMedia={openMediaPanel}
+                  onUploadFiles={handleUploadFilesForChat}
+                  onSetMediaRole={handleSetMediaRole}
+                  onOpenStyles={() => setShowStyleGallery(true)}
+                  onOpenAiSettings={() => openSettings("ai")}
+                  onRefreshAgents={() => refreshAgents(true)}
+                  onPreviewFile={(path, line) => setPreviewFile({ path, line })}
+                  onRevealPath={(path) => void handleOpenLocalPath(path, "reveal")}
+                  onOpenPath={(path) => void handleOpenLocalPath(path, "open")}
+                  onCopyPath={(path) => void handleCopyLocalPath(path)}
+                  directorPin={directorPin}
+                  onClearDirectorPin={() => setDirectorPin(null)}
+                  focusComposerSeq={focusComposerSeq}
+                />
+              </div>
+            </aside>
+            <div
+              className={`col-resizer ${directorDragging ? "is-dragging" : ""}`}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize the director"
+              aria-valuenow={directorWidth}
+              aria-valuemin={DIRECTOR_MIN_W}
+              aria-valuemax={DIRECTOR_MAX_W}
+              tabIndex={0}
+              title="Drag to resize. Double-click to reset."
+              onPointerDown={startDirectorResize}
+              onDoubleClick={() => writePref("cutroom.directorWidth", String(setDirectorWidthPref(DIRECTOR_DEFAULT_W)))}
+              onKeyDown={(e) => {
+                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                e.preventDefault();
+                const outward = (e.key === "ArrowRight") === (directorSide === "left");
+                const w = setDirectorWidthPref(directorWidthRef.current + (outward ? 24 : -24));
+                writePref("cutroom.directorWidth", String(w));
+              }}
+            />
+            <div className="edit-stage-col" aria-hidden={directorFocused || undefined}>
               <div className="stage-zone">
                 <StageViewport
                   stageMode={stageMode}
@@ -2808,123 +3080,42 @@ export const App: React.FC = () => {
               />
             </div>
 
-            <aside className="right-panel">
-              <div className="right-panel-tabs" role="tablist" aria-label="Side panel">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={rightTab === "director"}
-                  className={`panel-tab ${rightTab === "director" ? "active" : ""}`}
-                  onClick={() => setRightTab("director")}
-                >
-                  <Bot size={15} /> Director
-                  {chatBusy && <span className="status-dot busy" />}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={rightTab === "media"}
-                  className={`panel-tab ${rightTab === "media" ? "active" : ""}`}
-                  onClick={() => setRightTab("media")}
-                  title="Your files, tagged as A-roll, B-roll or reference"
-                >
-                  <FolderOpen size={15} /> Media
-                </button>
-                <span className="spacer" />
-                {rightTab === "director" && messages.length > 0 && (
+            {mediaOpen && (
+              <aside className="media-col" aria-label="Media">
+                <div className="right-panel-tabs">
+                  <span className="panel-title">
+                    <FolderOpen size={15} /> Media
+                  </span>
+                  <span className="spacer" />
                   <button
                     type="button"
                     className="icon-btn sm"
-                    disabled={chatBusy}
-                    onClick={() => void handleNewConversation()}
-                    title="New conversation"
-                    aria-label="New conversation"
+                    onClick={() => setMediaPanel(false)}
+                    title="Hide media"
+                    aria-label="Hide media"
                   >
-                    <SquarePen size={15} />
+                    <X size={15} />
                   </button>
-                )}
-              </div>
-              <div className="right-panel-body" style={{ display: rightTab === "director" ? "flex" : "none" }}>
-                <AiDirectorRail
-                  key={activeName}
-                  apiBase={API}
-                  projectName={activeName}
-                  agents={agents}
-                  activeAgent={activeAgent}
-                  onChangeAgent={setActiveAgent}
-                  selectedModel={agentModels[activeAgent] || ""}
-                  onChangeModel={(m) => {
-                    setAgentModels((prev) => ({ ...prev, [activeAgent]: m }));
-                    writePref(`cutroom.agentModel.${activeAgent}`, m);
-                  }}
-                  selectedEffort={agentEfforts[activeAgent] || ""}
-                  onChangeEffort={(ef) => {
-                    setAgentEfforts((prev) => ({ ...prev, [activeAgent]: ef }));
-                    writePref(`cutroom.agentEffort.${activeAgent}`, ef);
-                  }}
-                  permissionMode={agentPermissionMode}
-                  onTogglePermissionMode={() =>
-                    changePermissionMode(agentPermissionMode === "full-access" ? "supervised" : "full-access")
-                  }
-                  messages={messages}
-                  chatInput={chatInput}
-                  onChangeChatInput={setChatInput}
-                  chatBusy={chatBusy}
-                  liveDriver={liveDriver}
-                  liveSteps={liveSteps}
-                  liveStatus={liveStatus}
-                  liveElapsedSec={liveElapsedSec}
-                  queuedPrompts={queuedPrompts}
-                  onQueuePrompt={(text) => setQueuedPrompts((prev) => [...prev, text])}
-                  onRemoveQueuedPrompt={(idx) =>
-                    setQueuedPrompts((prev) => prev.filter((_, i) => i !== idx))
-                  }
-                  onRestoreCheckpoint={(cpId) => void handleRestoreCheckpoint(cpId)}
-                  onCancelAgent={handleCancelAgent}
-                  onSendPrompt={handleSendAgent}
-                  projectStyle={projectStyle}
-                  onChangeProjectStyle={changeProjectStyle}
-                  hasMaterial={
-                    rawFiles.some((f) => f.role !== "reference") || (project?.transcript?.words.length ?? 0) > 0
-                  }
-                  mediaUploading={mediaUploading}
-                  onNotify={notify}
-                  onOpenMedia={() => setRightTab("media")}
-                  onUploadFiles={handleUploadFilesForChat}
-                  onSetMediaRole={handleSetMediaRole}
-                  onOpenStyles={() => setShowStyleGallery(true)}
-                  onOpenAiSettings={() => openSettings("ai")}
-                  onRefreshAgents={() => refreshAgents(true)}
-                  onPreviewFile={(path, line) => setPreviewFile({ path, line })}
-                  onRevealPath={(path) => void handleOpenLocalPath(path, "reveal")}
-                  onOpenPath={(path) => void handleOpenLocalPath(path, "open")}
-                  onCopyPath={(path) => void handleCopyLocalPath(path)}
-                  directorPin={directorPin}
-                  onClearDirectorPin={() => setDirectorPin(null)}
-                  focusComposerSeq={focusComposerSeq}
-                />
-              </div>
-              {rightTab === "media" && (
-                <div className="right-panel-body">
-                  <MediaBin
-                    apiBase={API}
-                    files={rawFiles}
-                    selectedSource={selectedSourceFile}
-                    onSetRole={handleSetMediaRole}
-                    onUseAsMain={(f) => {
-                      setSelectedSourceFile(f.name);
-                      setSelectedVideoUrl(f.url);
-                      handleUpdateEditPlan({ source_file: f.name }, true);
-                    }}
-                    onUpload={(files, role) => handleUploadFilesForChat(files, role)}
-                    onAskDirector={(prompt) => {
-                      setRightTab("director");
-                      suggestMessage(prompt);
-                    }}
-                  />
                 </div>
-              )}
-            </aside>
+                <div className="right-panel-body">
+                <MediaBin
+                  apiBase={API}
+                  files={rawFiles}
+                  selectedSource={selectedSourceFile}
+                  onSetRole={handleSetMediaRole}
+                  onUseAsMain={(f) => {
+                    setSelectedSourceFile(f.name);
+                    setSelectedVideoUrl(f.url);
+                    handleUpdateEditPlan({ source_file: f.name }, true);
+                  }}
+                  onUpload={(files, role) => handleUploadFilesForChat(files, role)}
+                  onAskDirector={(prompt) => {
+                    suggestMessage(prompt);
+                  }}
+                />
+                </div>
+              </aside>
+            )}
           </div>
         )}
       </main>
