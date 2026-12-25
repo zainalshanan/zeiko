@@ -7,7 +7,7 @@ best_for: High-energy talking-head clips, podcast highlights, editorial commenta
 
 # Papercut Collage (Graph-Paper & Dark-Grid Kinetic Style)
 
-A dense, print-editorial kinetic collage style built for Cutroom (`hyperframes` + `html-gsap`). The speaker sits in a clean 16:9 composition (delivered full-frame for `16:9` or centered as a `1080x608` horizontal band at `y=656` on a matte black `9:16` reel—never awkwardly center-cropped). Every ~1.2 seconds, the edit cuts away to tactile off-white graph-paper cards or dark grid cards packed with archival imagery, one-word-at-a-time speech-locked typography, and synthesized percussion SFX.
+A dense, print-editorial kinetic collage style built for Zeiko (`hyperframes` + `html-gsap`). The speaker sits in a clean 16:9 composition (delivered full-frame for `16:9` or centered as a `1080x608` horizontal band at `y=656` on a matte black `9:16` reel—never awkwardly center-cropped). Every ~1.2 seconds, the edit cuts away to tactile off-white graph-paper cards or dark grid cards packed with archival imagery, one-word-at-a-time speech-locked typography, and synthesized percussion SFX.
 
 ---
 
@@ -23,7 +23,7 @@ A dense, print-editorial kinetic collage style built for Cutroom (`hyperframes` 
 
 ---
 
-## 2. Cutroom Pipeline & Workflow
+## 2. Zeiko Pipeline & Workflow
 
 1. **Voice & Word Timings First:** Extract word-level timestamps (`words.json`) before building cards. Anchor every word pop, sticker land, and card swap to exact `word_id` onsets.
 2. **Speaker Framing & Grade:**

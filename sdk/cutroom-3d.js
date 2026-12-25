@@ -1,12 +1,12 @@
 /**
- * Cutroom 3D & Device Mockup Helper (sdk/cutroom-3d.js)
+ * Zeiko 3D & Device Mockup Helper (sdk/cutroom-3d.js)
  * 1. Deterministic `mountThreeScene` bridge so Three.js WebGL scenes NEVER rely on `requestAnimationFrame`
  *    and render identically on every `window.__VH_SEEK__(frame)` capture.
  * 2. Clean 3D-perspective CSS device mockup helpers (iPhone, MacBook, Browser Window) for SaaS & UGC demos.
  */
 (function (global) {
   /**
-   * Bind a Three.js renderer + scene + camera to Cutroom's deterministic Playwright frame clock.
+   * Bind a Three.js renderer + scene + camera to Zeiko's deterministic Playwright frame clock.
    * `onFrame(tSec, frame, fps)` updates meshes/cameras; renderer draws synchronously on every seek.
    */
   function mountThreeScene({ renderer, scene, camera, fps = 30, onFrame }) {

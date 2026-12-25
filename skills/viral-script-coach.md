@@ -15,9 +15,9 @@ When the user asks to write, rewrite, or punch up a script (e.g. "write an Iman 
    - Challenge a belief (*"Pen and paper is quietly killing your barbershop."*),
    - Open a story loop (*"I spent 3 weeks building my barber a free app... and he rejected it to my face."*), or
    - Name a villain/contrast (*"Two salon sisters were losing hundreds of clients inside Instagram DMs."*).
-4. **Pattern Interrupts Every 8–12 Seconds:** Annotate planned visual shifts cleanly as brief stage notes or save the clean spoken-only lines to `script.md` so the **Cutroom Eye-Line Teleprompter** scrolls smoothly without reading stage directions out loud!
+4. **Pattern Interrupts Every 8–12 Seconds:** Annotate planned visual shifts cleanly as brief stage notes or save the clean spoken-only lines to `script.md` so the **Zeiko Eye-Line Teleprompter** scrolls smoothly without reading stage directions out loud!
 5. **Output Format When Saving `script.md`:**
    - Save ONLY clean, natural spoken sentences into `<project_dir>/script.md` (short punchy paragraphs, 1–2 sentences per block for effortless eye-line teleprompter reading!).
    - In your chat reply, provide:
      1. 3 alternate 0–3s hook options (Contrarian, Story-Loop, Authority)
-     2. Suggested visual B-roll / overlay beats + matching Cutroom style skill (`hormozi-viral`, `iman-gadzhi-cinematic`, or `saas-founder-proof`).
+     2. Suggested visual B-roll / overlay beats + matching Zeiko style skill (`hormozi-viral`, `iman-gadzhi-cinematic`, or `saas-founder-proof`).

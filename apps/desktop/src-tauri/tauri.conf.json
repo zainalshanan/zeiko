@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Cutroom Studio",
+  "productName": "Zeiko Studio",
   "version": "0.3.0",
   "identifier": "com.alshananstudios.cutroom",
   "build": {
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Cutroom Studio",
+        "title": "Zeiko Studio",
         "width": 1440,
         "height": 900,
         "minWidth": 1100,

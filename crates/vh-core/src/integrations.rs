@@ -1,4 +1,4 @@
-//! Cutroom-managed MCP integrations (`integrations.json` at the harness root) plus read-only
+//! Zeiko-managed MCP integrations (`integrations.json` at the harness root) plus read-only
 //! detection of MCP servers the user already configured in Claude Code / Antigravity CLI.
 //!
 //! Managed servers are merged into the per-project `mcp-config.json` handed to every agent run,
@@ -106,7 +106,7 @@ pub fn is_valid_integration_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        && name != "cutroom"
+        && name != "zeiko"
 }
 
 /// Insert or replace a managed integration. Empty env/header values keep the stored secret,
@@ -213,7 +213,7 @@ fn read_json(path: &Path) -> Option<Value> {
 }
 
 /// MCP servers configured in the user's Claude Code and Antigravity CLI settings (names only).
-/// The image and video generators Cutroom's Integrations page has people add to Claude Code itself.
+/// The image and video generators Zeiko's Integrations page has people add to Claude Code itself.
 /// The director always gets these, even without the rest of the user's Claude tools.
 pub fn is_media_generator(name: &str) -> bool {
     let name = name.to_lowercase();
@@ -225,7 +225,7 @@ fn pick_media_generators(claude_config: &Value) -> serde_json::Map<String, Value
     servers.into_iter().filter(|(name, _)| is_media_generator(name)).collect()
 }
 
-/// Every server for the director's run besides Cutroom's own: the ones added in Settings, plus
+/// Every server for the director's run besides Zeiko's own: the ones added in Settings, plus
 /// media generators signed in through Claude Code.
 pub fn director_mcp_servers(harness_root: &Path) -> serde_json::Map<String, Value> {
     let mut servers = std::env::var_os("USERPROFILE")
@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn rejects_reserved_and_invalid_names() {
-        assert!(!is_valid_integration_name("cutroom"));
+        assert!(!is_valid_integration_name("zeiko"));
         assert!(!is_valid_integration_name("bad name"));
         assert!(!is_valid_integration_name("../x"));
         assert!(is_valid_integration_name("higgs-field_2"));

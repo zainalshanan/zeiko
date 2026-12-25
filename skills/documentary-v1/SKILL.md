@@ -7,7 +7,7 @@ best_for: Fast-paced mini-documentaries, founder/brand case studies, investigati
 
 # Documentary V1 (Found-Footage Evidence + 12.5fps Montage Hook)
 
-A kinetic, journalism-meets-cinema storytelling format (`16:9` YouTube or `9:16` vertical documentary) built for Cutroom. Opens immediately with an **Editor V2 12.5fps picture montage hook** over live narration from frame 0, then drives forward with rapid `0.6–1.5s` evidence cuts, highlighted headlines/documents, cohesive film color grading, and `beat_detect` song-drop alignment.
+A kinetic, journalism-meets-cinema storytelling format (`16:9` YouTube or `9:16` vertical documentary) built for Zeiko. Opens immediately with an **Editor V2 12.5fps picture montage hook** over live narration from frame 0, then drives forward with rapid `0.6–1.5s` evidence cuts, highlighted headlines/documents, cohesive film color grading, and `beat_detect` song-drop alignment.
 
 ---
 

@@ -300,7 +300,7 @@ export const FloatingPrompter: React.FC = () => {
     setHeardText("Starting local Parakeet mic listener...");
     setLoadingAsr(true);
     try {
-      // Match the exact microphone saved in Cutroom's Audio Mixer (`cutroom_devices.json`)!
+      // Match the exact microphone saved in Zeiko's Audio Mixer (`cutroom_devices.json`)!
       let deviceId: string | undefined;
       let micLabel = "Default Mic";
       try {

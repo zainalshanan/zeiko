@@ -1,10 +1,10 @@
-# Cutroom — Autonomous AI Director Guide
+# Zeiko — Autonomous AI Director Guide
 
-Cutroom (`VideoHarness`) is a Rust-core multi-track AI video editor with a 2-tool Code Mode MCP server (`cutroom-mcp`), Playwright alpha motion overlay & web-capture workers, local Parakeet ASR, and a real royalty-free SFX/BGM library.
+Zeiko is a Rust-core multi-track AI video editor with a 2-tool Code Mode MCP server (`zeiko-mcp`), Playwright alpha motion overlay & web-capture workers, local Parakeet ASR, and a real royalty-free SFX/BGM library.
 
 ## You choose the method
 
-Cutroom extends the director; it never limits it. Edit directly with ffmpeg, Python/Node scripts or hand-written `edit_plan.json` / `words.json` / scene HTML whenever that gives a better result, and mix it freely with the ops below. Anything written to `renders/` shows up in the app.
+Zeiko extends the director; it never limits it. Edit directly with ffmpeg, Python/Node scripts or hand-written `edit_plan.json` / `words.json` / scene HTML whenever that gives a better result, and mix it freely with the ops below. Anything written to `renders/` shows up in the app.
 
 ## Media tags (`media_roles.json`)
 
@@ -12,10 +12,10 @@ Users tag each file in `raw/` as `a-roll` (main footage), `b-roll` (cutaways), `
 
 Code, documents and uploaded folders land in `context/` with their folder layout (never media). A message can also name a linked folder by absolute path (e.g. a client's website code): read and edit it in place. Messages tagged as sent mid-run arrive at your next step; fold them into the current job.
 
-## MCP Code Mode Tools (`cutroom`)
+## MCP Code Mode Tools (`zeiko`)
 
-1. **`cutroom_search`** — Discover all ops, caption/FX/color/layout presets, and swappable providers.
-2. **`cutroom_execute`** — Batch multiple editing ops in one call (`{ project_dir, actions: [{ op, args }] }`):
+1. **`zeiko_search`** — Discover all ops, caption/FX/color/layout presets, and swappable providers.
+2. **`zeiko_execute`** — Batch multiple editing ops in one call (`{ project_dir, actions: [{ op, args }] }`):
    - `set_media_role` — Tag a `raw/` file as `a-roll` | `b-roll` | `reference` | `auto`.
    - `list_project_state` — Inspect `raw/`, `renders/`, `scenes/`, `qa/`, `assets/sfx/`, `assets/music/`, `edit_plan.json`, `zoom_keyframes.json`, and **post-trim remapped word timings**.
    - `cut_fillers` — Cut filler words in `words.json` and regenerate `.srt`/`.ass`.
@@ -57,15 +57,15 @@ Skip passes that do not apply (faceless, carousel). Check each pass with the che
 0. **Edit sheet.** Run `list_project_state` (it includes `edit_budget` and `pacing`), decide `energy` and style, then write `edit_sheet.md` in the project root: one line per beat with output-time range, the spoken line, and what happens (cut/zoom/card/B-roll/SFX/nothing) plus why. Re-read it and strike anything a human editor would not do (a speaker saying "recording" does not need a REC overlay). Keep it short.
 1. **Cut & picture lock.** For talking heads, choose takes on picture and sound, never the transcript alone: run `review_takes` before picking, look at its sheets, and prefer the take where they face the camera. Script-reading: trim it, use another take, or cover it with B-roll. Deliberate turns (a clip ends looking away and the next starts from there): keep them and cut on the turn. Unsure: keep it and tell the user the time. Cuts, restarts, fillers (`cut_fillers`), pacing. Check by reading the remapped transcript; no render. If cuts change later, re-time overlays (the engine warns "picture lock broken").
 2. **Structure.** B-roll, zooms, transitions/FX. Check with `preview_frames` at zoom peaks and B-roll entrances.
-3. **Graphics.** Overlays and type cards. Put all `write_overlay_scene` / `render_scene_video` calls in ONE `cutroom_execute` so they render in parallel. Check each scene's preview still, then `preview_frames` at the moments they land.
+3. **Graphics.** Overlays and type cards. Put all `write_overlay_scene` / `render_scene_video` calls in ONE `zeiko_execute` so they render in parallel. Check each scene's preview still, then `preview_frames` at the moments they land.
 4. **Sound.** SFX and music last, synced to visuals that now exist. Fix the `review` warnings from `save_edit_plan`; check levels with `volumedetect` if needed.
 5. **Final.** One `render_composite`, read its contact sheet once. Use `draft: true` (540p, fast) only when motion or timing must be watched in motion. At most 2 full-quality renders per turn unless asked; prefer `preview_frames`.
 
-Put independent ops in one `cutroom_execute` call, avoid re-reading big state, and view one tiled sheet instead of many frames. For a revision to an existing edit, change only the affected pass, check it with `preview_frames` at the affected times, then render once. To drop a section or end earlier, use `ripple_cut` rather than rebuilding the A-roll and shifting items by hand; cards and overlays keep their rendered files.
+Put independent ops in one `zeiko_execute` call, avoid re-reading big state, and view one tiled sheet instead of many frames. For a revision to an existing edit, change only the affected pass, check it with `preview_frames` at the affected times, then render once. To drop a section or end earlier, use `ripple_cut` rather than rebuilding the A-roll and shifting items by hand; cards and overlays keep their rendered files.
 
 ## Key Paths
 
-- Rust workspace: `crates/vh-core`, `crates/vh-cli` (`cutroom`), `crates/vh-mcp` (`cutroom-mcp`)
-- Compact SDK types: `sdk/cutroom.d.ts`
+- Rust workspace: `crates/vh-core`, `crates/vh-cli` (`zeiko`), `crates/vh-mcp` (`zeiko-mcp`)
+- Compact SDK types: `sdk/zeiko.d.ts`
 - Workers: `workers/ts/` (Playwright capture & scene render), `workers/py/` (Parakeet ASR & `sfx_fetcher.py`)
 - Shared audio assets: `assets/sfx/` and `assets/music/`

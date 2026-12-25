@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cutroom Free Local TTS Worker (tts_kokoro.py).
+Zeiko Free Local TTS Worker (tts_kokoro.py).
 
 Engine fallback cascade (all local / $0):
   1. kokoro (PyTorch KPipeline) if installed
@@ -355,7 +355,7 @@ def run_windows_sapi(text: str, raw_out: Path, voice: str, speed: float) -> tupl
     # Map speed (0.5 .. 2.0) to SAPI Rate (-5 .. +5)
     sapi_rate = max(-10, min(10, int(round((speed - 1.0) * 5.0))))
 
-    with tempfile.TemporaryDirectory(prefix="cutroom_sapi_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="zeiko_sapi_") as tmp:
         tmp_dir = Path(tmp)
         txt_file = tmp_dir / "script.txt"
         timings_file = tmp_dir / "timings.json"
@@ -464,7 +464,7 @@ def try_parakeet_align(wav_path: Path) -> list[dict] | None:
             sys.path.insert(0, str(workers_py_dir))
         import asr_worker  # type: ignore
 
-        with tempfile.TemporaryDirectory(prefix="cutroom_tts_asr_") as tmp:
+        with tempfile.TemporaryDirectory(prefix="zeiko_tts_asr_") as tmp:
             wav_16k = Path(tmp) / "speech_16k.wav"
             ffmpeg = find_bin("ffmpeg")
             subprocess.run(
@@ -481,7 +481,7 @@ def try_parakeet_align(wav_path: Path) -> list[dict] | None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Cutroom free local TTS worker (Kokoro -> Edge-TTS -> Windows SAPI).")
+    parser = argparse.ArgumentParser(description="Zeiko free local TTS worker (Kokoro -> Edge-TTS -> Windows SAPI).")
     parser.add_argument("--text", type=str, default="", help="Text to synthesize.")
     parser.add_argument("--script-file", type=str, default="", help="Path to UTF-8 script text file.")
     parser.add_argument("--out-wav", type=str, required=True, help="Output 48kHz mono PCM WAV path.")
@@ -508,7 +508,7 @@ def main() -> None:
         engine = ""
         raw_timings: list[dict] = []
 
-        with tempfile.TemporaryDirectory(prefix="cutroom_tts_") as tmp:
+        with tempfile.TemporaryDirectory(prefix="zeiko_tts_") as tmp:
             tmp_dir = Path(tmp)
             raw_wav = tmp_dir / "raw.wav"
             raw_mp3 = tmp_dir / "raw.mp3"

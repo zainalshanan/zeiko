@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { ROOT, EXE, run, say, start } from "./_util.mjs";
 
-const app = join(ROOT, "apps", "desktop", "src-tauri", "target", "release", `cutroom-studio${EXE}`);
+const app = join(ROOT, "apps", "desktop", "src-tauri", "target", "release", `zeiko-studio${EXE}`);
 
 if (!process.argv.includes("--no-build")) {
   say("Building the studio UI");
@@ -21,6 +21,6 @@ if (!existsSync(app)) {
   console.error(`Desktop app not found at ${app}. Run \`pnpm start\` without --no-build.`);
   process.exit(1);
 }
-say("Opening Cutroom Studio");
+say("Opening Zeiko Studio");
 const child = start(app, [], { detached: true, stdio: "ignore", shell: false });
 child.unref();

@@ -1,6 +1,6 @@
 ---
 name: release
-description: Use after committing changes to Cutroom, before pushing, or when asked to release, tag, bump the version or "ship" it. Checks whether the README needs updating and whether a new version, tag and GitHub release are due, and walks through cutting the release.
+description: Use after committing changes to Zeiko, before pushing, or when asked to release, tag, bump the version or "ship" it. Checks whether the README needs updating and whether a new version, tag and GitHub release are due, and walks through cutting the release.
 ---
 
 # Commit and release check
@@ -27,10 +27,10 @@ description: Use after committing changes to Cutroom, before pushing, or when as
 3. Refresh both lockfiles: `cargo update --workspace` and `cargo update --workspace --manifest-path apps/desktop/src-tauri/Cargo.toml`.
 4. Run `cargo test --workspace` and `pnpm --filter @video-harness/studio build`.
 5. Commit as `Release vX.Y.Z`, push, and wait for **CI** to pass on that commit.
-6. `git tag -a vX.Y.Z -m "Cutroom Studio X.Y.Z" && git push origin vX.Y.Z`
+6. `git tag -a vX.Y.Z -m "Zeiko Studio X.Y.Z" && git push origin vX.Y.Z`
 7. Wait for the **Release** workflow. It creates a **draft** with three assets: `aarch64.dmg`, `x64.dmg`, `x64-setup.exe`. If any is missing, fix that first; never publish a partial release.
 8. Write notes for users (what they'll notice, not commit subjects), then publish:
-   `gh release edit vX.Y.Z --draft=false --latest --title "Cutroom Studio X.Y.Z" --notes-file <file>`
+   `gh release edit vX.Y.Z --draft=false --latest --title "Zeiko Studio X.Y.Z" --notes-file <file>`
 9. Confirm with `gh release view vX.Y.Z` that it is published, marked latest and has all three assets.
 
 ## Notes

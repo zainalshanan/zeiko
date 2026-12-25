@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cutroom Technical QA Guardrails Worker (qa_guardrails.py).
+Zeiko Technical QA Guardrails Worker (qa_guardrails.py).
 
 Evaluates a rendered MP4/MOV against broadcast & social studio guardrails using
 ffprobe + ffmpeg:
@@ -454,7 +454,7 @@ def render_markdown(input_path: Path, overall: str, meta: dict, checks: list[dic
     v = meta.get("video") or {}
     a = meta.get("audio") or {}
     lines = [
-        f"# Cutroom QA Check — `{overall}`",
+        f"# Zeiko QA Check — `{overall}`",
         "",
         f"- **File**: `{input_path.name}`",
         f"- **Duration**: `{meta['duration_sec']:.2f}s`",
@@ -481,7 +481,7 @@ def render_markdown(input_path: Path, overall: str, meta: dict, checks: list[dic
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Cutroom technical QA guardrails checker.")
+    parser = argparse.ArgumentParser(description="Zeiko technical QA guardrails checker.")
     parser.add_argument("--input", required=True, help="Path to MP4/MOV video to inspect.")
     parser.add_argument("--out-md", default="", help="Output path for CHECK.md report.")
     parser.add_argument("--target-lufs", type=float, default=-14.0, help="Target integrated loudness in LUFS (default: -14.0).")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cutroom eyeline check (check_eyeline.py).
+Zeiko eyeline check (check_eyeline.py).
 
 Finds the moments in a talking-head clip where the speaker turns or drops their head away from
 where they normally look: reading a script, checking notes, reaching for the camera. A transcript

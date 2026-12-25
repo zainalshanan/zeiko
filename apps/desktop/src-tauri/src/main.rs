@@ -35,16 +35,23 @@ fn find_repo_root() -> Option<PathBuf> {
     None
 }
 
-/// Where an installed app keeps projects, skills and assets: `CUTROOM_HOME`, else `~/Cutroom`
-/// (outside Documents, so macOS doesn't prompt and OneDrive doesn't sync renders).
+/// Where an installed app keeps projects, skills and assets: `ZEIKO_HOME`, else `~/Zeiko`
+/// (outside Documents, so macOS doesn't prompt and OneDrive doesn't sync renders). Installs from
+/// before the rename keep using `CUTROOM_HOME` / `~/Cutroom`, so their projects stay put.
 fn user_workspace() -> PathBuf {
-    if let Some(home) = std::env::var_os("CUTROOM_HOME") {
-        return PathBuf::from(home);
+    for var in ["ZEIKO_HOME", "CUTROOM_HOME"] {
+        if let Some(home) = std::env::var_os(var) {
+            return PathBuf::from(home);
+        }
     }
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    home.join("Cutroom")
+    let (new, old) = (home.join("Zeiko"), home.join("Cutroom"));
+    if !new.exists() && old.is_dir() {
+        return old;
+    }
+    new
 }
 
 fn copy_tree(from: &Path, to: &Path, rel: &Path) -> std::io::Result<()> {
@@ -119,12 +126,12 @@ fn sidecar_path() -> String {
     }
 }
 
-/// Start `cutroom serve` unless an engine is already listening (e.g. one started from a terminal).
-fn ensure_cutroom_api_running(app: &tauri::App) -> Option<Child> {
+/// Start `zeiko serve` unless an engine is already listening (e.g. one started from a terminal).
+fn ensure_zeiko_api_running(app: &tauri::App) -> Option<Child> {
     if TcpStream::connect("127.0.0.1:4747").is_ok() {
         return None;
     }
-    let exe_name = if cfg!(windows) { "cutroom.exe" } else { "cutroom" };
+    let exe_name = if cfg!(windows) { "zeiko.exe" } else { "zeiko" };
     let payload = app
         .path()
         .resource_dir()
@@ -137,7 +144,7 @@ fn ensure_cutroom_api_running(app: &tauri::App) -> Option<Child> {
         (Some(payload), _) => {
             let ws = user_workspace();
             if let Err(e) = sync_payload(&payload, &ws) {
-                eprintln!("Cutroom: couldn't prepare {}: {e}", ws.display());
+                eprintln!("Zeiko: couldn't prepare {}: {e}", ws.display());
             }
             let bin = std::env::current_exe().ok()?.parent()?.join(exe_name);
             (ws, bin)
@@ -194,7 +201,7 @@ async fn toggle_floating_prompter(
 
     let url = WebviewUrl::App("prompter.html".into());
     let mut builder = WebviewWindowBuilder::new(&app, "prompter", url)
-        .title("Cutroom Eye-Line Prompter")
+        .title("Zeiko Eye-Line Prompter")
         .inner_size(460.0, 210.0)
         .min_inner_size(320.0, 140.0)
         .decorations(false)
@@ -236,7 +243,7 @@ fn main() {
             close_prompter_window
         ])
         .setup(|app| {
-            let sidecar = ensure_cutroom_api_running(app);
+            let sidecar = ensure_zeiko_api_running(app);
             if let Ok(mut guard) = app.state::<SidecarState>().0.lock() {
                 *guard = sidecar;
             }
@@ -244,13 +251,13 @@ fn main() {
             let handle = app.handle().clone();
             let _ = app.global_shortcut().on_shortcut(shortcut, move |_app, _sc, event| {
                 if event.state() == ShortcutState::Pressed {
-                    let _ = handle.emit("cutroom://toggle-record", ());
+                    let _ = handle.emit("zeiko://toggle-record", ());
                 }
             });
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("Failed to build Cutroom Studio native app");
+        .expect("Failed to build Zeiko Studio native app");
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {

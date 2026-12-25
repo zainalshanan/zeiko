@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn otio_export_from_edit_plan_emits_gaps_and_tracks() {
-        let tmp = std::env::temp_dir().join(format!("cutroom_otio_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let tmp = std::env::temp_dir().join(format!("zeiko_otio_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         fs::create_dir_all(tmp.join("raw")).unwrap();
         fs::create_dir_all(tmp.join("scenes")).unwrap();
         fs::write(tmp.join("raw/vo.wav"), b"fake").unwrap();
@@ -561,7 +561,7 @@ mod tests {
 
     #[test]
     fn otio_talking_head_keeps_source_and_splits_overlaps() {
-        let tmp = std::env::temp_dir().join(format!("cutroom_otio_th_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let tmp = std::env::temp_dir().join(format!("zeiko_otio_th_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         fs::create_dir_all(tmp.join("raw")).unwrap();
         fs::write(tmp.join("raw/cam.mp4"), b"fake").unwrap();
         fs::write(tmp.join("raw/b.mp4"), b"fake").unwrap();

@@ -1939,7 +1939,7 @@ pub async fn render_master_with(
     let logs_dir = project_dir.join("logs");
     let _ = std::fs::create_dir_all(&logs_dir);
     let log_content = format!(
-        "=== Cutroom FFmpeg Master Render Log ===\nOutput: {}\nEncoder: {} (draft={})\nStatus: {:?}\nSegments: {} | B-Roll: {} | Overlays: {} | SFX: {}\n\n--- FILTERGRAPH ---\n{}\n\n--- FFMPEG STDERR ---\n{}\n",
+        "=== Zeiko FFmpeg Master Render Log ===\nOutput: {}\nEncoder: {} (draft={})\nStatus: {:?}\nSegments: {} | B-Roll: {} | Overlays: {} | SFX: {}\n\n--- FILTERGRAPH ---\n{}\n\n--- FFMPEG STDERR ---\n{}\n",
         out_path.display(),
         used_enc.ffmpeg_name(),
         req.draft,
@@ -2045,7 +2045,7 @@ mod tests {
 
     fn sample_transcript() -> Transcript {
         Transcript::from_srt(
-            "1\n00:00:00,000 --> 00:00:02,000\nUm hello world\n\n2\n00:00:04,000 --> 00:00:06,000\nCutroom works.\n",
+            "1\n00:00:00,000 --> 00:00:02,000\nUm hello world\n\n2\n00:00:04,000 --> 00:00:06,000\nZeiko works.\n",
             "raw/a.mp4",
         )
         .unwrap()
@@ -2153,7 +2153,7 @@ mod tests {
     #[test]
     fn keep_segments_trim_cut_words_and_remap_timings() {
         let mut t = Transcript::from_srt(
-            "1\n00:00:00,000 --> 00:00:02,000\nUm hello world\n\n2\n00:00:04,000 --> 00:00:06,000\nCutroom works.\n",
+            "1\n00:00:00,000 --> 00:00:02,000\nUm hello world\n\n2\n00:00:04,000 --> 00:00:06,000\nZeiko works.\n",
             "raw/a.mp4",
         )
         .unwrap();

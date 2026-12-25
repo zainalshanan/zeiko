@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cutroom Musical Beat & Drop Detector (beat_detect.py).
+Zeiko Musical Beat & Drop Detector (beat_detect.py).
 
 Decodes any audio/video file to 22050 Hz mono float32 PCM via ffmpeg and uses
 numpy (with optional scipy acceleration) to compute:
@@ -410,7 +410,7 @@ def render_energy_png(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Cutroom beat & musical drop detector.")
+    parser = argparse.ArgumentParser(description="Zeiko beat & musical drop detector.")
     parser.add_argument("--input", required=True, help="Path to audio or video file.")
     parser.add_argument("--out-json", default="", help="Output beats.json path.")
     parser.add_argument("--out-png", default="", help="Optional output energy.png visualization path.")

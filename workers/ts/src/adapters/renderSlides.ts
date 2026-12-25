@@ -354,7 +354,7 @@ export async function runRenderSlides(req: WorkerRequest): Promise<WorkerRespons
 </head>
 <body>
   <div class="header">
-    <div class="title">CUTROOM CONTACT SHEET · ${escapeHtml(deckId)}</div>
+    <div class="title">ZEIKO CONTACT SHEET · ${escapeHtml(deckId)}</div>
     <div class="subtitle">${renderedAbsPaths.length} slide${renderedAbsPaths.length === 1 ? "" : "s"} · ${width}&times;${height} @${deviceScaleFactor}x · ${format.toUpperCase()}</div>
   </div>
   <div class="grid">${cardsHtml}</div>

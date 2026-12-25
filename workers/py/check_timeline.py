@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cutroom Pre-Render Timeline & Audio Validator (check_timeline.py).
+Zeiko Pre-Render Timeline & Audio Validator (check_timeline.py).
 
 Inspired by `video-director`'s pre-render validation gate: checks `edit_plan.json` (and optional
 `storyboard.json`) BEFORE expensive rendering so the AI Director catches:

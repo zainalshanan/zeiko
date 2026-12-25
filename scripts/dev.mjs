@@ -3,7 +3,7 @@ import { killTree, say, start } from "./_util.mjs";
 
 say("Starting the engine on :4747 and the studio on http://localhost:5173 (Ctrl+C stops both)");
 const children = [
-  start("cargo", ["run", "-p", "vh-cli", "--bin", "cutroom", "--", "serve", "--projects-dir", "projects", "--port", "4747"]),
+  start("cargo", ["run", "-p", "vh-cli", "--bin", "zeiko", "--", "serve", "--projects-dir", "projects", "--port", "4747"]),
   start("pnpm", ["--filter", "@video-harness/studio", "dev"]),
 ];
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Double-click in Finder to set up Cutroom (installs tools, builds, downloads FFmpeg etc.).
+# Double-click in Finder to set up Zeiko (installs tools, builds, downloads FFmpeg etc.).
 cd "$(dirname "$0")" || exit 1
 bash scripts/setup.sh
 echo

@@ -1,5 +1,5 @@
 /**
- * Cutroom Geo-Map Engine (sdk/cutroom-maps.js)
+ * Zeiko Geo-Map Engine (sdk/cutroom-maps.js)
  * Zero-dependency, deterministic Johnny Harris / Vox style animated world map & 3D globe renderer.
  * Supports smooth Mercator pan/zoom OR 3D Orthographic globe spin, animated great-circle routes
  * (flight paths, submarine fiber cables, trade corridors), pulsing pins, and parchment/intel/editorial themes.

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Cutroom design system
+   Zeiko design system
    Loaded after styles.css / recorder.css. Tokens below override the legacy
    ones so existing components inherit the neutral palette; everything else in
    this file styles the app shell and the screens built on it.

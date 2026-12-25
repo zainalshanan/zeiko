@@ -21,7 +21,7 @@ Reads like a high-stakes narrative expose—serious, confident, rhythmic pauses,
 4. **The High-Authority Close (50–65s):**
    - Formula: *"The businesses that install this in 2026 win their market. The rest stay stuck on pen and paper. Link in bio."*
 
-## 2. Cutroom Editing Recipe
+## 2. Zeiko Editing Recipe
 - **Aesthetic & Color Grade:** `color_grade: "moody"` (rich dark contrast, subtle desaturation, luxury documentary vibe). Compare with ungraded in `preview_frames`; skip it if the footage is already dark or faces lose detail.
 - **Texture & Cinematography (`effects`):**
   - Full-clip subtle `film-grain` (`at_ms: 0, duration_ms: 90000`) + `vignette` (`at_ms: 0, duration_ms: 90000`) to remove sterile webcam flatness!

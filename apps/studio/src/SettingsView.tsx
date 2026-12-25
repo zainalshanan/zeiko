@@ -113,7 +113,7 @@ interface SettingsViewProps {
 
 type WorkspaceSettings = { share_brand_kit: boolean; all_claude_tools: boolean; folders: string[] };
 
-/** Workspace-wide settings stored next to the Cutroom folder (`cutroom_settings.json`, `workspace_folders.json`). */
+/** Workspace-wide settings stored next to the Zeiko folder (`cutroom_settings.json`, `workspace_folders.json`). */
 function useWorkspaceSettings(apiBase: string, onNotify: (m: string) => void) {
   const [settings, setSettings] = useState<WorkspaceSettings | null>(null);
   useEffect(() => {
@@ -184,7 +184,7 @@ const AiSection: React.FC<SettingsViewProps> = (props) => {
   const [checking, setChecking] = useState(false);
   const [connectingMcp, setConnectingMcp] = useState<string | null>(null);
 
-  const connectCutroomMcp = async (agentId: string) => {
+  const connectZeikoMcp = async (agentId: string) => {
     setConnectingMcp(agentId);
     try {
       const r = await fetch(`${props.apiBase}/api/agents/register-mcp`, {
@@ -194,13 +194,13 @@ const AiSection: React.FC<SettingsViewProps> = (props) => {
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) {
-        onNotify(typeof data === "string" ? data : data?.message || `Failed to register Cutroom MCP (HTTP ${r.status})`);
+        onNotify(typeof data === "string" ? data : data?.message || `Failed to register Zeiko MCP (HTTP ${r.status})`);
       } else {
-        onNotify(data?.message || "Connected Cutroom MCP");
+        onNotify(data?.message || "Connected Zeiko MCP");
         await onRecheck();
       }
     } catch (e) {
-      onNotify(e instanceof Error ? e.message : "Failed to connect Cutroom MCP");
+      onNotify(e instanceof Error ? e.message : "Failed to connect Zeiko MCP");
     } finally {
       setConnectingMcp(null);
     }
@@ -210,8 +210,8 @@ const AiSection: React.FC<SettingsViewProps> = (props) => {
       <div>
         <h2>AI director</h2>
         <p className="page-sub">
-          Cutroom uses the AI coding agent you already pay for. It runs on your computer, edits your project files and renders
-          with Cutroom's tools. No extra API keys needed.
+          Zeiko uses the AI coding agent you already pay for. It runs on your computer, edits your project files and renders
+          with Zeiko's tools. No extra API keys needed.
         </p>
       </div>
 
@@ -255,8 +255,8 @@ const AiSection: React.FC<SettingsViewProps> = (props) => {
                     )}
                     {isDefault && a.available && <span className="badge accent">Default</span>}
                     {a.available && a.mcp_registered === true && (
-                      <span className="badge ok" title="Cutroom MCP tools are connected">
-                        <Plug size={11} /> Cutroom MCP
+                      <span className="badge ok" title="Zeiko MCP tools are connected">
+                        <Plug size={11} /> Zeiko MCP
                       </span>
                     )}
                   </div>
@@ -303,10 +303,10 @@ const AiSection: React.FC<SettingsViewProps> = (props) => {
                       type="button"
                       className="btn sm"
                       disabled={connectingMcp === a.id}
-                      onClick={() => void connectCutroomMcp(a.id)}
-                      title="Register Cutroom's local MCP server for this CLI"
+                      onClick={() => void connectZeikoMcp(a.id)}
+                      title="Register Zeiko's local MCP server for this CLI"
                     >
-                      <Plug size={13} /> {connectingMcp === a.id ? "Connecting…" : "Connect Cutroom MCP"}
+                      <Plug size={13} /> {connectingMcp === a.id ? "Connecting…" : "Connect Zeiko MCP"}
                     </button>
                   )}
                   {a.available && !isDefault && (
@@ -319,7 +319,7 @@ const AiSection: React.FC<SettingsViewProps> = (props) => {
             );
           })}
           {agents.length === 0 && (
-            <div className="list-row"><span className="row-sub">Looking for agents… is the Cutroom engine running?</span></div>
+            <div className="list-row"><span className="row-sub">Looking for agents… is the Zeiko engine running?</span></div>
           )}
         </div>
       </div>
@@ -489,7 +489,7 @@ const IntegrationsSection: React.FC<{ apiBase: string; onNotify: (m: string) => 
       const res = await fetch(`${apiBase}/api/integrations`);
       if (res.ok) setData(await res.json());
     } catch {
-      onNotify("Couldn't load integrations. Is the Cutroom engine running?");
+      onNotify("Couldn't load integrations. Is the Zeiko engine running?");
     } finally {
       setLoading(false);
     }
@@ -574,7 +574,7 @@ const IntegrationsSection: React.FC<{ apiBase: string; onNotify: (m: string) => 
             <div className="row-sub">
               {allTools
                 ? "On. The director also gets every connector, plugin and tool from your Claude Code setup. Runs use more tokens."
-                : "Off. The director gets Cutroom, the integrations below and the tools it needs for editing. Runs use fewer tokens."}
+                : "Off. The director gets Zeiko, the integrations below and the tools it needs for editing. Runs use fewer tokens."}
             </div>
           </div>
           <div className="row-actions">
@@ -605,7 +605,7 @@ const IntegrationsSection: React.FC<{ apiBase: string; onNotify: (m: string) => 
                   <span className="badge">{m.transport === "http" ? "Remote" : "Local"}</span>
                 </div>
                 <div className="row-sub">
-                  Added in Cutroom
+                  Added in Zeiko
                   {m.env_keys.length > 0 && <> · key stored: <code>{m.env_keys.join(", ")}</code></>}
                 </div>
               </div>
@@ -754,7 +754,7 @@ const NanoBananaDialog: React.FC<{ onClose: () => void; onSave: (key: string) =>
 const HiggsfieldDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => (
   <Dialog
     title="Connect Higgsfield"
-    subtitle="Higgsfield signs in through your browser, so it's added to Claude Code once and Cutroom picks it up automatically."
+    subtitle="Higgsfield signs in through your browser, so it's added to Claude Code once and Zeiko picks it up automatically."
     onClose={onClose}
     footer={<button type="button" className="btn primary" onClick={onClose}>Done, refresh</button>}
   >
@@ -943,7 +943,7 @@ const SystemSection: React.FC<SettingsViewProps> = ({ apiBase, onRecheck }) => (
   <>
     <div>
       <h2>System check</h2>
-      <p className="page-sub">Cutroom renders on your computer. These are the programs it relies on; install any that are missing with one click.</p>
+      <p className="page-sub">Zeiko renders on your computer. These are the programs it relies on; install any that are missing with one click.</p>
     </div>
     <SetupPanel apiBase={apiBase} group="tools" onChanged={onRecheck} />
   </>
@@ -977,17 +977,17 @@ const ShortcutsSection: React.FC = () => (
 const AboutSection: React.FC<{ onShowOnboarding: () => void }> = ({ onShowOnboarding }) => (
   <>
     <div>
-      <h2>About Cutroom</h2>
+      <h2>About Zeiko</h2>
       <p className="page-sub">Version 0.1.0. Everything (footage, edits, renders) stays in plain folders on your computer.</p>
     </div>
     <div className="settings-group">
-      <div className="settings-group-title">Use Cutroom from any agent</div>
+      <div className="settings-group-title">Use Zeiko from any agent</div>
       <div className="settings-group-sub">
-        Cutroom's editing tools are also an MCP server, so you can drive projects from Claude Code, Antigravity or Codex in your own
+        Zeiko's editing tools are also an MCP server, so you can drive projects from Claude Code, Antigravity or Codex in your own
         terminal. Add it to your agent's MCP config:
       </div>
-      <CommandBox command="claude mcp add cutroom -- <Cutroom folder>\target\debug\cutroom-mcp.exe" />
-      <span className="field-hint">Use target\release instead if you built Cutroom in release mode.</span>
+      <CommandBox command="claude mcp add zeiko -- <Zeiko folder>\target\debug\zeiko-mcp.exe" />
+      <span className="field-hint">Use target\release instead if you built Zeiko in release mode.</span>
     </div>
     <div className="settings-group">
       <div className="settings-group-title">Setup guide</div>

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-VideoHarness / Cutroom Python ASR Worker (Subtitles for Existing Recordings).
+VideoHarness / Zeiko Python ASR Worker (Subtitles for Existing Recordings).
 Speaks stdio JSON protocol with Rust `vh-core`.
 Supports swappable providers: `parakeet-onnx`, `whisperx`.
 """

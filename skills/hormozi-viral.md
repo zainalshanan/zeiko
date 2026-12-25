@@ -21,7 +21,7 @@ Never open with "Hey guys" or self-introductions. Open *in media res* with frict
 4. **The High-Value Takeaway / Soft CTA (40–50s):**
    - Formula: Leave them with a punchy truth + zero-desperation CTA (*"Link in bio if you want this built."*).
 
-## 2. Cutroom Editing Recipe
+## 2. Zeiko Editing Recipe
 - **Pacing / Rough Cut:** Ruthless dead-air removal (`trim_silences_ms: 350`). Cut EVERY breath, stutter, retake, and filler word in `words.json`.
 - **Captions:** `caption_style: "hormozi-pop"` (ALL-CAPS heavy bold, 2–3 words max, bright yellow popping active word, auto-fit safe margins).
 - **Color Grade:** `color_grade: "vibrant"` (bright, punchy contrast so yellow/white captions snap off the background). Optional: keep it only if skin and walls look better than ungraded in `preview_frames`; indoor or phone footage usually does not need it.

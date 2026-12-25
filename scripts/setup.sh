@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cutroom setup for macOS / Linux: installs the build tools, builds everything, then downloads
+# Zeiko setup for macOS / Linux: installs the build tools, builds everything, then downloads
 # FFmpeg, the headless browser and the transcription engine into .runtime/. Safe to re-run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -11,9 +11,9 @@ die() { printf "\n\033[1;31m✗\033[0m %s\n" "$*" >&2; exit 1; }
 OS="$(uname -s)"
 ARCH="$(uname -m)"
 
-# Rebuilding replaces the app's files; do it with Cutroom closed.
-if pgrep -f "$ROOT/(target|apps/desktop/src-tauri/target)/release/cutroom" >/dev/null 2>&1; then
-  die "Cutroom is open. Quit it (Cutroom Studio → Quit), then run setup again."
+# Rebuilding replaces the app's files; do it with Zeiko closed.
+if pgrep -f "$ROOT/(target|apps/desktop/src-tauri/target)/release/zeiko" >/dev/null 2>&1; then
+  die "Zeiko is open. Quit it (Zeiko Studio → Quit), then run setup again."
 fi
 
 # 1. Compiler toolchain --------------------------------------------------------------------------
@@ -86,34 +86,34 @@ cargo build --release --manifest-path apps/desktop/src-tauri/Cargo.toml
 
 # 5. Runtime programs ---------------------------------------------------------------------------------
 say "Installing FFmpeg, the headless browser and the transcription engine"
-./target/release/cutroom setup
+./target/release/zeiko setup
 
-chmod +x Cutroom.command Setup.command 2>/dev/null || true
+chmod +x Zeiko.command Setup.command 2>/dev/null || true
 
 # 6. Shortcut + launch ----------------------------------------------------------------------------------
-APP_BIN="$ROOT/apps/desktop/src-tauri/target/release/cutroom-studio"
+APP_BIN="$ROOT/apps/desktop/src-tauri/target/release/zeiko-studio"
 if [ "$OS" = "Darwin" ]; then
-  # A small launcher app in ~/Applications so Cutroom shows up in Launchpad, Spotlight and the Dock.
-  say "Adding Cutroom Studio to your Applications folder"
-  LAUNCHER="$HOME/Applications/Cutroom Studio.app"
+  # A small launcher app in ~/Applications so Zeiko shows up in Launchpad, Spotlight and the Dock.
+  say "Adding Zeiko Studio to your Applications folder"
+  LAUNCHER="$HOME/Applications/Zeiko Studio.app"
   rm -rf "$LAUNCHER"
   mkdir -p "$LAUNCHER/Contents/MacOS" "$LAUNCHER/Contents/Resources"
   cp apps/desktop/src-tauri/icons/icon.icns "$LAUNCHER/Contents/Resources/icon.icns"
-  cat > "$LAUNCHER/Contents/MacOS/cutroom-launcher" <<EOF
+  cat > "$LAUNCHER/Contents/MacOS/zeiko-launcher" <<EOF
 #!/bin/bash
 cd "$ROOT" || exit 1
 exec "$APP_BIN"
 EOF
-  chmod +x "$LAUNCHER/Contents/MacOS/cutroom-launcher"
+  chmod +x "$LAUNCHER/Contents/MacOS/zeiko-launcher"
   cat > "$LAUNCHER/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Cutroom Studio</string>
-  <key>CFBundleDisplayName</key><string>Cutroom Studio</string>
+  <key>CFBundleName</key><string>Zeiko Studio</string>
+  <key>CFBundleDisplayName</key><string>Zeiko Studio</string>
   <key>CFBundleIdentifier</key><string>studio.cutroom.launcher</string>
-  <key>CFBundleExecutable</key><string>cutroom-launcher</string>
+  <key>CFBundleExecutable</key><string>zeiko-launcher</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1</string>
@@ -125,10 +125,10 @@ EOF
   touch "$LAUNCHER"
 elif [ "$OS" = "Linux" ]; then
   mkdir -p "$HOME/.local/share/applications"
-  cat > "$HOME/.local/share/applications/cutroom-studio.desktop" <<EOF
+  cat > "$HOME/.local/share/applications/zeiko-studio.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Cutroom Studio
+Name=Zeiko Studio
 Exec="$APP_BIN"
 Path=$ROOT
 Icon=$ROOT/apps/desktop/src-tauri/icons/icon.png
@@ -136,16 +136,16 @@ Categories=AudioVideo;Video;
 EOF
 fi
 
-say "Cutroom is ready."
-echo "    App:       $([ "$OS" = "Darwin" ] && echo "Applications → Cutroom Studio (or double-click Cutroom.command)" || echo "double-click Cutroom.command, or run $APP_BIN")"
+say "Zeiko is ready."
+echo "    App:       $([ "$OS" = "Darwin" ] && echo "Applications → Zeiko Studio (or double-click Zeiko.command)" || echo "double-click Zeiko.command, or run $APP_BIN")"
 echo "    Projects:  $ROOT/projects"
 echo "    AI agent:  pick Claude Code, Antigravity or Codex on the welcome screen"
-echo "               (or here: ./target/release/cutroom setup claude   — or agy, codex)"
+echo "               (or here: ./target/release/zeiko setup claude   — or agy, codex)"
 
-if [ -z "${CUTROOM_NO_LAUNCH:-}" ]; then
-  say "Opening Cutroom Studio"
+if [ -z "${ZEIKO_NO_LAUNCH:-}" ]; then
+  say "Opening Zeiko Studio"
   if [ "$OS" = "Darwin" ]; then
-    open "$HOME/Applications/Cutroom Studio.app"
+    open "$HOME/Applications/Zeiko Studio.app"
   else
     (cd "$ROOT" && nohup "$APP_BIN" >/dev/null 2>&1 &)
   fi

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cutroom Local CPU Subject Matte / Background Cutout Worker (subject_matte.py).
+Zeiko Local CPU Subject Matte / Background Cutout Worker (subject_matte.py).
 
 Supports:
   - `--mode image`: Outputs RGBA transparent PNG.
@@ -22,7 +22,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-INSTALL_HINT = "pip install \"rembg[cpu]\"  (or rerun Cutroom setup: it is in workers/py/requirements.txt)"
+INSTALL_HINT = "pip install \"rembg[cpu]\"  (or rerun Zeiko setup: it is in workers/py/requirements.txt)"
 # Fast, clean human matte (~0.2 s/frame on CPU). `birefnet-portrait` is finer on hair but ~40x slower.
 DEFAULT_MODEL = "u2net_human_seg"
 
@@ -154,7 +154,7 @@ def matte_video_frames(
             return False, "", 0
 
     ffmpeg = find_bin("ffmpeg")
-    with tempfile.TemporaryDirectory(prefix="cutroom_matte_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="zeiko_matte_") as tmp:
         tmp_dir = Path(tmp)
         in_dir = tmp_dir / "in_frames"
         out_dir = tmp_dir / "out_frames"
@@ -266,7 +266,7 @@ def matte_video_frames(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Cutroom local CPU subject matte worker.")
+    parser = argparse.ArgumentParser(description="Zeiko local CPU subject matte worker.")
     parser.add_argument("--input", required=True, help="Input image or video path.")
     parser.add_argument("--out", required=True, help="Output RGBA PNG (image) or MOV/MP4 (video).")
     parser.add_argument("--mode", choices=["image", "video"], default="image", help="Processing mode.")

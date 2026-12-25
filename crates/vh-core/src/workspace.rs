@@ -464,7 +464,7 @@ pub async fn run_python_json_script(
 /// Skills that drive the workflow rather than define a visual look.
 const WORKFLOW_SKILLS: &[&str] = &[
     "ad-maker",
-    "cutroom",
+    "zeiko",
     "video-harness",
     "director-storyboard",
     "remotion-hyperframes",
@@ -535,7 +535,7 @@ struct WorkspaceSettingsFile {
     /// Off by default: the brand kit (brand.json, NOTES.md, blacklist.md) reaches the AI only if the user opts in.
     #[serde(default)]
     share_brand_kit: bool,
-    /// Off by default: the director gets Cutroom, its integrations and the tools editing needs, not every
+    /// Off by default: the director gets Zeiko, its integrations and the tools editing needs, not every
     /// connector and plugin the user has in Claude Code. Those cost tokens on each step of a run.
     #[serde(default)]
     all_claude_tools: bool,
@@ -615,7 +615,7 @@ mod tests {
 
     fn temp_root(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "cutroom_ws_test_{}_{}",
+            "zeiko_ws_test_{}_{}",
             tag,
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

@@ -184,7 +184,7 @@ function formatStepMs(ms?: number): string | null {
 }
 
 export const PLAN_PROMPT =
-  "Load the 'director-storyboard' skill via cutroom_execute read_skill and inspect list_project_state. Do NOT render yet. First audit my footage, retakes, and transcript silently; then propose 2–3 tailored Style Directions (marking your top pick [Recommended]) and ask me at most 3 sharp questions (Goal/CTA, any local repo/URL to pull real UI/brand assets from for motion graphics, and Style choice—or let me reply 'Auto'). Once I answer, show a tight 5–7 beat Storyboard Table and wait for 'Go' before rendering.";
+  "Load the 'director-storyboard' skill via zeiko_execute read_skill and inspect list_project_state. Do NOT render yet. First audit my footage, retakes, and transcript silently; then propose 2–3 tailored Style Directions (marking your top pick [Recommended]) and ask me at most 3 sharp questions (Goal/CTA, any local repo/URL to pull real UI/brand assets from for motion graphics, and Style choice—or let me reply 'Auto'). Once I answer, show a tight 5–7 beat Storyboard Table and wait for 'Go' before rendering.";
 
 const AUTO_PROMPT =
   "Load the 'director-storyboard' skill via read_skill, inspect list_project_state, and run the Auto fast-lane: pick the best-fitting style for this footage (or mix packs, or invent a look), fix subtitle mishearings, cut fillers and retakes, add restrained motion graphics and matched sound (max 3–5 FX per minute), render_composite, and visually verify qa/contact_*.png before you finish.";
@@ -236,7 +236,7 @@ const PRESETS: Array<PresetRules & { label: string; prompt: string }> = [
     needsMedia: true,
     ownStyle: true,
     prompt:
-      "Load the 'hormozi-viral' and 'director-storyboard' skills via cutroom_execute read_skill, inspect list_project_state, fix subtitle mishearings & cut duplicate retakes in words.json, and apply a clean high-retention edit (hormozi-pop captions, tight silence trim, intentional punch-ins without FX clutter, crisp HyperFrames stat callouts, matched SFX), render_composite, and visually verify qa/contact_*.png.",
+      "Load the 'hormozi-viral' and 'director-storyboard' skills via zeiko_execute read_skill, inspect list_project_state, fix subtitle mishearings & cut duplicate retakes in words.json, and apply a clean high-retention edit (hormozi-pop captions, tight silence trim, intentional punch-ins without FX clutter, crisp HyperFrames stat callouts, matched SFX), render_composite, and visually verify qa/contact_*.png.",
   },
   {
     label: "Cinematic documentary",
@@ -421,7 +421,7 @@ type StyleOption = { id: string; name: string; skill: string };
 /** Skills that steer the workflow rather than define a look; not offered as styles. */
 const WORKFLOW_SKILLS = new Set([
   "ad-maker",
-  "cutroom",
+  "zeiko",
   "video-harness",
   "director-storyboard",
   "remotion-hyperframes",

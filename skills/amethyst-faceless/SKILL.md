@@ -7,7 +7,7 @@ best_for: Faceless voice-note or AI-narrated 9:16 Shorts, Reels, and TikToks sty
 
 # Amethyst Faceless (Lavender & 3D Glass Motion Posters)
 
-A high-craft, **faceless-by-default** vertical (`1080x1920`, 30fps) motion-poster format rendered via Cutroom HyperFrames. Every spoken phrase gets its own tactile lavender/violet editorial poster: faint dashed grid, bold condensed italic serif display word wiping out of blur, crisp secondary sans lines appearing on exact word onsets, pre-rendered 3D Blender glass objects rising from below with motion blur, soft out-of-focus violet corner petals, and luminous white-bloom cuts.
+A high-craft, **faceless-by-default** vertical (`1080x1920`, 30fps) motion-poster format rendered via Zeiko HyperFrames. Every spoken phrase gets its own tactile lavender/violet editorial poster: faint dashed grid, bold condensed italic serif display word wiping out of blur, crisp secondary sans lines appearing on exact word onsets, pre-rendered 3D Blender glass objects rising from below with motion blur, soft out-of-focus violet corner petals, and luminous white-bloom cuts.
 
 ---
 
@@ -36,7 +36,7 @@ A high-craft, **faceless-by-default** vertical (`1080x1920`, 30fps) motion-poste
 
 ## 3. Built-In 3D Glass & Silhouette Library
 
-Use Cutroom's pre-rendered Blender glass assets directly in HyperFrames compositions (no Blender runtime needed at video render time):
+Use Zeiko's pre-rendered Blender glass assets directly in HyperFrames compositions (no Blender runtime needed at video render time):
 
 - **3D Glass Objects (`assets/art/glass/`):** `gem.webp`, `crystal.webp`, `crown.webp`, `card.webp`, `zero.webp` (`$0`), `link.webp`, `play.webp`, `cursor.webp`, `timeline.webp`, `queen.webp`, `rook_black.webp` (see `assets/art/glass/CREDITS.txt`).
 - **People Silhouettes (`assets/art/people/`):** `bust1.webp`..`bust5.webp` (highlight one silhouette in glowing violet to represent "the 1%" or standout idea) and `walk1.webp`..`walk3.webp` (winding crowd streams).

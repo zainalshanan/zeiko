@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "cutroom-mcp"
+name = "zeiko-mcp"
 path = "src/main.rs"
 
 [dependencies]

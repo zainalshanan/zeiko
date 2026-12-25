@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cutroom Zero-Key SVG Icon & Vector Asset Fetcher (icon_fetcher.py).
+Zeiko Zero-Key SVG Icon & Vector Asset Fetcher (icon_fetcher.py).
 
 Queries the public Iconify API (Lucide, Tabler, Phosphor, Solar, MDI — 200k+ open-source SVGs)
 and saves crisp local `.svg` files into `<project>/assets/icons/` so motion scenes depict real
@@ -25,7 +25,7 @@ def slugify(text: str) -> str:
 
 
 def http_get(url: str, timeout: int = 12) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "Cutroom-Studio/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Zeiko-Studio/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
 

@@ -94,7 +94,7 @@ const LocalFileChip: React.FC<{
           type="button"
           className="md-file-chip-action"
           onClick={handleSecondaryClick}
-          title={target.isFolder ? `Browse ${target.path} in Cutroom` : `Show ${target.path} in folder`}
+          title={target.isFolder ? `Browse ${target.path} in Zeiko` : `Show ${target.path} in folder`}
           aria-label={target.isFolder ? `Browse ${target.path}` : `Show ${target.path} in folder`}
         >
           {target.isFolder ? <Eye size={11} /> : <FolderOpen size={11} />}

@@ -264,7 +264,7 @@ export function resolveInlineCodeFileTarget(text: string): ResolvedLocalPath | n
 }
 
 /**
- * Rewrite local markdown image `src` into Cutroom's local raw-file URL so `![...](qa/contact_01.png)` renders inline.
+ * Rewrite local markdown image `src` into Zeiko's local raw-file URL so `![...](qa/contact_01.png)` renders inline.
  */
 export function resolveMarkdownImageSrc(
   src: string | undefined,

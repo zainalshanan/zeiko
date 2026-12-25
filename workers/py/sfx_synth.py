@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cutroom Local Procedural Foley & SFX Synthesizer (sfx_synth.py).
+Zeiko Local Procedural Foley & SFX Synthesizer (sfx_synth.py).
 
 Inspired by `earshot` (922 CPU-only sounds for coding agents):
   1. If `earshot` CLI is installed (`pip install "earshot @ git+https://github.com/Leonxlnx/earshot"`),
@@ -139,7 +139,7 @@ def main() -> None:
             json.dumps(
                 {
                     "ok": True,
-                    "engine": "cutroom-synth",
+                    "engine": "zeiko-synth",
                     "preset": preset,
                     "prompt": args.prompt,
                     "duration_sec": round(dur, 2),

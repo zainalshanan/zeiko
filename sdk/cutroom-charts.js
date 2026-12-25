@@ -1,5 +1,5 @@
 /**
- * Cutroom Data-Viz Primitives (sdk/cutroom-charts.js)
+ * Zeiko Data-Viz Primitives (sdk/cutroom-charts.js)
  * Deterministic, spring-animated Vox / financial chart renderers for 2D Canvas scenes.
  * Zero external dependencies. Pair with `sdk/cutroom-motion.js`.
  */

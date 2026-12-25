@@ -1,4 +1,4 @@
-//! First-run setup: detects the programs Cutroom renders with and installs missing ones into
+//! First-run setup: detects the programs Zeiko renders with and installs missing ones into
 //! `<workspace>/.runtime` without admin rights, package managers or a terminal.
 //!
 //! - FFmpeg + FFprobe: static builds (BtbN on Windows/Linux, martin-riedl.de on macOS)
@@ -20,7 +20,7 @@ pub struct SetupComponent {
     pub id: &'static str,
     pub label: &'static str,
     pub why: &'static str,
-    /// Cutroom can't render without it.
+    /// Zeiko can't render without it.
     pub required: bool,
     pub ok: bool,
     pub detail: String,
@@ -35,7 +35,7 @@ pub struct SetupComponent {
 
 pub const COMPONENT_IDS: &[&str] = &["ffmpeg", "node", "browser", "python", "claude", "agy", "codex"];
 
-/// AI director CLIs Cutroom can install. None is preferred: the user picks whichever plan they have.
+/// AI director CLIs Zeiko can install. None is preferred: the user picks whichever plan they have.
 pub const AGENT_IDS: &[&str] = &["claude", "agy", "codex"];
 
 pub fn runtime_dir(root: &Path) -> PathBuf {
@@ -50,7 +50,7 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }
 
-/// Folders added to PATH for every process Cutroom starts: the managed runtime plus the usual places
+/// Folders added to PATH for every process Zeiko starts: the managed runtime plus the usual places
 /// CLIs live, because apps launched from Finder/Explorer start with a minimal PATH.
 pub fn extra_path_dirs(root: &Path) -> Vec<PathBuf> {
     let rt = runtime_dir(root);
@@ -785,7 +785,7 @@ pub fn open_sign_in_terminal(binary: &str) -> Result<(), String> {
     } else if cfg!(windows) {
         let mut cmd = Command::new("cmd");
         cmd.current_dir(&cwd)
-            .args(["/C", "start", "Cutroom Sign In", "cmd", "/K"])
+            .args(["/C", "start", "Zeiko Sign In", "cmd", "/K"])
             .arg(&bin);
         for arg in sub_args {
             cmd.arg(arg);

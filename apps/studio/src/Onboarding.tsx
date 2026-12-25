@@ -40,7 +40,7 @@ export const Onboarding: React.FC<OnboardingProps> = ({
 
   return (
     <div className="modal-backdrop">
-      <div className="dialog onboarding" role="dialog" aria-modal="true" aria-label="Welcome to Cutroom">
+      <div className="dialog onboarding" role="dialog" aria-modal="true" aria-label="Welcome to Zeiko">
         <div className="onboarding-steps" aria-hidden="true">
           {STEPS.map((s, i) => <span key={s} className={i <= step ? "done" : ""} />)}
         </div>
@@ -51,7 +51,7 @@ export const Onboarding: React.FC<OnboardingProps> = ({
               <div className="onboarding-hero">
                 <span className="logo-mark"><Scissors size={22} strokeWidth={2.2} /></span>
                 <div>
-                  <h2 className="dialog-title" style={{ fontSize: 22 }}>Welcome to Cutroom</h2>
+                  <h2 className="dialog-title" style={{ fontSize: 22 }}>Welcome to Zeiko</h2>
                   <p className="dialog-sub" style={{ fontSize: 14 }}>
                     Turn raw footage, a voice note or a script into a finished video, with an AI director that edits
                     alongside you.
@@ -81,7 +81,7 @@ export const Onboarding: React.FC<OnboardingProps> = ({
               <div>
                 <h2 className="dialog-title">Choose your AI director</h2>
                 <p className="dialog-sub">
-                  Cutroom works with the AI agent you already use. It runs on your computer and uses your existing plan, with no
+                  Zeiko works with the AI agent you already use. It runs on your computer and uses your existing plan, with no
                   API keys needed.
                 </p>
               </div>

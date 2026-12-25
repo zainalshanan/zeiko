@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cutroom Audio Envelope Extractor (audio_envelope.py).
+Zeiko Audio Envelope Extractor (audio_envelope.py).
 
 Extracts deterministic per-frame normalized `[rms, bass, peak]` values (0.0..1.0) from any audio/video
 file via FFmpeg PCM decoding (zero extra Python dependencies) so HTML/SVG/Canvas/Three.js scenes can

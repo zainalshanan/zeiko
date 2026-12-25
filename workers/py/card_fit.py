@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cutroom type-card fit (card_fit.py).
+Zeiko type-card fit (card_fit.py).
 
 For a word that sits behind the speaker: measures how much of it the speaker's cut-out hides, and
 how far the card has to move up so only the bottom of the word is tucked behind the head.

@@ -7,7 +7,7 @@ best_for: High-CTR 4-variant YouTube thumbnails (1280x720) and Instagram/TikTok 
 
 # Thumbnail & Cover Generator (4-Variant Comparison Grid)
 
-A disciplined, high-CTR packaging workflow that generates **4 genuinely distinct thumbnail/cover concepts** locally via Cutroom's `render_slides` (plus optional `subject_matte` speaker cut-outs), outputting full-resolution variants AND a `2x2` side-by-side comparison sheet so the creator can pick the winner at real feed scale.
+A disciplined, high-CTR packaging workflow that generates **4 genuinely distinct thumbnail/cover concepts** locally via Zeiko's `render_slides` (plus optional `subject_matte` speaker cut-outs), outputting full-resolution variants AND a `2x2` side-by-side comparison sheet so the creator can pick the winner at real feed scale.
 
 ---
 
@@ -44,7 +44,7 @@ Always deliver **4 genuinely different creative angles** so the creator can comp
 
 ---
 
-## 4. Cutroom Execution (`subject_matte` + `render_slides`)
+## 4. Zeiko Execution (`subject_matte` + `render_slides`)
 
 1. **Frame Extraction:** If cutting from an existing video, grab crisp candidate frames via `shot_sheets` (choosing open eyes, sharp focus, expressive reaction, clean lighting).
 2. **Optional Cutout (`subject_matte`):** Run `subject_matte` on the chosen hero frame to separate subject cleanly from background, enabling clean drop shadows, rim glows, and depth-layered text behind the shoulders.

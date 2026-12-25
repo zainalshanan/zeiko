@@ -8,7 +8,7 @@ process.stdin.on("data", (c) => (raw += c)).on("end", () => {
     hookSpecificOutput: {
       hookEventName: "PostToolUse",
       additionalContext:
-        "A commit was just made in the Cutroom repo. If you have not already for these changes, follow the 'After every commit' checklist in .claude/skills/release/SKILL.md: check whether the README needs updating and whether a new version/tag/release is due. Do not tag or publish unless the developer asked.",
+        "A commit was just made in the Zeiko repo. If you have not already for these changes, follow the 'After every commit' checklist in .claude/skills/release/SKILL.md: check whether the README needs updating and whether a new version/tag/release is due. Do not tag or publish unless the developer asked.",
     },
   }));
 });

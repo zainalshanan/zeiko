@@ -1,12 +1,12 @@
 {
-  "name": "cutroom",
+  "name": "zeiko",
   "version": "0.3.0",
   "private": true,
-  "description": "Cutroom Studio: AI video harness for short-form content",
+  "description": "Zeiko Studio: AI video harness for short-form content",
   "scripts": {
     "start": "node scripts/start.mjs",
     "dev": "node scripts/dev.mjs",
-    "doctor": "cargo run -q -p vh-cli --bin cutroom -- setup --check",
+    "doctor": "cargo run -q -p vh-cli --bin zeiko -- setup --check",
     "test": "cargo test --workspace && pnpm --filter @video-harness/studio exec tsc -b",
     "bundle": "node scripts/bundle.mjs",
     "tauri": "tauri"

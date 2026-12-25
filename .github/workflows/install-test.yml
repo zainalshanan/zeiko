@@ -41,24 +41,24 @@ jobs:
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
-      CUTROOM_SRC: ${{ github.workspace }}/../Cutroom-src
-      CUTROOM_BRANCH: ${{ github.head_ref || github.ref_name }}
-      CUTROOM_NO_LAUNCH: "1"
+      ZEIKO_SRC: ${{ github.workspace }}/../Zeiko-src
+      ZEIKO_BRANCH: ${{ github.head_ref || github.ref_name }}
+      ZEIKO_NO_LAUNCH: "1"
     steps:
       - name: Run the one-line installer
         run: |
-          gh api -H "Accept: application/vnd.github.raw" "repos/${{ github.repository }}/contents/install.sh?ref=$CUTROOM_BRANCH" | bash
+          gh api -H "Accept: application/vnd.github.raw" "repos/${{ github.repository }}/contents/install.sh?ref=$ZEIKO_BRANCH" | bash
       - name: Launcher app was added to ~/Applications
-        run: test -x "$HOME/Applications/Cutroom Studio.app/Contents/MacOS/cutroom-launcher"
+        run: test -x "$HOME/Applications/Zeiko Studio.app/Contents/MacOS/zeiko-launcher"
       - name: Runtime tools are installed
         run: |
-          cd "$CUTROOM_SRC"
-          ./target/release/cutroom setup --check | tee check.txt
+          cd "$ZEIKO_SRC"
+          ./target/release/zeiko setup --check | tee check.txt
           ! grep -q "✗" check.txt
       - name: Desktop app starts the engine
         run: |
-          cd "$CUTROOM_SRC"
-          ./apps/desktop/src-tauri/target/release/cutroom-studio > app.log 2>&1 &
+          cd "$ZEIKO_SRC"
+          ./apps/desktop/src-tauri/target/release/zeiko-studio > app.log 2>&1 &
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:4747/api/health; then echo; exit 0; fi
             sleep 1
@@ -72,30 +72,30 @@ jobs:
     timeout-minutes: 20
     env:
       GH_TOKEN: ${{ github.token }}
-      CUTROOM_NO_LAUNCH: "1"
+      ZEIKO_NO_LAUNCH: "1"
       REF: ${{ github.head_ref || github.ref_name }}
-      CUTROOM_HOME: ${{ github.workspace }}/../cutroom-home
+      ZEIKO_HOME: ${{ github.workspace }}/../zeiko-home
     steps:
       - name: Run the one-line app installer
         run: |
           gh api -H "Accept: application/vnd.github.raw" "repos/${{ github.repository }}/contents/install-app.sh?ref=$REF" | bash
       - name: App is in Applications with no quarantine flag
         run: |
-          APP="/Applications/Cutroom Studio.app"
-          test -d "$APP" || APP="$HOME/Applications/Cutroom Studio.app"
+          APP="/Applications/Zeiko Studio.app"
+          test -d "$APP" || APP="$HOME/Applications/Zeiko Studio.app"
           test -d "$APP"
           ! xattr -r "$APP" | grep -q com.apple.quarantine
           echo "APP=$APP" >> "$GITHUB_ENV"
       - name: App starts its engine and sets up the workspace
         run: |
-          "$APP/Contents/MacOS/cutroom-studio" > app.log 2>&1 &
+          "$APP/Contents/MacOS/zeiko-studio" > app.log 2>&1 &
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:4747/api/health; then echo; break; fi
             sleep 1
           done
           curl -fsS http://127.0.0.1:4747/api/health || { cat app.log; exit 1; }
-          test -f "$CUTROOM_HOME/skills/style_catalog.json"
-          test -f "$CUTROOM_HOME/BUNDLE_ID"
+          test -f "$ZEIKO_HOME/skills/style_catalog.json"
+          test -f "$ZEIKO_HOME/BUNDLE_ID"
 
   app-windows:
     name: App install (Windows)
@@ -104,9 +104,9 @@ jobs:
     timeout-minutes: 20
     env:
       GH_TOKEN: ${{ github.token }}
-      CUTROOM_NO_LAUNCH: "1"
+      ZEIKO_NO_LAUNCH: "1"
       REF: ${{ github.head_ref || github.ref_name }}
-      CUTROOM_HOME: ${{ github.workspace }}\..\cutroom-home
+      ZEIKO_HOME: ${{ github.workspace }}\..\zeiko-home
     steps:
       - name: Run the one-line app installer
         shell: powershell
@@ -115,10 +115,10 @@ jobs:
       - name: App starts its engine and sets up the workspace
         shell: powershell
         run: |
-          $app = Join-Path $env:LOCALAPPDATA 'Cutroom Studio\cutroom-studio.exe'
+          $app = Join-Path $env:LOCALAPPDATA 'Zeiko Studio\zeiko-studio.exe'
           if (-not (Test-Path $app)) { throw "not installed: $app" }
           Start-Process $app
           $ok = $false
           for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; try { Invoke-RestMethod http://127.0.0.1:4747/api/health; $ok = $true; break } catch {} }
           if (-not $ok) { throw 'engine did not start' }
-          if (-not (Test-Path "$env:CUTROOM_HOME\skills\style_catalog.json")) { throw 'workspace not set up' }
+          if (-not (Test-Path "$env:ZEIKO_HOME\skills\style_catalog.json")) { throw 'workspace not set up' }

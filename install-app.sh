@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# Cutroom Studio: install the ready-made app on macOS (no build tools needed).
+# Zeiko Studio: install the ready-made app on macOS (no build tools needed).
 #
-#   gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/videoharness/contents/install-app.sh | bash
+#   gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/zeiko/contents/install-app.sh | bash
 #
 # Downloads the latest .dmg for this Mac (Apple Silicon or Intel) from GitHub
-# Releases, copies Cutroom Studio into Applications and opens it. Files
+# Releases, copies Zeiko Studio into Applications and opens it. Files
 # downloaded this way aren't quarantined, so macOS doesn't block the unsigned app.
 #
 # Options (environment variables):
-#   CUTROOM_INSTALLER   use this local .dmg instead of downloading
-#   CUTROOM_APP_DIR     install here instead of /Applications (or ~/Applications)
-#   CUTROOM_NO_LAUNCH   set to 1 to skip opening Cutroom at the end
+#   ZEIKO_INSTALLER   use this local .dmg instead of downloading
+#   ZEIKO_APP_DIR     install here instead of /Applications (or ~/Applications)
+#   ZEIKO_NO_LAUNCH   set to 1 to skip opening Zeiko at the end
 set -euo pipefail
 
-REPO="zainalshanan/videoharness"
-APP_NAME="Cutroom Studio.app"
+REPO="zainalshanan/zeiko"
+APP_NAME="Zeiko Studio.app"
 
 say()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 ok()   { printf '  \033[32m+\033[0m %s\n' "$*"; }
@@ -28,13 +28,13 @@ case "$(uname -m)" in
   *) die "Unsupported Mac processor: $(uname -m)" ;;
 esac
 
-printf '\n\033[1mCutroom Studio installer\033[0m (%s Mac)\n\n' "$CHIP"
+printf '\n\033[1mZeiko Studio installer\033[0m (%s Mac)\n\n' "$CHIP"
 
 if pgrep -f "$APP_NAME/Contents/MacOS" >/dev/null 2>&1; then
-  die "Cutroom is open. Quit it (Cutroom Studio → Quit), then run this again."
+  die "Zeiko is open. Quit it (Zeiko Studio → Quit), then run this again."
 fi
 
-WORK="$(mktemp -d -t cutroom-install)"
+WORK="$(mktemp -d -t zeiko-install)"
 MOUNT=""
 cleanup() {
   if [ -n "$MOUNT" ]; then hdiutil detach "$MOUNT" -quiet >/dev/null 2>&1 || true; fi
@@ -42,17 +42,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ -n "${CUTROOM_INSTALLER:-}" ]; then
-  DMG="$CUTROOM_INSTALLER"
-  [ -f "$DMG" ] || die "CUTROOM_INSTALLER not found: $DMG"
+if [ -n "${ZEIKO_INSTALLER:-}" ]; then
+  DMG="$ZEIKO_INSTALLER"
+  [ -f "$DMG" ] || die "ZEIKO_INSTALLER not found: $DMG"
   say "Using local installer $DMG"
 else
-  say "Downloading the latest Cutroom Studio for $CHIP"
+  say "Downloading the latest Zeiko Studio for $CHIP"
   if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
     gh release download --repo "$REPO" --pattern "$PATTERN" --dir "$WORK" --clobber \
       || die "Could not download the installer. Check that a release has been published and that you have access to the repo."
   else
-    API_JSON="$(curl -fsSL -H 'User-Agent: cutroom-installer' "https://api.github.com/repos/$REPO/releases/latest")" \
+    API_JSON="$(curl -fsSL -H 'User-Agent: zeiko-installer' "https://api.github.com/repos/$REPO/releases/latest")" \
       || die "Could not reach the release. If the repo is private, install the GitHub CLI and sign in first: brew install gh && gh auth login"
     SUFFIX="${PATTERN#\*}"
     URL="$(printf '%s' "$API_JSON" | grep -o '"browser_download_url": *"[^"]*"' | sed 's/.*"\(http[^"]*\)"/\1/' | grep -- "$SUFFIX\$" | head -n1)"
@@ -65,12 +65,14 @@ else
 fi
 
 say "Installing"
-MOUNT="$(mktemp -d -t cutroom-dmg)"
+MOUNT="$(mktemp -d -t zeiko-dmg)"
 hdiutil attach "$DMG" -nobrowse -readonly -quiet -mountpoint "$MOUNT" || die "Couldn't open the disk image."
+# Releases from before the rename ship the app as Cutroom Studio.
+[ -d "$MOUNT/$APP_NAME" ] || { [ -d "$MOUNT/Cutroom Studio.app" ] && APP_NAME="Cutroom Studio.app"; }
 [ -d "$MOUNT/$APP_NAME" ] || die "The disk image doesn't contain $APP_NAME."
 
-if [ -n "${CUTROOM_APP_DIR:-}" ]; then
-  DEST_DIR="$CUTROOM_APP_DIR"
+if [ -n "${ZEIKO_APP_DIR:-}" ]; then
+  DEST_DIR="$ZEIKO_APP_DIR"
 elif [ -w /Applications ]; then
   DEST_DIR="/Applications"
 else
@@ -85,15 +87,19 @@ MOUNT=""
 xattr -dr com.apple.quarantine "$DEST_DIR/$APP_NAME" 2>/dev/null || true
 ok "Installed to $DEST_DIR/$APP_NAME"
 
-WORKSPACE="${CUTROOM_HOME:-$HOME/Cutroom}"
-printf '\n\033[1;32mCutroom Studio is installed.\033[0m\n'
-echo "  Open it from:  $DEST_DIR → Cutroom Studio (or Spotlight: \"Cutroom\")"
+WORKSPACE="${ZEIKO_HOME:-${CUTROOM_HOME:-}}"
+if [ -z "$WORKSPACE" ]; then
+  # Installs from before the rename keep their projects in ~/Cutroom.
+  if [ ! -d "$HOME/Zeiko" ] && [ -d "$HOME/Cutroom" ]; then WORKSPACE="$HOME/Cutroom"; else WORKSPACE="$HOME/Zeiko"; fi
+fi
+printf '\n\033[1;32mZeiko Studio is installed.\033[0m\n'
+echo "  Open it from:  $DEST_DIR → Zeiko Studio (or Spotlight: \"Zeiko\")"
 echo "  Projects:      $WORKSPACE/projects"
 echo "  First run:     pick your AI director (Claude Code, Antigravity or Codex) and"
 echo "                 press \"Install everything\" to add FFmpeg and the other tools."
 echo
 
-if [ "${CUTROOM_NO_LAUNCH:-}" != "1" ]; then
-  say "Opening Cutroom"
+if [ "${ZEIKO_NO_LAUNCH:-}" != "1" ]; then
+  say "Opening Zeiko"
   open "$DEST_DIR/$APP_NAME"
 fi

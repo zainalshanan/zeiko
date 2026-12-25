@@ -23,7 +23,7 @@ use tower_http::services::ServeFile;
 use uuid::Uuid;
 
 use vh_core::agent::{
-    clear_driver_sessions, detect_cli_agents, register_cutroom_mcp, run_cli_agent_turn,
+    clear_driver_sessions, detect_cli_agents, register_zeiko_mcp, run_cli_agent_turn,
     stream_cli_agent_turn_resumable, AgentRunOptions, AgentStreamEvent, AgentUsage,
 };
 use vh_core::cache::ContentCache;
@@ -759,7 +759,7 @@ pub async fn run_server(projects_dir: PathBuf, port: u16) -> Result<()> {
         .with_state(state);
 
     let addr = format!("127.0.0.1:{port}");
-    println!("Cutroom Studio API listening on http://{addr}");
+    println!("Zeiko Studio API listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     axum::serve(listener, app).await?;
     Ok(())
@@ -860,7 +860,7 @@ struct SignInReq {
 }
 
 async fn open_sign_in_api(Json(req): Json<SignInReq>) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    // Only CLIs Cutroom knows about can be opened, never an arbitrary command.
+    // Only CLIs Zeiko knows about can be opened, never an arbitrary command.
     let agent = detect_cli_agents()
         .into_iter()
         .find(|a| a.id == req.agent)
@@ -892,7 +892,7 @@ async fn register_agent_mcp_api(
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let root = state.harness_root.clone();
     let agent = req.agent.clone();
-    let msg = tokio::task::spawn_blocking(move || register_cutroom_mcp(&agent, &root))
+    let msg = tokio::task::spawn_blocking(move || register_zeiko_mcp(&agent, &root))
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
@@ -1208,7 +1208,7 @@ async fn agent_prompt_stream(
         effort: req.effort.clone(),
     };
 
-    // Relay `.vh-progress.json` (written by long Cutroom ops) as `progress` events so a
+    // Relay `.vh-progress.json` (written by long Zeiko ops) as `progress` events so a
     // multi-minute step shows what it is doing instead of an unexplained spinner.
     vh_core::progress::clear(&dir);
     let (progress_stop_tx, mut progress_stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -2279,7 +2279,7 @@ fn path_within_root(candidate: &Path, root: &Path) -> bool {
     }
 }
 
-/// Resolve a relative or absolute local path inside the active project, Cutroom workspace, or shared folders.
+/// Resolve a relative or absolute local path inside the active project, Zeiko workspace, or shared folders.
 fn resolve_allowed_local_path(
     state: &AppState,
     project_name: &str,
@@ -4929,7 +4929,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_serve_file_with_range_get_head_and_416() {
-        let tmp_dir = std::env::temp_dir().join(format!("cutroom_range_test_{}", Uuid::new_v4()));
+        let tmp_dir = std::env::temp_dir().join(format!("zeiko_range_test_{}", Uuid::new_v4()));
         fs::create_dir_all(&tmp_dir).unwrap();
         let sample_path = tmp_dir.join("clip.mp4");
         let payload: Vec<u8> = (0..1024u32).map(|i| (i % 251) as u8).collect();
@@ -4996,7 +4996,7 @@ mod tests {
 
     #[test]
     fn test_scan_project_media_lists_raw_audio_renders_qa_and_slides() {
-        let tmp_dir = std::env::temp_dir().join(format!("cutroom_scan_test_{}", Uuid::new_v4()));
+        let tmp_dir = std::env::temp_dir().join(format!("zeiko_scan_test_{}", Uuid::new_v4()));
         fs::create_dir_all(tmp_dir.join("raw")).unwrap();
         fs::create_dir_all(tmp_dir.join("renders")).unwrap();
         fs::create_dir_all(tmp_dir.join("qa")).unwrap();
@@ -5077,7 +5077,7 @@ mod tests {
     #[test]
     fn test_skills_catalog_merges_curated_and_dropin_skills() {
         let tmp_root =
-            std::env::temp_dir().join(format!("cutroom_catalog_test_{}", Uuid::new_v4()));
+            std::env::temp_dir().join(format!("zeiko_catalog_test_{}", Uuid::new_v4()));
         let skills_dir = tmp_root.join("skills");
         fs::create_dir_all(skills_dir.join("my-community-pack").join("assets")).unwrap();
 
@@ -5191,7 +5191,7 @@ mod tests {
             "script.md"
         );
 
-        let tmp = std::env::temp_dir().join(format!("cutroom_path_test_{}", Uuid::new_v4()));
+        let tmp = std::env::temp_dir().join(format!("zeiko_path_test_{}", Uuid::new_v4()));
         let projects_dir = tmp.join("projects");
         let proj_dir = projects_dir.join("forza");
         fs::create_dir_all(proj_dir.join("renders")).unwrap();
@@ -5199,7 +5199,7 @@ mod tests {
         fs::write(proj_dir.join("renders").join("out.mp4"), b"mp4").unwrap();
         fs::write(proj_dir.join("assets").join("brand").join("logo.png"), b"png").unwrap();
 
-        let outside = std::env::temp_dir().join(format!("cutroom_outside_{}.txt", Uuid::new_v4()));
+        let outside = std::env::temp_dir().join(format!("zeiko_outside_{}.txt", Uuid::new_v4()));
         fs::write(&outside, b"secret").unwrap();
 
         let state = AppState {

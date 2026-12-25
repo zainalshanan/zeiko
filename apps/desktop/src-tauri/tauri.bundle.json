@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "active": true,
-    "publisher": "Cutroom",
+    "publisher": "Zeiko",
     "category": "Video",
     "shortDescription": "AI video studio for short-form content",
     "longDescription": "Record or upload, direct edits with your own AI agent, and export short-form videos rendered on your computer.",
@@ -13,7 +13,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "externalBin": ["binaries/cutroom", "binaries/cutroom-mcp"],
+    "externalBin": ["binaries/zeiko", "binaries/zeiko-mcp"],
     "resources": ["payload/**/*"],
     "macOS": {
       "minimumSystemVersion": "11.0",

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cutroom Wikimedia Commons Asset & Attribution Fetcher (fetch_wikimedia.py).
+Zeiko Wikimedia Commons Asset & Attribution Fetcher (fetch_wikimedia.py).
 
 Sequentially queries Wikimedia Commons (`action=query&generator=search&gsrnamespace=6`)
 with a polite User-Agent, filters to public-domain and Creative Commons JPEG/PNG/WEBP
@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 
 API_URL = "https://commons.wikimedia.org/w/api.php"
-USER_AGENT = "CutroomVideoHarness/1.0 (https://github.com/cutroom; local-media-tool) Python/urllib"
+USER_AGENT = "ZeikoVideoHarness/1.0 (https://github.com/zeiko; local-media-tool) Python/urllib"
 ALLOWED_MIMES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 
 
@@ -191,7 +191,7 @@ def write_credits_md(credits_md: Path, records: list[dict]) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Cutroom Wikimedia Commons sequential image fetcher.")
+    parser = argparse.ArgumentParser(description="Zeiko Wikimedia Commons sequential image fetcher.")
     parser.add_argument("--out-dir", required=True, help="Output directory for downloaded images and credits.")
     parser.add_argument("--queries", required=True, help="JSON array or comma-separated list of search queries.")
     parser.add_argument("--per-query", type=int, default=4, help="Max images to download per query (default: 4).")

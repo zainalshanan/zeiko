@@ -53,7 +53,7 @@ pub struct AgentStreamEvent {
     pub usage: Option<AgentUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed: Option<bool>,
-    /// On a failed `tool_done` for a batched `cutroom_execute`: how many of its ops finished before the
+    /// On a failed `tool_done` for a batched `zeiko_execute`: how many of its ops finished before the
     /// failing one, so only that op is marked as failed and the ops after it as not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_done: Option<usize>,
@@ -94,7 +94,7 @@ pub struct CliAgentInfo {
     /// Short account/plan label when signed in (e.g. "user@example.com (Pro)").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_label: Option<String>,
-    /// Whether the Cutroom MCP server is already wired/registered for this agent.
+    /// Whether the Zeiko MCP server is already wired/registered for this agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_registered: Option<bool>,
     /// Selectable model presets shown in the Studio composer.
@@ -388,10 +388,10 @@ fn sanitize_cli_option(opt: Option<&str>) -> Option<String> {
     }
 }
 
-/// Check whether the Cutroom MCP server is registered for a given CLI driver.
-pub fn probe_cutroom_mcp_registered(id: &str) -> Option<bool> {
+/// Check whether the Zeiko MCP server is registered for a given CLI driver.
+pub fn probe_zeiko_mcp_registered(id: &str) -> Option<bool> {
     match id {
-        // Claude Code receives Cutroom's `--mcp-config` automatically on every spawn.
+        // Claude Code receives Zeiko's `--mcp-config` automatically on every spawn.
         "claude" => Some(true),
         "agy" => {
             let home = user_home_dir()?;
@@ -405,7 +405,7 @@ pub fn probe_cutroom_mcp_registered(id: &str) -> Option<bool> {
                         if val
                             .get("mcpServers")
                             .and_then(|v| v.as_object())
-                            .map(|m| m.keys().any(|k| k.eq_ignore_ascii_case("cutroom")))
+                            .map(|m| m.keys().any(|k| k.eq_ignore_ascii_case("zeiko")))
                             .unwrap_or(false)
                         {
                             return Some(true);
@@ -420,7 +420,7 @@ pub fn probe_cutroom_mcp_registered(id: &str) -> Option<bool> {
             let cfg = home.join(".codex").join("config.toml");
             if let Ok(raw) = std::fs::read_to_string(&cfg) {
                 let lower = raw.to_ascii_lowercase();
-                if lower.contains("[mcp_servers.cutroom]") || lower.contains("[mcp_servers.\"cutroom\"]") {
+                if lower.contains("[mcp_servers.zeiko]") || lower.contains("[mcp_servers.\"zeiko\"]") {
                     return Some(true);
                 }
             }
@@ -430,28 +430,31 @@ pub fn probe_cutroom_mcp_registered(id: &str) -> Option<bool> {
     }
 }
 
-/// One-click registration of Cutroom's local `cutroom-mcp` server for Antigravity CLI or Codex CLI.
-pub fn register_cutroom_mcp(driver: &str, harness_root: &Path) -> VhResult<String> {
-    let mcp_bin = resolve_target_bin(harness_root, "cutroom-mcp");
+/// One-click registration of Zeiko's local `zeiko-mcp` server for Antigravity CLI or Codex CLI.
+pub fn register_zeiko_mcp(driver: &str, harness_root: &Path) -> VhResult<String> {
+    let mcp_bin = resolve_target_bin(harness_root, "zeiko-mcp");
     let clean_bin = mcp_bin
         .to_string_lossy()
         .trim_start_matches(r"\\?\")
         .to_string();
 
     match driver {
-        "claude" => Ok("Claude Code already receives Cutroom MCP automatically on every run.".into()),
+        "claude" => Ok("Claude Code already receives Zeiko MCP automatically on every run.".into()),
         "agy" => {
             let bin = which::which("agy").map_err(|_| {
                 VhError::Config("Antigravity CLI (`agy`) is not installed.".into())
             })?;
-            let out = run_sync_probe(&bin, &["mcp", "add", "cutroom", &clean_bin]).ok_or_else(|| {
+            // The server was called `cutroom` before the rename; that entry points at a binary
+            // that is no longer built.
+            let _ = run_sync_probe(&bin, &["mcp", "remove", "cutroom"]);
+            let out = run_sync_probe(&bin, &["mcp", "add", "zeiko", &clean_bin]).ok_or_else(|| {
                 VhError::Worker {
                     provider: "agy".into(),
                     message: "Failed to run `agy mcp add`.".into(),
                 }
             })?;
             if out.status.success() {
-                Ok(format!("Registered Cutroom MCP in Antigravity CLI ({clean_bin})."))
+                Ok(format!("Registered Zeiko MCP in Antigravity CLI ({clean_bin})."))
             } else {
                 let err = format!(
                     "{}\n{}",
@@ -472,13 +475,14 @@ pub fn register_cutroom_mcp(driver: &str, harness_root: &Path) -> VhResult<Strin
         }
         "codex" => {
             if let Ok(bin) = which::which("codex") {
-                if let Some(out) = run_sync_probe(&bin, &["mcp", "add", "cutroom", "--", &clean_bin]) {
+                let _ = run_sync_probe(&bin, &["mcp", "remove", "cutroom"]);
+                if let Some(out) = run_sync_probe(&bin, &["mcp", "add", "zeiko", "--", &clean_bin]) {
                     if out.status.success() {
-                        return Ok(format!("Registered Cutroom MCP in Codex CLI ({clean_bin})."));
+                        return Ok(format!("Registered Zeiko MCP in Codex CLI ({clean_bin})."));
                     }
                 }
             }
-            // Fallback: write `[mcp_servers.cutroom]` cleanly into `~/.codex/config.toml`.
+            // Fallback: write `[mcp_servers.zeiko]` cleanly into `~/.codex/config.toml`.
             let home = user_home_dir().ok_or_else(|| {
                 VhError::Config("Could not locate home directory for ~/.codex/config.toml".into())
             })?;
@@ -487,18 +491,18 @@ pub fn register_cutroom_mcp(driver: &str, harness_root: &Path) -> VhResult<Strin
             let cfg_path = cfg_dir.join("config.toml");
             let mut body = std::fs::read_to_string(&cfg_path).unwrap_or_default();
             let lower = body.to_ascii_lowercase();
-            if lower.contains("[mcp_servers.cutroom]") || lower.contains("[mcp_servers.\"cutroom\"]") {
-                return Ok("Cutroom MCP is already registered in ~/.codex/config.toml.".into());
+            if lower.contains("[mcp_servers.zeiko]") || lower.contains("[mcp_servers.\"zeiko\"]") {
+                return Ok("Zeiko MCP is already registered in ~/.codex/config.toml.".into());
             }
             let escaped = clean_bin.replace('\\', "\\\\").replace('"', "\\\"");
             if !body.is_empty() && !body.ends_with('\n') {
                 body.push('\n');
             }
             body.push_str(&format!(
-                "\n[mcp_servers.cutroom]\ncommand = \"{escaped}\"\nargs = []\n"
+                "\n[mcp_servers.zeiko]\ncommand = \"{escaped}\"\nargs = []\n"
             ));
             std::fs::write(&cfg_path, body)?;
-            Ok(format!("Registered Cutroom MCP in {}", cfg_path.display()))
+            Ok(format!("Registered Zeiko MCP in {}", cfg_path.display()))
         }
         other => Err(VhError::Config(format!(
             "Unknown CLI driver '{other}'. Expected one of: claude, agy, codex"
@@ -525,7 +529,7 @@ pub fn detect_cli_agents() -> Vec<CliAgentInfo> {
                         None => (None, None),
                     };
                     let mcp_registered = if found.is_some() {
-                        probe_cutroom_mcp_registered(id)
+                        probe_zeiko_mcp_registered(id)
                     } else {
                         None
                     };
@@ -595,11 +599,11 @@ fn resolve_target_bin(harness_root: &Path, name: &str) -> std::path::PathBuf {
     debug
 }
 
-/// Build the director brief every CLI (Claude Code, Antigravity, Codex) receives: how Cutroom works,
+/// Build the director brief every CLI (Claude Code, Antigravity, Codex) receives: how Zeiko works,
 /// every style pack on disk, the style-selection rules, the user's extra folders, brand memory and the request.
 fn build_harness_prompt(project_dir: &Path, harness_root: &Path, user_prompt: &str) -> String {
-    let cli_bin = resolve_target_bin(harness_root, "cutroom");
-    let sdk_path = harness_root.join("sdk").join("cutroom.d.ts");
+    let cli_bin = resolve_target_bin(harness_root, "zeiko");
+    let sdk_path = harness_root.join("sdk").join("zeiko.d.ts");
     // The brand kit is opt-in (Settings → Brand kit); without consent the director gets none of it.
     let brand_block = if crate::workspace::brand_kit_shared(harness_root) {
         crate::workspace::build_brand_memory_prompt_block(harness_root)
@@ -620,29 +624,29 @@ fn build_harness_prompt(project_dir: &Path, harness_root: &Path, user_prompt: &s
     };
 
     format!(
-        "You are the AI director inside Cutroom, a folder-based desktop video studio. You are a full coding agent with direct access to the project folder: the app is just a live view of it (`raw/`, `renders/`, `scenes/`, `qa/`, `assets/`). Anything you write to `renders/` shows up in the app's player.\n\
+        "You are the AI director inside Zeiko, a folder-based desktop video studio. You are a full coding agent with direct access to the project folder: the app is just a live view of it (`raw/`, `renders/`, `scenes/`, `qa/`, `assets/`). Anything you write to `renders/` shows up in the app's player.\n\
          Narrate briefly before each group of tool calls, and end with a concise summary linking output paths in inline code (e.g. `renders/final.mp4`).\n\n\
          {brand_block}\
          - Project: {proj}\n\
-         - Cutroom root: {root}\n\
+         - Zeiko root: {root}\n\
          {folders_block}\
          - CLI: {cli} | SDK: {sdk} | Motion SDK: `{root}\\sdk\\cutroom-motion.js`\n\n\
-         HOW TO WORK (you choose the method; Cutroom extends you, it never limits you):\n\
-         - Edit directly whenever that gives a better result: run ffmpeg/ffprobe, write Python or Node scripts, hand-write HTML/GSAP, Remotion or Manim scenes, or edit `edit_plan.json`, `words.json` and `zoom_keyframes.json` yourself. You can mix this freely with Cutroom ops in the same job.\n\
-         - Cutroom ops are shortcuts, not rules. Reach for them when they save work (transcription, filler cuts, captions, SFX/music library, ducking, alpha overlays, web capture, contact sheets, OTIO export). If an op's fixed pipeline can't do what the edit needs, drop down to ffmpeg or code rather than settling for less.\n\
+         HOW TO WORK (you choose the method; Zeiko extends you, it never limits you):\n\
+         - Edit directly whenever that gives a better result: run ffmpeg/ffprobe, write Python or Node scripts, hand-write HTML/GSAP, Remotion or Manim scenes, or edit `edit_plan.json`, `words.json` and `zoom_keyframes.json` yourself. You can mix this freely with Zeiko ops in the same job.\n\
+         - Zeiko ops are shortcuts, not rules. Reach for them when they save work (transcription, filler cuts, captions, SFX/music library, ducking, alpha overlays, web capture, contact sheets, OTIO export). If an op's fixed pipeline can't do what the edit needs, drop down to ffmpeg or code rather than settling for less.\n\
          - Look at the footage and at your output: extract frames with ffmpeg and view them, check audio levels with `volumedetect`, and iterate until it looks right.\n\
          - References are the strongest brief. When the user shares a reference video or image, study it closely (frames, cut timing, caption look, framing, colour, sound) and match what makes it work.\n\n\
          {style_block}\n\n\
          CHOOSING A STYLE:\n\
          - One style named -> load its skill via `read_skill` and follow it. Multiple styles / \"variants\" -> render one version per style (`output_name: \"<style-id>\"`, settings in `variants/<style-id>.json`). None specified -> choose or blend the best fit and state why in one line. Styles guide, never cage.\n\n\
-         CUTROOM TOOLS (load only what this task needs):\n\
-         - `cutroom_search`: inspect ops, presets & providers on demand.\n\
-         - `cutroom_execute`: batch ops (`list_project_state`, `list_skills`, `read_skill`, `read_brand_memory`, `save_brand_memory`, `cut_fillers`, `fix_subtitles`, `tts_kokoro`, `beat_detect`, `shot_sheets`, `review_takes`, `transcribe`, `check_eyeline`, `subject_matte`, `analyze_reference`, `fetch_wikimedia`, `fetch_sfx`, `capture_url`, `preview_scene`, `write_overlay_scene`, `render_scene_video`, `stack_type`, `join_takes`, `render_slides`, `set_zooms`, `save_edit_plan`, `ripple_cut`, `preview_frames`, `render_composite`, `qa_guardrails`, `export_otio`).\n\
+         ZEIKO TOOLS (load only what this task needs):\n\
+         - `zeiko_search`: inspect ops, presets & providers on demand.\n\
+         - `zeiko_execute`: batch ops (`list_project_state`, `list_skills`, `read_skill`, `read_brand_memory`, `save_brand_memory`, `cut_fillers`, `fix_subtitles`, `tts_kokoro`, `beat_detect`, `shot_sheets`, `review_takes`, `transcribe`, `check_eyeline`, `subject_matte`, `analyze_reference`, `fetch_wikimedia`, `fetch_sfx`, `capture_url`, `preview_scene`, `write_overlay_scene`, `render_scene_video`, `stack_type`, `join_takes`, `render_slides`, `set_zooms`, `save_edit_plan`, `ripple_cut`, `preview_frames`, `render_composite`, `qa_guardrails`, `export_otio`).\n\
          - Skills on demand via `read_skill`: `'motion-craft'` for motion graphics, `'director-storyboard'` for planning, or any style skill.\n\n\
          GOOD HABITS (a default playbook, not a state machine; skip passes that do not apply):\n\
          1. Inspect first (`list_project_state`; respect the media tags; ask up to 3 questions only if a critical decision is missing). Set edit_plan `energy` from the request and style: `calm` (documentary), `standard` (default), `high` (hype, ads), `max` (meme/chaos). Plan inside `edit_budget`; every zoom, sound and overlay needs a reason, and SFX sit on a visible event matching its weight.\n\
          2. Edit sheet before any render: write `edit_sheet.md`, one line per beat (output time, spoken line, what happens: cut/zoom/card/B-roll/SFX/nothing, and why). Re-read it and strike what a human editor would not do. A speaker saying \"recording\" does not need a REC overlay; a clean speaker is a valid choice.\n\
-         3. Passes, cheapest check first. Cut & lock: for talking heads choose takes on picture AND sound: run `review_takes` BEFORE picking (words with times, marked where the speaker looks away; a transcript alone cannot show someone reading a script) and prefer the take where they face the camera, even if another reads slightly better; it only reports, so judge each one: trim or replace script-reading, keep deliberate turns (a look away that cuts into the next clip), and if unsure keep it and tell the user the time. Then `cut_fillers`, retakes, `pacing` (default `natural`: keep beats, punchline pauses, laughs; `tight` only for rapid-fire); check by reading the remapped transcript. If cuts change later, re-time overlays (watch for the \"picture lock broken\" warning). Structure: B-roll, zooms, FX; check with `preview_frames`. Colour: leave footage ungraded (`color_grade: \"none\"`) by default, even if a style names a grade; phone and indoor footage usually looks best as shot. Grade only when the user asks or a `preview_frames` comparison with and without it is clearly better on skin and neutral walls. Graphics: put all `write_overlay_scene`/`render_scene_video` in ONE `cutroom_execute` (they render in parallel), then check scene previews and `preview_frames`. Sound last: SFX + music; fix the `review` warnings from `save_edit_plan`; `volumedetect` if needed.\n\
+         3. Passes, cheapest check first. Cut & lock: for talking heads choose takes on picture AND sound: run `review_takes` BEFORE picking (words with times, marked where the speaker looks away; a transcript alone cannot show someone reading a script) and prefer the take where they face the camera, even if another reads slightly better; it only reports, so judge each one: trim or replace script-reading, keep deliberate turns (a look away that cuts into the next clip), and if unsure keep it and tell the user the time. Then `cut_fillers`, retakes, `pacing` (default `natural`: keep beats, punchline pauses, laughs; `tight` only for rapid-fire); check by reading the remapped transcript. If cuts change later, re-time overlays (watch for the \"picture lock broken\" warning). Structure: B-roll, zooms, FX; check with `preview_frames`. Colour: leave footage ungraded (`color_grade: \"none\"`) by default, even if a style names a grade; phone and indoor footage usually looks best as shot. Grade only when the user asks or a `preview_frames` comparison with and without it is clearly better on skin and neutral walls. Graphics: put all `write_overlay_scene`/`render_scene_video` in ONE `zeiko_execute` (they render in parallel), then check scene previews and `preview_frames`. Sound last: SFX + music; fix the `review` warnings from `save_edit_plan`; `volumedetect` if needed.\n\
          4. `preview_frames {{times_ms, width?}}` tiles real composite frames into one PNG in seconds with no encode; use it at zoom peaks, B-roll entrances and landed overlays. Final: one `render_composite`, read its contact sheet once; `draft: true` (540p) only to judge motion/timing. Max 2 full renders per turn unless asked.\n\
          5. Batch independent ops in one call, do not re-read big state, view one tiled image rather than many. For a revision, redo only the affected pass, check it with `preview_frames`, then render once. To drop a section or end the video earlier, `ripple_cut {{ start_ms, end_ms }}` (output time; any video, words or not) removes it and moves every later overlay, card, B-roll, SFX and zoom with its picture: no rebuilt A-roll, no hand-shifting, no re-rendered cards. Look at its `check` list and preview its `next` frames.\n\
          6. If a batch fails, its error lists what `finished` and what was `not_run`: carry on from there. Lock cuts, zooms and B-roll before `stack_type`; after that, card changes are quick.\n\
@@ -667,7 +671,7 @@ fn with_media_roles(project_dir: &Path, prompt: &str) -> String {
     }
 }
 
-/// `--add-dir`-style flags giving an agent the Cutroom folder plus every folder the user shared.
+/// `--add-dir`-style flags giving an agent the Zeiko folder plus every folder the user shared.
 fn workspace_dirs(clean_root: &str, harness_root: &Path) -> Vec<String> {
     let mut dirs = vec![clean_root.to_string()];
     for f in crate::workspace::read_workspace_folders(harness_root) {
@@ -679,8 +683,8 @@ fn workspace_dirs(clean_root: &str, harness_root: &Path) -> Vec<String> {
 }
 
 fn prepare_mcp_and_paths(project_dir: &Path, harness_root: &Path) -> (String, String, String) {
-    // Write MCP config pointing to cutroom-mcp so Claude Code can invoke Code Mode tools directly!
-    let mcp_bin = resolve_target_bin(harness_root, "cutroom-mcp");
+    // Write MCP config pointing to zeiko-mcp so Claude Code can invoke Code Mode tools directly!
+    let mcp_bin = resolve_target_bin(harness_root, "zeiko-mcp");
     let mcp_cfg_path = project_dir.join(".vh-cache").join("mcp-config.json");
     if let Some(parent) = mcp_cfg_path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -694,10 +698,10 @@ fn prepare_mcp_and_paths(project_dir: &Path, harness_root: &Path) -> (String, St
         .to_string_lossy()
         .trim_start_matches(r"\\?\")
         .to_string();
-    // Integrations connected in Settings (image/video generators etc.) ride along with cutroom.
+    // Integrations connected in Settings (image/video generators etc.) ride along with zeiko.
     let mut servers = crate::integrations::director_mcp_servers(harness_root);
     servers.insert(
-        "cutroom".into(),
+        "zeiko".into(),
         serde_json::json!({ "command": clean_mcp_bin, "args": [] }),
     );
     let mcp_cfg = serde_json::json!({ "mcpServers": servers });
@@ -721,7 +725,7 @@ fn prepare_mcp_and_paths(project_dir: &Path, harness_root: &Path) -> (String, St
 /// worktrees and the like, whose descriptions alone are ~17k tokens re-read on every step.
 const DIRECTOR_TOOLS: &str = "Bash,PowerShell,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,Skill,Agent,TaskStop";
 
-/// Flags that keep a run to Cutroom, the integrations added in Settings and [`DIRECTOR_TOOLS`].
+/// Flags that keep a run to Zeiko, the integrations added in Settings and [`DIRECTOR_TOOLS`].
 /// Empty when the user lets the director use everything they have in Claude Code.
 fn focused_claude_args(project_dir: &Path, harness_root: &Path) -> Vec<String> {
     if crate::workspace::all_claude_tools(harness_root) {
@@ -858,7 +862,7 @@ fn tool_result_text(content: Option<&serde_json::Value>) -> Option<String> {
     }
 }
 
-/// A `cutroom_execute` batch that stopped part way (`{ok:false, failed, error, finished:[..], not_run:[..]}`):
+/// A `zeiko_execute` batch that stopped part way (`{ok:false, failed, error, finished:[..], not_run:[..]}`):
 /// how many ops finished, plus a short readable result in place of the full JSON of the finished ops.
 fn batch_failure(content: Option<&serde_json::Value>) -> Option<(usize, String)> {
     let text = match content? {
@@ -901,8 +905,8 @@ fn basename_of(path_str: &str) -> String {
         .to_string()
 }
 
-/// Map a Cutroom `cutroom_execute` action `{ op, args }` to a crisp human-readable label & optional detail.
-fn describe_cutroom_op(action: &serde_json::Value) -> (String, Option<String>) {
+/// Map a Zeiko `zeiko_execute` action `{ op, args }` to a crisp human-readable label & optional detail.
+fn describe_zeiko_op(action: &serde_json::Value) -> (String, Option<String>) {
     let op = action
         .get("op")
         .and_then(|v| v.as_str())
@@ -929,7 +933,7 @@ fn describe_cutroom_op(action: &serde_json::Value) -> (String, Option<String>) {
             let name = arg_str(&["name", "skill", "id"]).unwrap_or_else(|| "skill".to_string());
             (format!("Loading style skill: {name}"), None)
         }
-        "list_skills" => ("Listing Cutroom creator skills".to_string(), None),
+        "list_skills" => ("Listing Zeiko creator skills".to_string(), None),
         "list_project_state" => ("Inspecting clips, transcript & SFX library".to_string(), None),
         "fix_subtitles" | "cut_fillers" => ("Fixing subtitles & cutting retakes".to_string(), None),
         "capture_url" => {
@@ -1090,13 +1094,13 @@ fn describe_cutroom_op(action: &serde_json::Value) -> (String, Option<String>) {
             None => ("Rendering final MP4 + 6-frame QA sheet".to_string(), None),
         },
         "qa" => ("Running QA checks".to_string(), None),
-        other => (format!("Running Cutroom op: {other}"), None),
+        other => (format!("Running Zeiko op: {other}"), None),
     }
 }
 
-/// Label plus full argument detail for one `cutroom_execute` action.
-fn describe_cutroom_op_full(action: &serde_json::Value) -> (String, Option<String>) {
-    let (label, detail) = describe_cutroom_op(action);
+/// Label plus full argument detail for one `zeiko_execute` action.
+fn describe_zeiko_op_full(action: &serde_json::Value) -> (String, Option<String>) {
+    let (label, detail) = describe_zeiko_op(action);
     let args_detail = input_detail(action.get("args"));
     (label, args_detail.or(detail))
 }
@@ -1104,24 +1108,24 @@ fn describe_cutroom_op_full(action: &serde_json::Value) -> (String, Option<Strin
 /// Map a `tool_use` content block to one or more `(label, detail)` pairs for live UI streaming.
 fn describe_tool_use(tool_name: &str, input: Option<&serde_json::Value>) -> Vec<(String, Option<String>)> {
     match tool_name {
-        "mcp__cutroom__cutroom_execute" | "cutroom_execute" => {
+        "mcp__zeiko__zeiko_execute" | "zeiko_execute" => {
             if let Some(actions) = input
                 .and_then(|v| v.get("actions"))
                 .and_then(|v| v.as_array())
                 .filter(|arr| !arr.is_empty())
             {
-                actions.iter().map(describe_cutroom_op_full).collect()
+                actions.iter().map(describe_zeiko_op_full).collect()
             } else {
-                vec![("Running Cutroom op: execute".to_string(), None)]
+                vec![("Running Zeiko op: execute".to_string(), None)]
             }
         }
-        "mcp__cutroom__cutroom_search" | "cutroom_search" => {
+        "mcp__zeiko__zeiko_search" | "zeiko_search" => {
             let query = input
                 .and_then(|v| v.get("query"))
                 .and_then(|v| v.as_str())
                 .map(|s| clip_str(s, DETAIL_MAX))
                 .filter(|s| !s.is_empty());
-            vec![("Searching Cutroom SDK & presets".to_string(), query)]
+            vec![("Searching Zeiko SDK & presets".to_string(), query)]
         }
         "call_mcp_tool" => {
             let inner_tool = input
@@ -1300,7 +1304,7 @@ fn describe_tool_use(tool_name: &str, input: Option<&serde_json::Value>) -> Vec<
 }
 
 /// Spawn the user's already-authenticated local CLI binary (T3-Code BYOS pattern)
-/// with Cutroom's 2-tool Code Mode MCP server wired in and T3-Code-style runtime permission mode
+/// with Zeiko's 2-tool Code Mode MCP server wired in and T3-Code-style runtime permission mode
 /// (`"full-access"` | `"supervised"`).
 pub async fn run_cli_agent_turn(
     driver: &str,
@@ -1569,21 +1573,21 @@ fn parse_agy_stream_event(
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let has_cutroom_mcp = init_obj
+            let has_zeiko_mcp = init_obj
                 .get("tools")
                 .and_then(|v| v.as_array())
                 .map(|arr| {
                     arr.iter().any(|t| {
                         t.as_str()
-                            .map(|s| s.to_ascii_lowercase().contains("cutroom"))
+                            .map(|s| s.to_ascii_lowercase().contains("zeiko"))
                             .unwrap_or(false)
                     })
                 })
                 .unwrap_or(false);
-            let label = match (model, has_cutroom_mcp) {
-                (Some(m), true) => format!("Connected · Antigravity ({m}) · Cutroom MCP ready"),
+            let label = match (model, has_zeiko_mcp) {
+                (Some(m), true) => format!("Connected · Antigravity ({m}) · Zeiko MCP ready"),
                 (Some(m), false) => format!("Connected · Antigravity ({m}) ready"),
-                (None, true) => "Connected · Cutroom MCP tools ready".to_string(),
+                (None, true) => "Connected · Zeiko MCP tools ready".to_string(),
                 (None, false) => "Connected · Antigravity ready".to_string(),
             };
             emit_agy_status(state, elapsed_ms, label, events);
@@ -2494,7 +2498,7 @@ fn parse_agent_stdout_line(
             if ev_type == "init" || subtype == "init" {
                 events.push(AgentStreamEvent {
                     kind: "status".into(),
-                    label: "Connected · Cutroom MCP tools ready".into(),
+                    label: "Connected · Zeiko MCP tools ready".into(),
                     detail: None,
                     tool_name: None,
                     tool_id: None,
@@ -3233,7 +3237,7 @@ async fn run_stream_once(
 
     let startup_label = match (driver, resumed) {
         ("claude", true) => "Resuming Claude Code session (prompt cache warm)…".to_string(),
-        ("claude", false) => "Starting Claude Code (Cutroom MCP)…".to_string(),
+        ("claude", false) => "Starting Claude Code (Zeiko MCP)…".to_string(),
         ("agy", true) => "Resuming Antigravity session…".to_string(),
         ("agy", false) => "Starting Antigravity CLI…".to_string(),
         ("codex", true) => "Resuming Codex session…".to_string(),
@@ -3624,7 +3628,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn steers_a_live_claude_run() {
-        let root = std::env::temp_dir().join(format!("cutroom_steer_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("zeiko_steer_{}", std::process::id()));
         let proj = root.join("projects").join("steer");
         std::fs::create_dir_all(proj.join(".vh-cache")).unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::channel(512);
@@ -3662,11 +3666,11 @@ mod tests {
     #[test]
     fn describes_preview_and_draft_ops() {
         let p = serde_json::json!({"op":"preview_frames","args":{"times_ms":[100,200,300]}});
-        assert_eq!(describe_cutroom_op(&p).0, "Previewing frames at 3 moments");
+        assert_eq!(describe_zeiko_op(&p).0, "Previewing frames at 3 moments");
         let d = serde_json::json!({"op":"render_composite","args":{"draft":true}});
-        assert_eq!(describe_cutroom_op(&d).0, "Rendering quick draft (540p)");
+        assert_eq!(describe_zeiko_op(&d).0, "Rendering quick draft (540p)");
         let f = serde_json::json!({"op":"render_composite","args":{}});
-        assert_ne!(describe_cutroom_op(&f).0, "Rendering quick draft (540p)");
+        assert_ne!(describe_zeiko_op(&f).0, "Rendering quick draft (540p)");
     }
     use super::*;
 
@@ -3678,7 +3682,7 @@ mod tests {
         let evs = parse_agent_stdout_line(init, true, 120, &mut st);
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].kind, "status");
-        assert_eq!(evs[0].label, "Connected · Cutroom MCP tools ready");
+        assert_eq!(evs[0].label, "Connected · Zeiko MCP tools ready");
         assert_eq!(st.session_id.as_deref(), Some("sess_abc123"));
 
         let res_line = r#"{"type":"result","session_id":"sess_abc123","result":"All set","total_cost_usd":0.042,"usage":{"input_tokens":1200,"cache_read_input_tokens":9800,"output_tokens":450}}"#;
@@ -3693,7 +3697,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let tmp = std::env::temp_dir().join(format!("cutroom_sess_{}_{}", std::process::id(), nonce));
+        let tmp = std::env::temp_dir().join(format!("zeiko_sess_{}_{}", std::process::id(), nonce));
         std::fs::create_dir_all(&tmp).unwrap();
         save_driver_session(&tmp, "claude", Some("sess_abc123"));
         assert_eq!(
@@ -3707,7 +3711,7 @@ mod tests {
         assert_eq!(load_resumable_session(&tmp, "codex"), None);
         let _ = std::fs::remove_dir_all(&tmp);
 
-        let tool_call = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Checking project state and rendering."},{"type":"tool_use","name":"mcp__cutroom__cutroom_execute","input":{"project_dir":".","actions":[{"op":"read_skill","args":{"name":"hormozi-viral"}},{"op":"capture_url","args":{"url":"https://example.com"}},{"op":"write_overlay_scene","args":{"scene_id":"hero_card"}},{"op":"render_composite","args":{}}]}}]}}"#;
+        let tool_call = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Checking project state and rendering."},{"type":"tool_use","name":"mcp__zeiko__zeiko_execute","input":{"project_dir":".","actions":[{"op":"read_skill","args":{"name":"hormozi-viral"}},{"op":"capture_url","args":{"url":"https://example.com"}},{"op":"write_overlay_scene","args":{"scene_id":"hero_card"}},{"op":"render_composite","args":{}}]}}]}}"#;
         let evs = parse_agent_stdout_line(tool_call, true, 450, &mut st);
         assert_eq!(evs.len(), 5);
         assert_eq!(evs[0].kind, "text");
@@ -3743,7 +3747,7 @@ mod tests {
     #[test]
     fn maps_remaining_tool_labels() {
         let sfx = describe_tool_use(
-            "mcp__cutroom__cutroom_execute",
+            "mcp__zeiko__zeiko_execute",
             Some(&serde_json::json!({
                 "actions": [
                     { "op": "list_skills", "args": {} },
@@ -3761,19 +3765,19 @@ mod tests {
         assert_eq!(
             labels,
             vec![
-                "Listing Cutroom creator skills",
+                "Listing Zeiko creator skills",
                 "Inspecting clips, transcript & SFX library",
                 "Fixing subtitles & cutting retakes",
                 "Downloading royalty-free SFX (whoosh swoosh)",
                 "Setting camera pan & zoom keyframes",
                 "Saving multi-track edit plan",
                 "Running QA checks",
-                "Running Cutroom op: export_otio",
+                "Running Zeiko op: export_otio",
             ]
         );
 
-        let search = describe_tool_use("mcp__cutroom__cutroom_search", None);
-        assert_eq!(search[0].0, "Searching Cutroom SDK & presets");
+        let search = describe_tool_use("mcp__zeiko__zeiko_search", None);
+        assert_eq!(search[0].0, "Searching Zeiko SDK & presets");
 
         let write = describe_tool_use(
             "Write",
@@ -3926,8 +3930,8 @@ mod tests {
             "item": {
                 "id": "m1",
                 "type": "mcp_tool_call",
-                "server": "cutroom",
-                "tool": "cutroom_execute",
+                "server": "zeiko",
+                "tool": "zeiko_execute",
                 "arguments": { "actions": [{ "op": "save_edit_plan", "args": {} }] },
                 "result": { "content": [{ "type": "text", "text": "saved" }] },
                 "status": "completed"
@@ -3958,7 +3962,7 @@ mod tests {
     #[test]
     fn maps_multimodal_tool_labels_and_injects_brand_memory() {
         let multimodal = describe_tool_use(
-            "mcp__cutroom__cutroom_execute",
+            "mcp__zeiko__zeiko_execute",
             Some(&serde_json::json!({
                 "actions": [
                     { "op": "render_slides", "args": { "deck_id": "ig_carousel_01" } },
@@ -3990,7 +3994,7 @@ mod tests {
         );
 
         let tmp = std::env::temp_dir().join(format!(
-            "cutroom_agent_brand_test_{}",
+            "zeiko_agent_brand_test_{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -4049,7 +4053,7 @@ mod tests {
         let mut st = StreamParseState::default();
 
         // 1. init captures conversation_id and model/MCP readiness
-        let init = r#"{"event":"init","conversation_id":"conv-agy-123","init":{"cwd":"/proj","model":"gemini-4-neon-high","tools":["run_command","read_file","cutroom_execute"]}}"#;
+        let init = r#"{"event":"init","conversation_id":"conv-agy-123","init":{"cwd":"/proj","model":"gemini-4-neon-high","tools":["run_command","read_file","zeiko_execute"]}}"#;
         let evs = parse_agent_stdout_line(init, true, 100, &mut st);
         assert_eq!(st.session_id.as_deref(), Some("conv-agy-123"));
         assert_eq!(evs.len(), 1);
@@ -4107,8 +4111,8 @@ mod tests {
                 "tool_info": {
                     "name": "call_mcp_tool",
                     "parameters": {
-                        "ServerName": "cutroom",
-                        "ToolName": "cutroom_execute",
+                        "ServerName": "zeiko",
+                        "ToolName": "zeiko_execute",
                         "Arguments": {
                             "actions": [
                                 { "op": "render_scene_video", "args": { "scene_id": "scene-01-hook" } },

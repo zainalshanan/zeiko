@@ -43,4 +43,4 @@ jobs:
       - name: Desktop shell
         run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: Setup check runs
-        run: cargo run -q -p vh-cli --bin cutroom -- setup --check || true
+        run: cargo run -q -p vh-cli --bin zeiko -- setup --check || true

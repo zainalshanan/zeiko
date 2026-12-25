@@ -1,4 +1,4 @@
-# Rust (Cargo.lock is committed: Cutroom is an application)
+# Rust (Cargo.lock is committed: Zeiko is an application)
 target/
 target-alt/
 
@@ -48,14 +48,14 @@ venv/
 Thumbs.db
 .claude/settings.local.json
 
-# Cutroom integrations (may contain API keys)
+# Zeiko integrations (may contain API keys)
 integrations.json
 
-# Cutroom per-machine settings
+# Zeiko per-machine settings
 cutroom_settings.json
 workspace_folders.json
 
-# Managed runtime (FFmpeg/Node/uv/Python downloaded by `cutroom setup`) and bundle staging
+# Managed runtime (FFmpeg/Node/uv/Python downloaded by `zeiko setup`) and bundle staging
 .runtime/
 apps/desktop/src-tauri/payload/
 apps/desktop/src-tauri/binaries/

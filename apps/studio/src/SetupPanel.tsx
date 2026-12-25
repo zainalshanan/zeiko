@@ -28,7 +28,7 @@ interface SetupState {
   workspace: string;
 }
 
-/** AI director CLIs Cutroom can install. None is preferred; the user picks the plan they have. */
+/** AI director CLIs Zeiko can install. None is preferred; the user picks the plan they have. */
 export const AGENT_IDS = ["claude", "agy", "codex"];
 
 interface SetupPanelProps {
@@ -63,7 +63,7 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({ apiBase, group = "all", 
       }
       if (next.job.running) wasRunning.current = true;
     } catch {
-      setError("Can't reach the Cutroom engine yet.");
+      setError("Can't reach the Zeiko engine yet.");
     }
   }, [apiBase, onChanged]);
 
@@ -106,7 +106,7 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({ apiBase, group = "all", 
         body: JSON.stringify({ agent }),
       });
       if (!res.ok) throw new Error(await res.text());
-      // Automatically re-check auth when the user returns to Cutroom after completing browser/CLI login.
+      // Automatically re-check auth when the user returns to Zeiko after completing browser/CLI login.
       const onFocus = () => {
         window.removeEventListener("focus", onFocus);
         void load();
@@ -178,12 +178,12 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({ apiBase, group = "all", 
     <div className="setup-panel">
       {showTools &&
         (missingRequired.length === 0 ? (
-          <div className="callout"><ShieldCheck size={14} color="var(--success)" /> Everything Cutroom needs is installed.</div>
+          <div className="callout"><ShieldCheck size={14} color="var(--success)" /> Everything Zeiko needs is installed.</div>
         ) : (
           <div className="callout warn">
             <AlertTriangle size={14} />
             <span>
-              {missingRequired.length} thing{missingRequired.length === 1 ? "" : "s"} to install. Cutroom downloads{" "}
+              {missingRequired.length} thing{missingRequired.length === 1 ? "" : "s"} to install. Zeiko downloads{" "}
               {missingRequired.length === 1 ? "it" : "them"} for you, with no admin password needed.
             </span>
           </div>
@@ -236,7 +236,7 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({ apiBase, group = "all", 
       </div>
       {showTools && (
         <span className="field-hint">
-          Downloads go into <code>{state.workspace}{state.os === "windows" ? "\\" : "/"}.runtime</code> and are used only by Cutroom.
+          Downloads go into <code>{state.workspace}{state.os === "windows" ? "\\" : "/"}.runtime</code> and are used only by Zeiko.
         </span>
       )}
     </div>
@@ -271,7 +271,7 @@ export const AgentUpdateButton: React.FC<{
       });
       error = res.ok ? await waitForSetupJob(apiBase) : (await res.text()) || "Couldn't start the update";
     } catch {
-      error = "Can't reach the Cutroom engine";
+      error = "Can't reach the Zeiko engine";
     }
     await onDone(error);
     setBusy(false);

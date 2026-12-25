@@ -1,5 +1,5 @@
 """
-Cutroom Royalty-Free SFX & Music Fetcher
+Zeiko Royalty-Free SFX & Music Fetcher
 Supports:
   1. Mixkit Free SFX & Stock Music (no API key required, commercial royalty-free)
   2. Freesound.org CC0 API (when FREESOUND_API_KEY is set)
@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CutroomStudio/1.0"
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZeikoStudio/1.0"
 
 
 def http_get(url: str, timeout: int = 20) -> bytes:

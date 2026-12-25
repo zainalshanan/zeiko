@@ -109,7 +109,7 @@ enum Commands {
         #[arg(long, default_value_t = 4747)]
         port: u16,
     },
-    /// Check (and install) the programs Cutroom renders with: FFmpeg, Node, headless browser, Python ASR
+    /// Check (and install) the programs Zeiko renders with: FFmpeg, Node, headless browser, Python ASR
     Setup {
         /// Only report what's installed
         #[arg(long)]
@@ -428,7 +428,7 @@ async fn main() -> Result<()> {
             let missing = comps.iter().any(|c| c.required && !c.ok);
             if check || (!missing && components.is_empty()) {
                 if missing {
-                    anyhow::bail!("Some required programs are missing. Run `cutroom setup` to install them.");
+                    anyhow::bail!("Some required programs are missing. Run `zeiko setup` to install them.");
                 }
                 return Ok(());
             }

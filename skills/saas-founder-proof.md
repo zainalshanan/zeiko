@@ -19,7 +19,7 @@ Friendly, crisp, "show don't tell" builder energy—proof on screen by second 10
 4. **The Measurable Result + Clean CTA (42–55s):**
    - Concrete business outcome + clean brand card (`yourbusiness.com · Link in bio`).
 
-## 2. Cutroom Editing Recipe
+## 2. Zeiko Editing Recipe
 - **Pacing:** Tight conversational rhythm (`trim_silences_ms: 500`).
 - **Captions:** `caption_style: "karaoke-read"` or `"box-pill"` (super legible, modern tech aesthetic).
 - **Color Grade:** none by default; `"cinematic"` or `"warm"` only if clearly better than ungraded in `preview_frames`.

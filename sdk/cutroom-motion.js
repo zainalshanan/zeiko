@@ -1,5 +1,5 @@
 /**
- * Cutroom Motion SDK (sdk/cutroom-motion.js)
+ * Zeiko Motion SDK (sdk/cutroom-motion.js)
  * Deterministic, frame-accurate motion primitives for HTML/SVG/Canvas scenes driven by `window.__VH_SEEK__(frame)`.
  * Includes spring physics, organic idle loops (inspired by rossark-motion), Catmull-Rom continuous flow,
  * virtual camera with velocity-based motion blur, seamless transitions, and audio-reactive envelope sampling.
@@ -215,7 +215,7 @@
   }
 
   /**
-   * Sample a Cutroom `audio_envelope.json` array (produced by `audio_envelope` MCP op) at a given frame.
+   * Sample a Zeiko `audio_envelope.json` array (produced by `audio_envelope` MCP op) at a given frame.
    * Returns `{ rms, bass, peak }` in 0..1 for beat-reactive scale, glow, or waveform bars.
    */
   function sampleEnvelope(envData, frame) {

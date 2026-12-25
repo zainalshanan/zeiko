@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/brand/app-icon.png" width="112" alt="Cutroom Studio icon">
+  <img src="assets/brand/app-icon.png" width="112" alt="Zeiko Studio icon">
 </p>
 
-<h1 align="center">Cutroom Studio</h1>
+<h1 align="center">Zeiko Studio</h1>
 
 <p align="center">
   <strong>The AI video studio that edits with you.</strong><br>
@@ -19,12 +19,12 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/editor.png" alt="The Cutroom editor: a vertical video preview with captions in the centre, the AI director's chat beside it showing the steps it took, and a timeline underneath" width="100%">
+  <img src="docs/images/editor.png" alt="The Zeiko editor: a vertical video preview with captions in the centre, the AI director's chat beside it showing the steps it took, and a timeline underneath" width="100%">
 </p>
 
 ## What it does
 
-Cutroom pairs a full video editor with an **AI director**: the coding agent you already pay for (**Claude Code**, **Antigravity** or **Codex**), running on your computer with Cutroom's editing tools. You describe the edit in plain words, and it does the work:
+Zeiko pairs a full video editor with an **AI director**: the coding agent you already pay for (**Claude Code**, **Antigravity** or **Codex**), running on your computer with Zeiko's editing tools. You describe the edit in plain words, and it does the work:
 
 - **Cuts the boring parts:** filler words, retakes and long pauses, from a word-level transcript.
 - **Picks the better take:** it listens to every take and checks where you look, so lines read off a script lose to the ones said to camera.
@@ -35,16 +35,16 @@ Cutroom pairs a full video editor with an **AI director**: the coding agent you 
 
 You stay in control: changes show on the timeline, you can point at any frame and tell the director what to fix, and edits can be undone. With Claude Code you can also send a message while it works: it reads it at its next step and adjusts without starting over.
 
-**No API keys, no uploads, no subscription.** Your footage never leaves your computer. Cutroom uses the AI plan you have, and rendering, transcription and effects all run locally.
+**No API keys, no uploads, no subscription.** Your footage never leaves your computer. Zeiko uses the AI plan you have, and rendering, transcription and effects all run locally.
 
 <p align="center">
-  <img src="docs/images/demo-frames.png" alt="Five frames from a vertical video made in Cutroom, each with bold captions: a logo reveal, a chat prompt, a checklist of edits and a finished render" width="100%">
-  <br><sub>Frames from a 15-second teaser made in Cutroom: AI voiceover, motion graphics, word-timed captions, music and sound effects.</sub>
+  <img src="docs/images/demo-frames.png" alt="Five frames from a vertical video made in Zeiko, each with bold captions: a logo reveal, a chat prompt, a checklist of edits and a finished render" width="100%">
+  <br><sub>Frames from a 15-second teaser made in Zeiko: AI voiceover, motion graphics, word-timed captions, music and sound effects.</sub>
 </p>
 
 ## Install
 
-Cutroom runs on **macOS 11+** (Apple Silicon or Intel) and **Windows 10/11**. Pick one option.
+Zeiko runs on **macOS 11+** (Apple Silicon or Intel) and **Windows 10/11**. Pick one option.
 
 ### Option 1: Install the app (recommended, about 2 minutes)
 
@@ -54,7 +54,7 @@ Nothing to build. Download it from the Releases tab, or use one command.
 
 While the repo is private, sign in to GitHub with an account that has access to it, or the page shows a 404.
 
-1. Open the [latest release](https://github.com/zainalshanan/videoharness/releases/latest) (or click **Releases** on the right of the repo's home page).
+1. Open the [latest release](https://github.com/zainalshanan/zeiko/releases/latest) (or click **Releases** on the right of the repo's home page).
 2. Under **Assets**, download the file for your computer:
 
    | Your computer | File ending in |
@@ -66,10 +66,10 @@ While the repo is private, sign in to GitHub with an account that has access to 
    Not sure which Mac you have? Apple menu → **About This Mac**: "Chip: Apple…" is Apple Silicon, "Processor: …Intel…" is Intel. Ignore the two *Source code* files.
 3. Install it:
    - **Windows:** double-click the `.exe`. If you see *"Windows protected your PC"*, click **More info → Run anyway**.
-   - **Mac:** open the `.dmg` and drag **Cutroom Studio** to **Applications**. Open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
-4. Open **Cutroom Studio** and continue with [Your first video](#your-first-video).
+   - **Mac:** open the `.dmg` and drag **Zeiko Studio** to **Applications**. Open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
+4. Open **Zeiko Studio** and continue with [Your first video](#your-first-video).
 
-The warnings appear because Cutroom isn't signed with an Apple or Microsoft developer certificate yet. More detail in [Opening an unsigned app](#opening-an-unsigned-app).
+The warnings appear because Zeiko isn't signed with an Apple or Microsoft developer certificate yet. More detail in [Opening an unsigned app](#opening-an-unsigned-app).
 
 #### Or install with one command
 
@@ -80,43 +80,43 @@ While the repo is private, you need the [GitHub CLI](https://cli.github.com), si
 **Mac:** open **Terminal** and paste:
 
 ```bash
-gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/videoharness/contents/install-app.sh | bash
+gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/zeiko/contents/install-app.sh | bash
 ```
 
 **Windows:** open **PowerShell** and paste:
 
 ```powershell
-gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/videoharness/contents/install-app.ps1 | Out-String | iex
+gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/zeiko/contents/install-app.ps1 | Out-String | iex
 ```
 
-The app installs to **Applications** on a Mac, or the **Start menu and Desktop** on Windows. Your projects are saved in a **Cutroom** folder in your home folder.
+The app installs to **Applications** on a Mac, or the **Start menu and Desktop** on Windows. Your projects are saved in a **Zeiko** folder in your home folder.
 
 ### Option 2: Build it from the source code (about 15 minutes)
 
-Use this if you want to change Cutroom or run the latest unreleased version.
+Use this if you want to change Zeiko or run the latest unreleased version.
 
 1. **Get the code.** On GitHub, click the green **Code** button → **Download ZIP**, then unzip it. Or clone it with `git clone`.
 2. **Run setup.** In the folder, double-click:
    - **Mac:** **`Setup.command`**. If macOS blocks it, right-click it → **Open** → **Open**.
    - **Windows:** **`Setup.cmd`**. If Windows warns you, click **More info → Run anyway**.
 
-   Setup installs what's missing (Rust, Node.js, FFmpeg, a headless browser and the transcription engine), builds Cutroom, adds it to **Applications** (Mac) or the **Start menu and Desktop** (Windows), and opens it.
+   Setup installs what's missing (Rust, Node.js, FFmpeg, a headless browser and the transcription engine), builds Zeiko, adds it to **Applications** (Mac) or the **Start menu and Desktop** (Windows), and opens it.
 
 Your projects are saved in the `projects` folder inside the code folder, so keep the folder where it is. If you move it, run setup again so the shortcut follows.
 
 <details>
 <summary><strong>Prefer one command for this too?</strong></summary>
 
-This downloads the code to `Cutroom-src` in your home folder and runs setup. Run it again later to update.
+This downloads the code to `Zeiko-src` in your home folder and runs setup. Run it again later to update.
 
 ```bash
 # Mac (Terminal)
-gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/videoharness/contents/install.sh | bash
+gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/zeiko/contents/install.sh | bash
 ```
 
 ```powershell
 # Windows (PowerShell)
-gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/videoharness/contents/install.ps1 | Out-String | iex
+gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/zeiko/contents/install.ps1 | Out-String | iex
 ```
 
 </details>
@@ -126,10 +126,10 @@ gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/videoharness/c
 Paste this into Claude Code, Antigravity or Codex:
 
 ```text
-Install Cutroom Studio on this computer. The code is at https://github.com/zainalshanan/videoharness
+Install Zeiko Studio on this computer. The code is at https://github.com/zainalshanan/zeiko
 (if I've already downloaded it, it's in this folder: <paste the folder path, or delete this line>).
 Read INSTALL_WITH_AI.md in the repo and follow it step by step. Tell me before anything needs my
-approval, and finish by telling me how to open Cutroom and where my projects are saved.
+approval, and finish by telling me how to open Zeiko and where my projects are saved.
 ```
 
 The agent follows [INSTALL_WITH_AI.md](INSTALL_WITH_AI.md). If it can't reach the private repo, download the ZIP and give it the folder path.
@@ -138,15 +138,15 @@ The agent follows [INSTALL_WITH_AI.md](INSTALL_WITH_AI.md). If it can't reach th
 
 ### 1. Choose your AI director
 
-The first time Cutroom opens, pick the agent you already use: **Claude Code**, **Antigravity** or **Codex**. If it isn't installed yet, press **Install**, then **Sign in** once. You can switch at any time.
+The first time Zeiko opens, pick the agent you already use: **Claude Code**, **Antigravity** or **Codex**. If it isn't installed yet, press **Install**, then **Sign in** once. You can switch at any time.
 
 <p align="center">
-  <img src="docs/images/choose-director.png" alt="Cutroom's welcome screen asking you to choose your AI director, listing the agents found on this computer" width="85%">
+  <img src="docs/images/choose-director.png" alt="Zeiko's welcome screen asking you to choose your AI director, listing the agents found on this computer" width="85%">
 </p>
 
-### 2. Let Cutroom install its tools
+### 2. Let Zeiko install its tools
 
-The next screen checks the programs Cutroom renders with: **FFmpeg**, **Node.js**, a **headless browser** and the **transcription engine**. Press **Install everything** if any are missing. They download into Cutroom's own folder, with no admin rights needed, and don't touch the rest of your system.
+The next screen checks the programs Zeiko renders with: **FFmpeg**, **Node.js**, a **headless browser** and the **transcription engine**. Press **Install everything** if any are missing. They download into Zeiko's own folder, with no admin rights needed, and don't touch the rest of your system.
 
 <p align="center">
   <img src="docs/images/system-check.png" alt="Settings, System check: FFmpeg, Node.js, Headless browser and Transcription engine all marked Installed" width="85%">
@@ -201,8 +201,8 @@ Every project has two workspaces, **Capture** and **Studio**, plus an **Export**
 
 | | Update | Uninstall |
 |---|---|---|
-| **Installed app** (Option 1) | Run the same install command again. Your projects aren't touched. | **Mac:** drag Cutroom Studio from Applications to the Bin. **Windows:** Settings → Apps → Cutroom Studio → Uninstall. Your projects stay in the `Cutroom` folder in your home folder until you delete it. |
-| **From source** (Option 2) | `git pull`, then run Setup again. With the one-command install, run the command again. | Delete the code folder (copy out the `projects` folder first if you want to keep your work), then the Cutroom shortcut. |
+| **Installed app** (Option 1) | Run the same install command again. Your projects aren't touched. | **Mac:** drag Zeiko Studio from Applications to the Bin. **Windows:** Settings → Apps → Zeiko Studio → Uninstall. Your projects stay in the `Zeiko` folder in your home folder until you delete it. |
+| **From source** (Option 2) | `git pull`, then run Setup again. With the one-command install, run the command again. | Delete the code folder (copy out the `projects` folder first if you want to keep your work), then the Zeiko shortcut. |
 
 ## Troubleshooting
 
@@ -210,12 +210,12 @@ Every project has two workspaces, **Capture** and **Studio**, plus an **Export**
 |---|---|
 | Mac: *"cannot be opened because it is from an unidentified developer"* or *"Apple could not verify…"* | See [Opening an unsigned app](#opening-an-unsigned-app). |
 | Windows: *"Windows protected your PC"* | Click **More info → Run anyway**. |
-| *"Cutroom is open"* or *"Access is denied"* during install or setup | Quit Cutroom, then run the command again. |
-| Cutroom shows old or missing projects | Another copy of Cutroom is still running in the background. Quit it (Activity Monitor or Task Manager → `cutroom`), then reopen. |
-| Rendering or captions fail | In Cutroom: **Settings → System check → Install everything**. |
+| *"Zeiko is open"* or *"Access is denied"* during install or setup | Quit Zeiko, then run the command again. |
+| Zeiko shows old or missing projects | Another copy of Zeiko is still running in the background. Quit it (Activity Monitor or Task Manager → `zeiko`), then reopen. |
+| Rendering or captions fail | In Zeiko: **Settings → System check → Install everything**. |
 | The AI director doesn't respond | **Settings → AI director**: check that your agent shows **Installed**, then press **Sign in**. |
 | `gh: command not found` | Install the GitHub CLI: `brew install gh` (Mac) or `winget install GitHub.cli` (Windows), then run `gh auth login`. |
-| Windows setup: *"path is too long"* | Move the code folder somewhere shorter, such as `C:\Users\you\Cutroom-src`, and run setup again. |
+| Windows setup: *"path is too long"* | Move the code folder somewhere shorter, such as `C:\Users\you\Zeiko-src`, and run setup again. |
 | Windows setup stops at Visual Studio Build Tools | Approve the admin prompt. Rust needs Microsoft's C++ build tools (a one-time install of a few GB). |
 | Mac setup stops at Command Line Tools | Click **Install** in Apple's dialog, wait for it to finish, then run setup again. |
 | `pnpm` or `cargo`: *command not found* | You only need these for development. Open a new terminal; on a Mac, also run `export PATH="$PWD/.runtime/node/bin:$HOME/.cargo/bin:$PATH"`. |
@@ -224,11 +224,11 @@ Every project has two workspaces, **Capture** and **Studio**, plus an **Export**
 
 ### Opening an unsigned app
 
-Cutroom isn't signed with an Apple or Microsoft certificate yet. The one-command install (Option 1) avoids these steps. If you downloaded the installer in a browser:
+Zeiko isn't signed with an Apple or Microsoft certificate yet. The one-command install (Option 1) avoids these steps. If you downloaded the installer in a browser:
 
-- **Mac:** open the `.dmg` and drag **Cutroom Studio** to **Applications**. The first time you open it, macOS blocks it: open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** and confirm. Or run this once in Terminal:
+- **Mac:** open the `.dmg` and drag **Zeiko Studio** to **Applications**. The first time you open it, macOS blocks it: open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** and confirm. Or run this once in Terminal:
   ```bash
-  xattr -cr "/Applications/Cutroom Studio.app"
+  xattr -cr "/Applications/Zeiko Studio.app"
   ```
 - **Windows:** run the `setup.exe`. If SmartScreen appears, click **More info → Run anyway**. It installs for your user only, with no admin prompt.
 
@@ -243,8 +243,8 @@ pnpm test       # Rust tests + UI type-check
 pnpm bundle     # build an installer for this machine (.dmg / setup .exe)
 pnpm doctor     # show which runtime programs are installed
 
-./target/release/cutroom setup            # install missing FFmpeg / Node / browser / transcription
-./target/release/cutroom setup codex      # install an AI agent: claude, agy or codex
+./target/release/zeiko setup            # install missing FFmpeg / Node / browser / transcription
+./target/release/zeiko setup codex      # install an AI agent: claude, agy or codex
 ```
 
 ### Releasing
@@ -263,10 +263,10 @@ GitHub Actions also runs:
 
 ```
 crates/vh-core     engine: compositor, transcripts, agent harness, style packs, setup/installer
-crates/vh-cli      `cutroom`: CLI + local API server (port 4747)
-crates/vh-mcp      `cutroom-mcp`: stdio MCP server the AI agent uses (cutroom_search / cutroom_execute)
+crates/vh-cli      `zeiko`: CLI + local API server (port 4747)
+crates/vh-mcp      `zeiko-mcp`: stdio MCP server the AI agent uses (zeiko_search / zeiko_execute)
 apps/studio        React 19 + Vite UI
-apps/desktop       Tauri v2 shell; starts the engine (installed builds copy skills/assets to ~/Cutroom)
+apps/desktop       Tauri v2 shell; starts the engine (installed builds copy skills/assets to ~/Zeiko)
 workers/ts         Playwright workers (motion graphics, website capture, slides)
 workers/py         transcription (Parakeet ONNX), voiceover, SFX and helper scripts
 skills/            style packs and workflow skills the AI director reads
@@ -275,7 +275,7 @@ scripts/           setup, start, dev and bundle scripts
 install*.sh/.ps1   one-command installers: install-app.* installs a release, install.* builds from source
 ```
 
-Runtime tools are installed into `.runtime/` (or `~/Cutroom/.runtime` for the installed app): FFmpeg (static build), Node.js (checksum-verified), uv, and Python 3.12 for the transcription engine. The engine adds them to `PATH` for everything it launches, including your AI agent.
+Runtime tools are installed into `.runtime/` (or `~/Zeiko/.runtime` for the installed app): FFmpeg (static build), Node.js (checksum-verified), uv, and Python 3.12 for the transcription engine. The engine adds them to `PATH` for everything it launches, including your AI agent.
 
 ### Private, per-machine files (never committed)
 

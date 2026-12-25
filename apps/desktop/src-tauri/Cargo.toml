@@ -1,8 +1,8 @@
 [package]
-name = "cutroom-studio"
+name = "zeiko-studio"
 version = "0.3.0"
 edition = "2021"
-description = "Cutroom Native Desktop Studio (Windows & macOS)"
+description = "Zeiko Native Desktop Studio (Windows & macOS)"
 
 [workspace]
 

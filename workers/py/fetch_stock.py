@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cutroom Unified Stock Media & HD B-Roll Fetcher (fetch_stock.py).
+Zeiko Unified Stock Media & HD B-Roll Fetcher (fetch_stock.py).
 
 Sources real HD stock videos and photography into `<project>/assets/stock/`:
   1. Pexels API (HD stock video + photo) when `PEXELS_API_KEY` is configured.
@@ -26,7 +26,7 @@ def slugify(text: str) -> str:
 
 
 def http_json(url: str, headers: dict[str, str] | None = None, timeout: int = 15) -> dict:
-    hdrs = {"User-Agent": "Cutroom-Studio/1.0"}
+    hdrs = {"User-Agent": "Zeiko-Studio/1.0"}
     if headers:
         hdrs.update(headers)
     req = urllib.request.Request(url, headers=hdrs)
@@ -35,7 +35,7 @@ def http_json(url: str, headers: dict[str, str] | None = None, timeout: int = 15
 
 
 def download_file(url: str, dest: Path, headers: dict[str, str] | None = None, timeout: int = 35) -> int:
-    hdrs = {"User-Agent": "Cutroom-Studio/1.0"}
+    hdrs = {"User-Agent": "Zeiko-Studio/1.0"}
     if headers:
         hdrs.update(headers)
     req = urllib.request.Request(url, headers=hdrs)

@@ -381,7 +381,7 @@ export const LoomRecorder: React.FC<LoomRecorderProps> = ({
       return { isRecording: false, cameraName: savedCamera, mode: savedMode };
     } catch {
       if (mountedRef.current) {
-        setErrorMsg("Waiting for Cutroom Rust engine on 127.0.0.1:4747...");
+        setErrorMsg("Waiting for Zeiko Rust engine on 127.0.0.1:4747...");
       }
       return { isRecording: false, cameraName: "", mode: "screen-cam" };
     }
@@ -408,7 +408,7 @@ export const LoomRecorder: React.FC<LoomRecorderProps> = ({
     const tauriListen = (window as any).__TAURI__?.event?.listen;
     if (tauriListen) {
       Promise.resolve(
-        tauriListen("cutroom://toggle-record", () => {
+        tauriListen("zeiko://toggle-record", () => {
           if (recordingRef.current) void actionsRef.current.handleStopNative();
           else void actionsRef.current.handleStartNative();
         })

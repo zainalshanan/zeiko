@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Persistent local Parakeet TDT worker for Cutroom's real-time Voice-Follow Teleprompter.
+Persistent local Parakeet TDT worker for Zeiko's real-time Voice-Follow Teleprompter.
 Stays warm in memory (1 JSON line in -> 1 JSON line out) so 1.5s mic chunks transcribe in ~80-150ms
 100% offline inside Windows WebView2 (bypassing WebView2's disabled webkitSpeechRecognition).
 """

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cutroom Shot Segmentation & Contact Sheet Generator (shot_sheets.py).
+Zeiko Shot Segmentation & Contact Sheet Generator (shot_sheets.py).
 
 Segments multi-minute vlog / gym / B-roll clips into numbered shots via ffmpeg
 scene-change detection (with uniform interval fallback when few cuts exist),
@@ -201,7 +201,7 @@ def render_sheet_pillow(
     draw = ImageDraw.Draw(canvas)
     draw.text(
         (pad, 14),
-        f"CUTROOM SHOT SHEET {sheet_idx}/{total_sheets}  ·  Shots #{shots_chunk[0]['shot']:02d}-#{shots_chunk[-1]['shot']:02d}",
+        f"ZEIKO SHOT SHEET {sheet_idx}/{total_sheets}  ·  Shots #{shots_chunk[0]['shot']:02d}-#{shots_chunk[-1]['shot']:02d}",
         fill=(232, 238, 250),
     )
 
@@ -274,7 +274,7 @@ def render_sheet_ffmpeg(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Cutroom shot segmentation & contact sheet generator.")
+    parser = argparse.ArgumentParser(description="Zeiko shot segmentation & contact sheet generator.")
     parser.add_argument("--input", required=True, help="Path to source video.")
     parser.add_argument("--out-dir", required=True, help="Output directory for shots.json and contact sheets.")
     parser.add_argument("--max-shots", type=int, default=36, help="Maximum shots to extract (default: 36).")
@@ -294,7 +294,7 @@ def main() -> None:
         shots = build_shots(meta["duration_sec"], cuts, max(1, int(args.max_shots)))
 
         sheets: list[str] = []
-        with tempfile.TemporaryDirectory(prefix="cutroom_shots_") as tmp:
+        with tempfile.TemporaryDirectory(prefix="zeiko_shots_") as tmp:
             tmp_dir = Path(tmp)
             frame_map: dict[int, list[Path]] = {}
             for shot in shots:

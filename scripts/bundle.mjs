@@ -28,11 +28,11 @@ say("Staging the engine binaries as Tauri sidecars");
 const binDir = join(tauriDir, "binaries");
 rmSync(binDir, { recursive: true, force: true });
 mkdirSync(binDir, { recursive: true });
-for (const name of ["cutroom", "cutroom-mcp"]) {
+for (const name of ["zeiko", "zeiko-mcp"]) {
   cpSync(join(ROOT, "target", target, "release", name + exe), join(binDir, `${name}-${target}${exe}`));
 }
 
-say("Staging skills, assets and workers (copied to ~/Cutroom on first launch)");
+say("Staging skills, assets and workers (copied to ~/Zeiko on first launch)");
 const payload = join(tauriDir, "payload");
 rmSync(payload, { recursive: true, force: true });
 mkdirSync(payload, { recursive: true });

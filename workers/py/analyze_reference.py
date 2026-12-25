@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cutroom Reference-Video Breakdown Worker (analyze_reference.py).
+Zeiko Reference-Video Breakdown Worker (analyze_reference.py).
 
 Inspired by rea-video's measurement-first VIDEO.md workflow: measures a reference video's
 technical & pacing grammar (resolution/fps, cut density, avg seconds/beat, static holds,

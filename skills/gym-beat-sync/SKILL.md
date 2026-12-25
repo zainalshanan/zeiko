@@ -7,7 +7,7 @@ best_for: 20-35 second music-driven gym, fitness, sports, travel, and high-energ
 
 # Gym Beat-Sync (Beat-Locked Montage & Silhouette Flashes)
 
-A high-impact, music-only montage style (`1920x1080` 16:9 default, `1080x1920` 9:16 optional) built around Cutroom's `beat_detect`, `shot_sheets`, `subject_matte`, and `qa_guardrails`. The subject stays cut out in full color in front of flickering black-and-white action plates, huge red display typography, and beat-locked glowing white silhouette flash transitions.
+A high-impact, music-only montage style (`1920x1080` 16:9 default, `1080x1920` 9:16 optional) built around Zeiko's `beat_detect`, `shot_sheets`, `subject_matte`, and `qa_guardrails`. The subject stays cut out in full color in front of flickering black-and-white action plates, huge red display typography, and beat-locked glowing white silhouette flash transitions.
 
 ---
 
@@ -22,7 +22,7 @@ A high-impact, music-only montage style (`1920x1080` 16:9 default, `1080x1920` 9
 
 ---
 
-## 2. Step-by-Step Cutroom Pipeline
+## 2. Step-by-Step Zeiko Pipeline
 
 1. **Shot Discovery via `shot_sheets`:**
    - Generate contact sheets from the raw workout/vlog footage via `shot_sheets` (showing 3 frames per detected shot + source timestamps).

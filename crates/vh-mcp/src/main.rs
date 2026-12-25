@@ -56,13 +56,13 @@ struct RpcResponse {
     error: Option<Value>,
 }
 
-/// Cutroom Code Mode MCP Server (Cloudflare-style 2-tool architecture).
+/// Zeiko Code Mode MCP Server (Cloudflare-style 2-tool architecture).
 /// Cuts tool-schema context token bloat by ~85% by exposing only:
-///   1. `cutroom_search`  — inspect compact TypeScript SDK & provider catalog
-///   2. `cutroom_execute` — run a multi-step batch of video edits in ONE round-trip
+///   1. `zeiko_search`  — inspect compact TypeScript SDK & provider catalog
+///   2. `zeiko_execute` — run a multi-step batch of video edits in ONE round-trip
 #[tokio::main]
 async fn main() -> Result<()> {
-    // When an external AI CLI launches this server, make Cutroom's managed FFmpeg/Node/uv visible too.
+    // When an external AI CLI launches this server, make Zeiko's managed FFmpeg/Node/uv visible too.
     if let Ok(cwd) = std::env::current_dir() {
         vh_core::setup::augment_process_path(&find_harness_root(&cwd));
     }
@@ -101,7 +101,7 @@ async fn main() -> Result<()> {
                     "protocolVersion": "2024-11-05",
                     "capabilities": { "tools": {} },
                     "serverInfo": {
-                        "name": "cutroom-mcp",
+                        "name": "zeiko-mcp",
                         "version": env!("CARGO_PKG_VERSION"),
                         "mode": "code-mode"
                     }
@@ -164,8 +164,8 @@ async fn write_line(stdout: &mut tokio::io::Stdout, resp: &RpcResponse) -> Resul
 fn code_mode_tools() -> Value {
     json!([
         {
-            "name": "cutroom_search",
-            "description": "Search Cutroom's compact TypeScript SDK and available swappable providers (saves tokens vs loading full schemas).",
+            "name": "zeiko_search",
+            "description": "Search Zeiko's compact TypeScript SDK and available swappable providers (saves tokens vs loading full schemas).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -174,8 +174,8 @@ fn code_mode_tools() -> Value {
             }
         },
         {
-            "name": "cutroom_execute",
-            "description": "Optional shortcuts: run a batch of Cutroom editing ops in ONE round-trip. Mix freely with direct ffmpeg/scripts/file edits whenever those give a better result. Ops: (list_project_state, set_media_role, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, audio_envelope, shot_sheets, review_takes (every take's words with times plus where the speaker looks away: use it to choose takes), check_eyeline, transcribe, subject_matte, fetch_wikimedia, fetch_stock, fetch_icon, analyze_reference, check_timeline, qa_guardrails, fetch_sfx, synth_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, stack_type, join_takes, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_storyboard, save_edit_plan, ripple_cut (remove an output-time range and pull everything after it earlier; any video, with or without a transcript), list_edit_versions, restore_edit_version, preview_frames (cheap stills of the real composite at times_ms, no audio/MP4: check before rendering), render_composite (draft:true = fast 540p preview render), add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
+            "name": "zeiko_execute",
+            "description": "Optional shortcuts: run a batch of Zeiko editing ops in ONE round-trip. Mix freely with direct ffmpeg/scripts/file edits whenever those give a better result. Ops: (list_project_state, set_media_role, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, audio_envelope, shot_sheets, review_takes (every take's words with times plus where the speaker looks away: use it to choose takes), check_eyeline, transcribe, subject_matte, fetch_wikimedia, fetch_stock, fetch_icon, analyze_reference, check_timeline, qa_guardrails, fetch_sfx, synth_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, stack_type, join_takes, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_storyboard, save_edit_plan, ripple_cut (remove an output-time range and pull everything after it earlier; any video, with or without a transcript), list_edit_versions, restore_edit_version, preview_frames (cheap stills of the real composite at times_ms, no audio/MP4: check before rendering), render_composite (draft:true = fast 540p preview render), add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_dir", "actions"],
@@ -200,7 +200,7 @@ fn code_mode_tools() -> Value {
 
 async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
     match name {
-        "cutroom_search" => {
+        "zeiko_search" => {
             let q = args
                 .get("query")
                 .and_then(|v| v.as_str())
@@ -281,7 +281,7 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
                 "providers": providers
             }))
         }
-        "cutroom_execute" => {
+        "zeiko_execute" => {
             let dir = PathBuf::from(
                 args.get("project_dir")
                     .and_then(|v| v.as_str())
@@ -636,7 +636,7 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
         }
         "save_brand_memory" => {
             if !vh_core::workspace::brand_kit_shared(&harness_root) {
-                anyhow::bail!("Brand kit sharing is turned off in Cutroom Settings, so the AI can't change it.");
+                anyhow::bail!("Brand kit sharing is turned off in Zeiko Settings, so the AI can't change it.");
             }
             let req: SaveBrandMemoryReq = serde_json::from_value(args)?;
             let updated = save_brand_memory(&harness_root, &req)?;
@@ -3211,8 +3211,8 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn cutroom_search_lists_all_multimodal_ops() {
-        let res = dispatch_code_mode("cutroom_search", json!({})).await.unwrap();
+    async fn zeiko_search_lists_all_multimodal_ops() {
+        let res = dispatch_code_mode("zeiko_search", json!({})).await.unwrap();
         let ops: Vec<&str> = res["ops"]
             .as_array()
             .unwrap()
@@ -3245,14 +3245,14 @@ mod tests {
             "list_skills",
             "read_skill",
         ] {
-            assert!(ops.contains(&required), "Missing op in cutroom_search: {required}");
+            assert!(ops.contains(&required), "Missing op in zeiko_search: {required}");
         }
     }
 
     #[tokio::test]
     async fn mcp_skills_and_brand_memory_ops_roundtrip() {
         let root = std::env::temp_dir().join(format!(
-            "cutroom_mcp_test_{}",
+            "zeiko_mcp_test_{}",
             uuid::Uuid::new_v4()
         ));
         let proj = root.join("projects").join("demo");
@@ -3300,7 +3300,7 @@ mod tests {
             &proj,
             "save_brand_memory",
             json!({
-                "brand": { "handle": "@cutroom" },
+                "brand": { "handle": "@zeiko" },
                 "append_note": "Keep hooks under 2 seconds",
                 "blacklist": "- stock handshakes"
             }),
@@ -3308,11 +3308,11 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(saved["ok"], true);
-        assert_eq!(saved["brand"]["handle"], "@cutroom");
+        assert_eq!(saved["brand"]["handle"], "@zeiko");
         assert!(saved["notes"].as_str().unwrap().contains("- Keep hooks under 2 seconds"));
 
         let loaded = run_action(&proj, "read_brand_memory", json!({})).await.unwrap();
-        assert_eq!(loaded["brand"]["handle"], "@cutroom");
+        assert_eq!(loaded["brand"]["handle"], "@zeiko");
         assert!(loaded["blacklist"].as_str().unwrap().contains("stock handshakes"));
 
         let _ = fs::remove_dir_all(&root);
@@ -3330,14 +3330,14 @@ mod tests {
 
     #[tokio::test]
     async fn failed_batch_reports_what_finished() {
-        let proj = std::env::temp_dir().join(format!("cutroom_batch_{}", uuid::Uuid::new_v4()));
+        let proj = std::env::temp_dir().join(format!("zeiko_batch_{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(proj.join("raw")).unwrap();
         let args = json!({ "project_dir": proj, "actions": [
             { "op": "list_project_state", "args": { "include": ["raw"] } },
             { "op": "qa_guardrails", "args": {} },
             { "op": "doctor", "args": {} },
         ]});
-        let err = dispatch_code_mode("cutroom_execute", args).await.unwrap_err().to_string();
+        let err = dispatch_code_mode("zeiko_execute", args).await.unwrap_err().to_string();
         let v: Value = serde_json::from_str(&err).unwrap();
         assert_eq!((v["failed"].as_str(), v["finished"][0]["op"].as_str()), (Some("qa_guardrails"), Some("list_project_state")));
         assert_eq!(v["not_run"], json!(["doctor"]));
@@ -3346,7 +3346,7 @@ mod tests {
 
     #[tokio::test]
     async fn scene_render_hits_content_cache_without_spawning_worker() {
-        let root = std::env::temp_dir().join(format!("cutroom_scene_cache_{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("zeiko_scene_cache_{}", uuid::Uuid::new_v4()));
         let proj = root.join("projects").join("demo");
         let scene_dir = proj.join("scenes").join("beat_01");
         fs::create_dir_all(&scene_dir).unwrap();
@@ -3396,7 +3396,7 @@ mod tests {
 
     #[tokio::test]
     async fn edit_plan_versioning_and_nested_skill_rules_work() {
-        let root = std::env::temp_dir().join(format!("cutroom_ver_test_{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("zeiko_ver_test_{}", uuid::Uuid::new_v4()));
         let proj = root.join("projects").join("demo");
         fs::create_dir_all(root.join("workers").join("ts")).unwrap();
         fs::create_dir_all(root.join("skills").join("motion-craft").join("rules")).unwrap();

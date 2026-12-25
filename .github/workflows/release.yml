@@ -53,7 +53,7 @@ jobs:
         run: node scripts/bundle.mjs --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
-          name: cutroom-${{ matrix.target }}
+          name: zeiko-${{ matrix.target }}
           path: ${{ matrix.files }}
           if-no-files-found: error
       - name: Attach to release

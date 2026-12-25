@@ -7,7 +7,7 @@ best_for: High-save Instagram 4:5 (1080x1350), LinkedIn multi-page PDF/PNG carou
 
 # Carousel Deck (IG 4:5, LinkedIn PDF/PNG & TikTok Photo Mode)
 
-A crisp, local HTML/CSS -> high-DPI PNG & PDF carousel workflow powered by Cutroom's `render_slides` tool. Designed for high saves, shares, and swipe-through rate across Instagram (`1080x1350`), LinkedIn (`1080x1350` PNGs bundled into a multi-page PDF), and TikTok Photo Mode (`1080x1920`).
+A crisp, local HTML/CSS -> high-DPI PNG & PDF carousel workflow powered by Zeiko's `render_slides` tool. Designed for high saves, shares, and swipe-through rate across Instagram (`1080x1350`), LinkedIn (`1080x1350` PNGs bundled into a multi-page PDF), and TikTok Photo Mode (`1080x1920`).
 
 ---
 

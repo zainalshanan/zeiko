@@ -87,7 +87,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="logo-mark" aria-hidden="true">
             <Scissors size={13} strokeWidth={2.4} />
           </span>
-          <span className="wordmark-text" data-tauri-drag-region>Cutroom</span>
+          <span className="wordmark-text" data-tauri-drag-region>Zeiko</span>
         </div>
         <button
           type="button"

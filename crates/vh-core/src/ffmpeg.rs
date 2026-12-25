@@ -59,11 +59,11 @@ fn smoke_test_encoder(enc: &str) -> bool {
 }
 
 /// Probe once per process for a working hardware H.264 encoder (NVENC / AMF / QSV / VideoToolbox),
-/// falling back cleanly to software `libx264`. Override with `CUTROOM_VIDEO_ENCODER=libx264`.
+/// falling back cleanly to software `libx264`. Override with `ZEIKO_VIDEO_ENCODER=libx264`.
 pub fn detect_h264_encoder() -> H264Encoder {
     static CACHED: OnceLock<H264Encoder> = OnceLock::new();
     *CACHED.get_or_init(|| {
-        if let Ok(forced) = std::env::var("CUTROOM_VIDEO_ENCODER") {
+        if let Ok(forced) = std::env::var("ZEIKO_VIDEO_ENCODER").or_else(|_| std::env::var("CUTROOM_VIDEO_ENCODER")) {
             match forced.trim().to_ascii_lowercase().as_str() {
                 "libx264" | "cpu" | "sw" => return H264Encoder::Libx264,
                 "nvenc" | "h264_nvenc" => return H264Encoder::Nvenc,

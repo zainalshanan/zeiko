@@ -4,7 +4,7 @@ category: workflow+creative-direction
 best_for: Adaptive AI Director workflow — 3-question Grill-Me validation, Quick-Style suggestions, Beat-by-Beat Storyboard approval before rendering, and automatic HyperFrames Apple Keynote motion upgrades
 ---
 
-# Cutroom Adaptive Creative Director & Storyboard Skill
+# Zeiko Adaptive Creative Director & Storyboard Skill
 
 Every video must look like it came out of a pro studio—never a noisy, guessed AI template. Use this workflow to decide **when to check in (Grill-Me + Storyboard Gate)** vs. **when to execute immediately (Auto Fast-Lane)**.
 
@@ -62,7 +62,7 @@ Example, 30s talking-head short, `standard` energy:
 0:19-0:25  "Revenue tripled in 90 days."              stat card "3x" + boom SFX (once)  the payoff
 0:25-0:30  "Link below if you want the template."     nothing, CTA caption only  keep the ending clean
 ```
-Build it in passes (cut & lock, structure, graphics, sound, final) and check each with `preview_frames` or the transcript instead of a full render; see the `cutroom` skill.
+Build it in passes (cut & lock, structure, graphics, sound, final) and check each with `preview_frames` or the transcript instead of a full render; see the `zeiko` skill.
 
 ---
 
@@ -70,7 +70,7 @@ Build it in passes (cut & lock, structure, graphics, sound, final) and check eac
 
 If the project has no talking-head footage yet—or the user asks to plan/remake a video before filming:
 - Generate a **Zero-Reading 1-Line Cue-Card Storyboard** (6–7 short 1-breath beats—NEVER a dense teleprompter wall of text so the creator never eye-scans!).
-- Pair every spoken beat with the exact **HyperFrames motion cutaway** Cutroom will layer on top (~40–50% visual coverage).
+- Pair every spoken beat with the exact **HyperFrames motion cutaway** Zeiko will layer on top (~40–50% visual coverage).
 - Save the beat sheet into `script.md` so post-upload subtitle auditing and retake selection match it automatically.
 
 ---

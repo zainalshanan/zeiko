@@ -1,4 +1,4 @@
-# Cutroom setup for Windows: installs the build tools, builds everything, then downloads FFmpeg,
+# Zeiko setup for Windows: installs the build tools, builds everything, then downloads FFmpeg,
 # the headless browser and the transcription engine into .runtime\. Safe to re-run.
 #   powershell -ExecutionPolicy Bypass -File scripts\setup.ps1      (or double-click Setup.cmd)
 $ErrorActionPreference = 'Stop'
@@ -35,12 +35,12 @@ Refresh-Path
 # The Rust build creates files about 145 characters below this folder, and the Microsoft linker can't
 # open paths over 260 characters. Stop early with a clear message instead of a linker error later.
 if ($Root.Length -gt 100) {
-  Fail "This folder's path is too long for the Windows build tools ($($Root.Length) characters):`n  $Root`nMove the folder somewhere shorter, such as $env:USERPROFILE\Cutroom-src, then run setup again."
+  Fail "This folder's path is too long for the Windows build tools ($($Root.Length) characters):`n  $Root`nMove the folder somewhere shorter, such as $env:USERPROFILE\Zeiko-src, then run setup again."
 }
 
-# Rebuilding replaces the app's files, which Windows can't do while Cutroom is open.
-$running = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^cutroom' -and $_.Path -and $_.Path.StartsWith($Root, [StringComparison]::OrdinalIgnoreCase) }
-if ($running) { Fail "Cutroom is open. Close it (and any Cutroom window in the taskbar), then run setup again." }
+# Rebuilding replaces the app's files, which Windows can't do while Zeiko is open.
+$running = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^zeiko' -and $_.Path -and $_.Path.StartsWith($Root, [StringComparison]::OrdinalIgnoreCase) }
+if ($running) { Fail "Zeiko is open. Close it (and any Zeiko window in the taskbar), then run setup again." }
 
 # 1. C++ build tools (Rust needs the MSVC linker) ------------------------------------------------
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -104,11 +104,11 @@ Exec 'cargo' @('build', '--release', '--manifest-path', 'apps\desktop\src-tauri\
 
 # 6. Runtime programs ---------------------------------------------------------------------------------
 Say "Installing FFmpeg, the headless browser and the transcription engine"
-Exec "$Root\target\release\cutroom.exe" @('setup')
+Exec "$Root\target\release\zeiko.exe" @('setup')
 
 # 7. Shortcuts + launch ---------------------------------------------------------------------------------
-$App = "$Root\apps\desktop\src-tauri\target\release\cutroom-studio.exe"
-Say "Adding Cutroom Studio to the Start menu and Desktop"
+$App = "$Root\apps\desktop\src-tauri\target\release\zeiko-studio.exe"
+Say "Adding Zeiko Studio to the Start menu and Desktop"
 $shell = New-Object -ComObject WScript.Shell
 $places = @(
   [Environment]::GetFolderPath('Desktop'),
@@ -116,21 +116,21 @@ $places = @(
 )
 foreach ($dir in $places) {
   if (-not $dir) { continue }
-  $lnk = $shell.CreateShortcut((Join-Path $dir 'Cutroom Studio.lnk'))
+  $lnk = $shell.CreateShortcut((Join-Path $dir 'Zeiko Studio.lnk'))
   $lnk.TargetPath = $App
   $lnk.WorkingDirectory = $Root
   $lnk.IconLocation = "$App,0"
-  $lnk.Description = 'Cutroom Studio'
+  $lnk.Description = 'Zeiko Studio'
   $lnk.Save()
 }
 
-Say "Cutroom is ready."
-Write-Host "    App:       Start menu or Desktop > Cutroom Studio (or double-click Cutroom.cmd)"
+Say "Zeiko is ready."
+Write-Host "    App:       Start menu or Desktop > Zeiko Studio (or double-click Zeiko.cmd)"
 Write-Host "    Projects:  $Root\projects"
 Write-Host "    AI agent:  pick Claude Code, Antigravity or Codex on the welcome screen"
-Write-Host "               (or here: .\target\release\cutroom.exe setup claude   - or agy, codex)"
+Write-Host "               (or here: .\target\release\zeiko.exe setup claude   - or agy, codex)"
 
-if (-not $env:CUTROOM_NO_LAUNCH) {
-  Say "Opening Cutroom Studio"
+if (-not $env:ZEIKO_NO_LAUNCH) {
+  Say "Opening Zeiko Studio"
   Start-Process -FilePath $App -WorkingDirectory $Root
 }

@@ -1,7 +1,7 @@
 /**
- * Cutroom Code Mode SDK (Cloudflare-style token-saving agent interface).
+ * Zeiko Code Mode SDK (Cloudflare-style token-saving agent interface).
  * Instead of loading 20+ verbose MCP tool schemas on every turn, the agent sees
- * this compact typed API and runs multi-step edits in ONE `cutroom_execute` call.
+ * this compact typed API and runs multi-step edits in ONE `zeiko_execute` call.
  */
 export type CaptionStyle =
   | "hormozi-pop"
@@ -173,7 +173,7 @@ export interface StackTypeCard {
   lines: StackTypeLine[];
 }
 
-export interface CutroomAction {
+export interface ZeikoAction {
   op:
     | "doctor"
     | "list_project_state"
@@ -244,11 +244,11 @@ export interface RippleCutArgs {
 }
 
 /**
- * Call `cutroom_execute` with `{ project_dir, actions: CutroomAction[] }`
+ * Call `zeiko_execute` with `{ project_dir, actions: ZeikoAction[] }`
  * to execute an entire multi-step editing plan in a single round-trip with
  * minimal token usage and one compact JSON summary returned.
  */
-export interface CutroomExecuteRequest {
+export interface ZeikoExecuteRequest {
   project_dir: string;
-  actions: CutroomAction[];
+  actions: ZeikoAction[];
 }

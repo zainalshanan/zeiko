@@ -386,7 +386,7 @@ export const App: React.FC = () => {
         else setView("home");
       }
     } catch {
-      notify("Can't reach the Cutroom engine. Starting it can take a few seconds…");
+      notify("Can't reach the Zeiko engine. Starting it can take a few seconds…");
     }
     const ags = await agentsReq;
     if (!ags) return;
@@ -1084,7 +1084,7 @@ export const App: React.FC = () => {
     setPlanDirty(true);
   };
 
-  /** Pop out the true native OS Floating Eye-Line Teleprompter window outside Cutroom */
+  /** Pop out the true native OS Floating Eye-Line Teleprompter window outside Zeiko */
   const handlePopOutPrompter = async () => {
     if (!activeName) {
       notify("Open a project first. The teleprompter reads that project's script.");
@@ -1107,7 +1107,7 @@ export const App: React.FC = () => {
     } else {
       window.open(
         `/?window=prompter&project=${encodeURIComponent(proj)}`,
-        "cutroom-prompter",
+        "zeiko-prompter",
         "width=460,height=205,top=8,left=500"
       );
     }
@@ -1868,7 +1868,7 @@ export const App: React.FC = () => {
               }
             }
             if (target === -1) return prev;
-            // One tool_use can expand into several labelled steps (batched Cutroom ops); close them all.
+            // One tool_use can expand into several labelled steps (batched Zeiko ops); close them all.
             const targetToolId = prev[target].tool_id;
             const batchIdx = targetToolId
               ? prev.flatMap((s, idx) => (s.tool_id === targetToolId && s.status === "running" ? [idx] : []))
@@ -1944,7 +1944,7 @@ export const App: React.FC = () => {
           break;
         }
         case "progress": {
-          // Live sub-step from a long Cutroom op; pin it to the newest running tool step.
+          // Live sub-step from a long Zeiko op; pin it to the newest running tool step.
           const text = (ev.label || "").trim();
           updateSteps((prev) => {
             let target = -1;
@@ -2140,7 +2140,7 @@ export const App: React.FC = () => {
     setChatBusy(true);
     setLiveSteps([]);
     liveStepsRef.current = [];
-    setLiveStatus("Connecting to CLI & Cutroom MCP…");
+    setLiveStatus("Connecting to CLI & Zeiko MCP…");
     setLiveElapsedSec(0);
     setMessages((prev) => [...prev, { role: "user", text: clean }]);
 
@@ -2844,7 +2844,7 @@ export const App: React.FC = () => {
           <>
             <div className="capture-bar">
               <span className="hint">
-                <Keyboard size={13} /> <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>R</kbd> starts or stops recording, even when Cutroom is in the background.
+                <Keyboard size={13} /> <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>R</kbd> starts or stops recording, even when Zeiko is in the background.
               </span>
               <div className="gap-sm">
                 <button

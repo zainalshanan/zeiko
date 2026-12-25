@@ -5,7 +5,7 @@ formats: ["16:9", "9:16", "1:1"]
 best_for: Elevating explainer videos, UGC ads, documentaries, product demos, and montages from static slideshows into fluid, studio-grade films
 ---
 
-# Cutroom Motion Craft & Directing Bible (`motion-craft`)
+# Zeiko Motion Craft & Directing Bible (`motion-craft`)
 
 Every frame should look directed by a real film editor & motion-graphics studio (Vox, Kurzgesagt, Johnny Harris, Apple Keynote, top performance ad agencies)—never a PowerPoint slide deck with abrupt hard cuts and spammed SFX. Load this skill on demand alongside any visual style pack.
 
@@ -81,7 +81,7 @@ Adapt your grammar to the format—never force every video into one mold:
 ## 6. Safe Zones & Smart Caption Policy (Zero Double-Text Collisions)
 
 - **Smart Caption Policy (Never Burn Blindly):**
-  - **16:9 YouTube Explainers / Documentaries / Product Launches / Kinetic-Type Films:** Default **`burn_subtitles: false`**. Cutroom automatically exports a clean sidecar `.srt` (`renders/subtitles_*.srt`) for YouTube's CC toggle so animated motion graphics own the screen cleanly without doubling up text!
+  - **16:9 YouTube Explainers / Documentaries / Product Launches / Kinetic-Type Films:** Default **`burn_subtitles: false`**. Zeiko automatically exports a clean sidecar `.srt` (`renders/subtitles_*.srt`) for YouTube's CC toggle so animated motion graphics own the screen cleanly without doubling up text!
   - **9:16 Talking-Head Reels / TikToks / UGC Ads:** Default **`burn_subtitles: true`** (mute-scrolling viewers rely on captions) — choose the right preset (`hormozi-pop`, `karaoke-read`, `box-pill`, `viral-bounce`, `minimal-clean`, `editorial-sub`), **AND** pass `caption_suppress_ranges: [{ start_ms, end_ms }]` over any full-screen title card, kinetic-type beat, or heavy text overlay so words NEVER double up!
   - **Bespoke Typography:** You are NOT limited to ASS presets—when a piece calls for custom kinetic captions, set `burn_subtitles: false` and animate bespoke HTML/SVG typography synced to `words.json`. Always honor explicit user requests (*"no captions"* → `burn_subtitles: false`).
 - **Vertical `9:16` (1080×1920 — TikTok / Reels / Shorts):**
