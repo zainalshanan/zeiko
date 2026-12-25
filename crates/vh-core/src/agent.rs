@@ -65,6 +65,9 @@ pub struct AgentModelOption {
     /// Effort levels this model accepts, when the CLI reports them. Empty = takes no effort setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort_levels: Option<Vec<String>>,
+    /// A previous generation, listed after the current models.
+    #[serde(default)]
+    pub older: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -96,6 +99,14 @@ pub struct CliAgentInfo {
     /// Selectable reasoning effort levels shown in the Studio composer.
     #[serde(default)]
     pub effort_levels: Vec<String>,
+    /// Installed CLI version, e.g. "2.1.358".
+    #[serde(default)]
+    pub version: Option<String>,
+    /// Newest released version, when the vendor could be reached.
+    #[serde(default)]
+    pub latest_version: Option<String>,
+    #[serde(default)]
+    pub update_available: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -310,11 +321,13 @@ pub fn probe_cli_auth(id: &str, bin_path: &Path) -> (Option<bool>, Option<String
     }
 }
 
+/// Used only when the CLI can't list its own models (see `agent_catalog`).
 fn models_for_agent(id: &str) -> Vec<AgentModelOption> {
     let pairs: &[(&str, &str)] = match id {
         "claude" => &[
             ("claude-opus-5-6", "Claude Opus 5.6"),
             ("claude-opus-5-5", "Claude Opus 5.5"),
+            ("claude-sonnet-5-6", "Claude Sonnet 5.6"),
             ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
             ("claude-fable-5-2", "Claude Fable 5.2"),
             ("claude-haiku-5-5", "Claude Haiku 5.5"),
@@ -326,10 +339,10 @@ fn models_for_agent(id: &str) -> Vec<AgentModelOption> {
             ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
         ],
         "codex" => &[
-            ("gpt-5.4", "GPT-5.4"),
-            ("gpt-5.3-codex", "GPT-5.3 Codex"),
-            ("gpt-5.2-codex", "GPT-5.2 Codex"),
-            ("o4-mini", "o4-mini"),
+            ("gpt-6.3-astra", "GPT-6.3 Astra"),
+            ("gpt-6.2-sol", "GPT-6.2 Sol"),
+            ("gpt-6.1-terra", "GPT-6.1 Terra"),
+            ("gpt-6-luna", "GPT-6 Luna"),
         ],
         _ => &[],
     };
@@ -340,126 +353,9 @@ fn models_for_agent(id: &str) -> Vec<AgentModelOption> {
             label: (*label).into(),
             alias: None,
             effort_levels: None,
+            older: false,
         })
         .collect()
-}
-
-/// Models that run but that Claude Code releases may not list yet: (id, label).
-const CLAUDE_UNLISTED_MODELS: &[(&str, &str)] = &[("claude-opus-5-6", "Claude Opus 5.6")];
-
-/// Turn Claude Code's `initialize` reply into versioned picker entries, newest listed first.
-fn parse_claude_models(line: &str) -> Option<Vec<AgentModelOption>> {
-    let val: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
-    if val.get("type")?.as_str()? != "control_response" {
-        return None;
-    }
-    let mut out: Vec<AgentModelOption> = Vec::new();
-    for m in val.pointer("/response/response/models")?.as_array()? {
-        let text = |key: &str| m.get(key).and_then(|v| v.as_str()).unwrap_or_default();
-        let value = text("value");
-        // The picker has its own "Default" row.
-        if value.is_empty() || value == "default" {
-            continue;
-        }
-        let id = Some(text("resolvedModel")).filter(|s| !s.is_empty()).unwrap_or(value);
-        if out.iter().any(|o| o.id == id) {
-            continue;
-        }
-        let name = Some(text("displayName")).filter(|s| !s.is_empty()).unwrap_or(id);
-        out.push(AgentModelOption {
-            id: id.into(),
-            label: if name.to_ascii_lowercase().starts_with("claude") {
-                name.into()
-            } else {
-                format!("Claude {name}")
-            },
-            alias: (value != id).then(|| value.to_string()),
-            effort_levels: Some(
-                m.get("supportedEffortLevels")
-                    .and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect())
-                    .unwrap_or_default(),
-            ),
-        });
-    }
-    if out.is_empty() {
-        return None;
-    }
-    for (id, label) in CLAUDE_UNLISTED_MODELS.iter().rev() {
-        if !out.iter().any(|o| o.id == *id) {
-            out.insert(
-                0,
-                AgentModelOption {
-                    id: (*id).into(),
-                    label: (*label).into(),
-                    alias: None,
-                    effort_levels: None,
-                },
-            );
-        }
-    }
-    Some(out)
-}
-
-/// Ask the installed Claude Code which models it offers. Sends no prompt, so it uses no tokens.
-fn probe_claude_models(bin: &Path) -> Option<Vec<AgentModelOption>> {
-    use std::io::{BufRead, Write};
-    let mut cmd = std::process::Command::new(bin);
-    cmd.args([
-        "-p",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--strict-mcp-config",
-        "--no-session-persistence",
-    ])
-    .current_dir(std::env::temp_dir())
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = cmd.spawn().ok()?;
-    // Keep stdin open until the reply arrives; closing it ends the session.
-    let mut stdin = child.stdin.take()?;
-    let _ = stdin.write_all(
-        b"{\"type\":\"control_request\",\"request_id\":\"models\",\"request\":{\"subtype\":\"initialize\"}}\n",
-    );
-    let _ = stdin.flush();
-    let stdout = child.stdout.take()?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let found = std::io::BufReader::new(stdout)
-            .lines()
-            .map_while(Result::ok)
-            .find_map(|l| parse_claude_models(&l));
-        let _ = tx.send(found);
-    });
-    let models = rx.recv_timeout(std::time::Duration::from_secs(12)).ok().flatten();
-    drop(stdin);
-    let _ = child.kill();
-    let _ = child.wait();
-    models
-}
-
-/// Claude's models from the CLI (remembered for 10 minutes), or the built-in list if it can't say.
-fn claude_models(bin: &Path) -> Vec<AgentModelOption> {
-    type Cached = Option<(std::time::Instant, Vec<AgentModelOption>)>;
-    static CACHE: std::sync::Mutex<Cached> = std::sync::Mutex::new(None);
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, models)) = cache.as_ref() {
-        if at.elapsed() < std::time::Duration::from_secs(600) {
-            return models.clone();
-        }
-    }
-    let models = probe_claude_models(bin).unwrap_or_else(|| models_for_agent("claude"));
-    *cache = Some((std::time::Instant::now(), models.clone()));
-    models
 }
 
 fn effort_levels_for_agent(id: &str) -> Vec<String> {
@@ -629,9 +525,19 @@ pub fn detect_cli_agents() -> Vec<CliAgentInfo> {
                     } else {
                         None
                     };
-                    let models = match &found {
-                        Some(p) if id == "claude" => claude_models(p),
-                        _ => models_for_agent(id),
+                    let version = found.as_deref().and_then(crate::agent_catalog::installed_version);
+                    // Only offered when both versions are known.
+                    let (models, latest_version) = match &found {
+                        Some(p) => std::thread::scope(|s| {
+                            let latest = s.spawn(|| crate::agent_catalog::latest_version(id));
+                            let models = crate::agent_catalog::live_models(id, p, version.as_deref());
+                            (models, latest.join().ok().flatten())
+                        }),
+                        None => (None, None),
+                    };
+                    let update_available = match (&version, &latest_version) {
+                        (Some(v), Some(l)) => crate::agent_catalog::is_newer(l, v),
+                        _ => false,
                     };
                     CliAgentInfo {
                         id: id.into(),
@@ -643,7 +549,10 @@ pub fn detect_cli_agents() -> Vec<CliAgentInfo> {
                         signed_in,
                         account_label,
                         mcp_registered,
-                        models,
+                        models: models.unwrap_or_else(|| models_for_agent(id)),
+                        version,
+                        latest_version,
+                        update_available,
                         effort_levels: effort_levels_for_agent(id),
                     }
                 })
@@ -724,14 +633,16 @@ fn build_harness_prompt(project_dir: &Path, harness_root: &Path, user_prompt: &s
          - One style named -> load its skill via `read_skill` and follow it. Multiple styles / \"variants\" -> render one version per style (`output_name: \"<style-id>\"`, settings in `variants/<style-id>.json`). None specified -> choose or blend the best fit and state why in one line. Styles guide, never cage.\n\n\
          CUTROOM TOOLS (load only what this task needs):\n\
          - `cutroom_search`: inspect ops, presets & providers on demand.\n\
-         - `cutroom_execute`: batch ops (`list_project_state`, `list_skills`, `read_skill`, `read_brand_memory`, `save_brand_memory`, `cut_fillers`, `fix_subtitles`, `tts_kokoro`, `beat_detect`, `shot_sheets`, `subject_matte`, `analyze_reference`, `fetch_wikimedia`, `fetch_sfx`, `capture_url`, `preview_scene`, `write_overlay_scene`, `render_scene_video`, `stack_type`, `join_takes`, `render_slides`, `set_zooms`, `save_edit_plan`, `preview_frames`, `render_composite`, `qa_guardrails`, `export_otio`).\n\
+         - `cutroom_execute`: batch ops (`list_project_state`, `list_skills`, `read_skill`, `read_brand_memory`, `save_brand_memory`, `cut_fillers`, `fix_subtitles`, `tts_kokoro`, `beat_detect`, `shot_sheets`, `review_takes`, `transcribe`, `check_eyeline`, `subject_matte`, `analyze_reference`, `fetch_wikimedia`, `fetch_sfx`, `capture_url`, `preview_scene`, `write_overlay_scene`, `render_scene_video`, `stack_type`, `join_takes`, `render_slides`, `set_zooms`, `save_edit_plan`, `preview_frames`, `render_composite`, `qa_guardrails`, `export_otio`).\n\
          - Skills on demand via `read_skill`: `'motion-craft'` for motion graphics, `'director-storyboard'` for planning, or any style skill.\n\n\
          GOOD HABITS (a default playbook, not a state machine; skip passes that do not apply):\n\
          1. Inspect first (`list_project_state`; respect the media tags; ask up to 3 questions only if a critical decision is missing). Set edit_plan `energy` from the request and style: `calm` (documentary), `standard` (default), `high` (hype, ads), `max` (meme/chaos). Plan inside `edit_budget`; every zoom, sound and overlay needs a reason, and SFX sit on a visible event matching its weight.\n\
          2. Edit sheet before any render: write `edit_sheet.md`, one line per beat (output time, spoken line, what happens: cut/zoom/card/B-roll/SFX/nothing, and why). Re-read it and strike what a human editor would not do. A speaker saying \"recording\" does not need a REC overlay; a clean speaker is a valid choice.\n\
-         3. Passes, cheapest check first. Cut & lock: `cut_fillers`, retakes, `pacing` (default `natural`: keep beats, punchline pauses, laughs; `tight` only for rapid-fire); check by reading the remapped transcript. If cuts change later, re-time overlays (watch for the \"picture lock broken\" warning). Structure: B-roll, zooms, FX; check with `preview_frames`. Graphics: put all `write_overlay_scene`/`render_scene_video` in ONE `cutroom_execute` (they render in parallel), then check scene previews and `preview_frames`. Sound last: SFX + music; fix the `review` warnings from `save_edit_plan`; `volumedetect` if needed.\n\
+         3. Passes, cheapest check first. Cut & lock: for talking heads choose takes on picture AND sound: run `review_takes` BEFORE picking (words with times, marked where the speaker looks away; a transcript alone cannot show someone reading a script) and prefer the take where they face the camera, even if another reads slightly better; it only reports, so judge each one: trim or replace script-reading, keep deliberate turns (a look away that cuts into the next clip), and if unsure keep it and tell the user the time. Then `cut_fillers`, retakes, `pacing` (default `natural`: keep beats, punchline pauses, laughs; `tight` only for rapid-fire); check by reading the remapped transcript. If cuts change later, re-time overlays (watch for the \"picture lock broken\" warning). Structure: B-roll, zooms, FX; check with `preview_frames`. Colour: leave footage ungraded (`color_grade: \"none\"`) by default, even if a style names a grade; phone and indoor footage usually looks best as shot. Grade only when the user asks or a `preview_frames` comparison with and without it is clearly better on skin and neutral walls. Graphics: put all `write_overlay_scene`/`render_scene_video` in ONE `cutroom_execute` (they render in parallel), then check scene previews and `preview_frames`. Sound last: SFX + music; fix the `review` warnings from `save_edit_plan`; `volumedetect` if needed.\n\
          4. `preview_frames {{times_ms, width?}}` tiles real composite frames into one PNG in seconds with no encode; use it at zoom peaks, B-roll entrances and landed overlays. Final: one `render_composite`, read its contact sheet once; `draft: true` (540p) only to judge motion/timing. Max 2 full renders per turn unless asked.\n\
          5. Batch independent ops in one call, do not re-read big state, view one tiled image rather than many. For a revision, redo only the affected pass, check it with `preview_frames`, then render once.\n\
+         6. If a batch fails, its error lists what `finished` and what was `not_run`: carry on from there. Lock cuts, zooms and B-roll before `stack_type`; after that, card changes are quick.\n\
+         7. The app lists the files you leave in `renders/` under your last message, with buttons to open them. Name each output once by its project path in backticks (`renders/...`) so it is clickable, say which one to watch, and give output times for anything the user should check.\n\
          USER REQUEST:\n{req}",
         brand_block = brand_block,
         style_block = style_block,
@@ -991,6 +902,9 @@ fn describe_cutroom_op(action: &serde_json::Value) -> (String, Option<String>) {
                 None => ("Detecting music beats & drops".to_string(), None),
             }
         }
+        "check_eyeline" => ("Checking where the speaker looks away".to_string(), None),
+        "review_takes" => ("Listening to and watching each take".to_string(), None),
+        "transcribe" => ("Transcribing speech".to_string(), None),
         "shot_sheets" => {
             let inp = arg_str(&["input"]).map(|s| basename_of(&s));
             match inp {
@@ -3080,6 +2994,11 @@ async fn run_stream_once(
     let (clean_dir, clean_root, mcp_cfg_arg) = prepare_mcp_and_paths(project_dir, harness_root);
     let model_opt = sanitize_cli_option(options.model.as_deref());
     let effort_opt = sanitize_cli_option(options.effort.as_deref());
+    let (model_opt, effort_opt) = if driver == "agy" {
+        crate::agent_catalog::agy_model_and_effort(model_opt, effort_opt)
+    } else {
+        (model_opt, effort_opt)
+    };
 
     let startup_label = match (driver, resumed) {
         ("claude", true) => "Resuming Claude Code session (prompt cache warm)…".to_string(),
@@ -3874,26 +3793,5 @@ mod tests {
         assert!(!models_for_agent("agy").is_empty());
         assert!(!models_for_agent("codex").is_empty());
         assert!(models_for_agent("gemini").is_empty());
-    }
-
-    #[test]
-    fn claude_models_show_versions_and_keep_aliases() {
-        let line = r#"{"type":"control_response","response":{"subtype":"success","response":{"models":[
-            {"value":"default","resolvedModel":"claude-sonnet-5-5","displayName":"Default (recommended)"},
-            {"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5","supportedEffortLevels":["low","high"]},
-            {"value":"claude-haiku-4-5-20251001","resolvedModel":"claude-haiku-4-5-20251001","displayName":"Haiku 4.5"}]}}}"#
-            .replace('\n', "");
-        let models = parse_claude_models(&line).unwrap();
-        let ids: Vec<_> = models.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, ["claude-opus-5-6", "claude-opus-5-5", "claude-haiku-4-5-20251001"]);
-        assert_eq!(models[1].label, "Claude Opus 5.5");
-        assert_eq!(models[1].alias.as_deref(), Some("opus"));
-        assert_eq!(models[2].effort_levels.as_deref(), Some(&[][..]));
-
-        // Once the CLI lists 5.6 itself, it isn't added twice.
-        let listed = line.replace("claude-opus-5-5", "claude-opus-5-6");
-        let n = parse_claude_models(&listed).unwrap().iter().filter(|m| m.id == "claude-opus-5-6").count();
-        assert_eq!(n, 1);
-        assert!(parse_claude_models(r#"{"type":"system"}"#).is_none());
     }
 }

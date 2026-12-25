@@ -60,7 +60,7 @@ def probe_video(path: Path) -> dict:
             "-v",
             "error",
             "-show_entries",
-            "format=duration:stream=codec_type,width,height,r_frame_rate",
+            "format=duration:stream=codec_type,width,height,r_frame_rate:stream_side_data=rotation",
             "-of",
             "json",
             str(path),
@@ -72,13 +72,15 @@ def probe_video(path: Path) -> dict:
     vstream = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), {})
     width = int(vstream.get("width", 0) or 0)
     height = int(vstream.get("height", 0) or 0)
+    side = vstream.get("side_data_list") or [{}]
+    rotated = any(int(s.get("rotation", 0) or 0) % 180 != 0 for s in side)
     fps_str = str(vstream.get("r_frame_rate", "30/1"))
     try:
         num, den = fps_str.split("/")
         fps = round(float(num) / max(1.0, float(den)), 3)
     except Exception:
         fps = 30.0
-    return {"duration_sec": duration, "width": width, "height": height, "fps": fps}
+    return {"duration_sec": duration, "width": width, "height": height, "fps": fps, "rotated": rotated}
 
 
 def detect_scene_cuts(input_path: Path, threshold: float) -> list[float]:

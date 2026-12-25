@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  ArrowDown,
   ArrowUp,
   Bot,
   Brain,
@@ -8,6 +9,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  Download,
   Clapperboard,
   Clock,
   Crosshair,
@@ -16,6 +18,7 @@ import {
   MessageSquareText,
   Palette,
   Paperclip,
+  RefreshCw,
   RotateCcw,
   Scissors,
   Shield,
@@ -28,6 +31,7 @@ import {
   Zap,
 } from "lucide-react";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { RunOutputs } from "./RunOutputs";
 import type { AgentActivityStep, AgentUsage, ChatMsg, RunMetrics, CliAgent, DirectorContextPin, MediaRole, ProjectStyle } from "./types";
 import { formatTimecode, MEDIA_ROLES, mediaRoleLabel } from "./types";
 import { referencePrompt } from "./MediaBin";
@@ -73,8 +77,13 @@ interface AiDirectorRailProps {
   onSetMediaRole?: (file: string, role: MediaRole) => Promise<void> | void;
   onOpenStyles?: () => void;
   onOpenAiSettings?: () => void;
+  /** Look for new models and updates now. */
+  onRefreshAgents?: () => Promise<void>;
   onPreviewFile?: (path: string, line?: number) => void;
   onRevealPath?: (path: string) => void;
+  /** Open in the computer's own app for that file type. */
+  onOpenPath?: (path: string) => void;
+  onCopyPath?: (path: string) => void;
   directorPin?: DirectorContextPin | null;
   onClearDirectorPin?: () => void;
   focusComposerSeq?: number;
@@ -462,8 +471,11 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   onSetMediaRole,
   onOpenStyles,
   onOpenAiSettings,
+  onRefreshAgents,
   onPreviewFile,
   onRevealPath,
+  onOpenPath,
+  onCopyPath,
   directorPin,
   onClearDirectorPin,
   focusComposerSeq,
@@ -537,9 +549,62 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
     ? styleRecipe.label
     : chosenStyles.length === 0 ? "Auto style" : chosenStyles.length === 1 ? chosenStyles[0].name : `${chosenStyles.length} styles`;
 
-  useEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  // Follow new activity only while the reader is at the end. Scrolling up, or opening something that
+  // pushes the end out of view, leaves them where they are until they come back down.
+  const followRef = useRef(true);
+  const lastTopRef = useRef(0);
+  const [following, setFollowingState] = useState(true);
+  const setFollowing = (on: boolean) => {
+    followRef.current = on;
+    setFollowingState(on);
+  };
+  const toEnd = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    lastTopRef.current = el.scrollTop;
+  };
+  const distanceToEnd = (el: HTMLElement) => el.scrollHeight - el.clientHeight - el.scrollTop;
+  const handleThreadScroll = () => {
+    const el = scrollRef.current;
+    if (!el || el.clientHeight === 0) return; // hidden behind another tab
+    const up = el.scrollTop < lastTopRef.current - 1;
+    lastTopRef.current = el.scrollTop;
+    const dist = distanceToEnd(el);
+    if (up && dist > 4) {
+      if (followRef.current) setFollowing(false);
+    } else if (dist < 24 && !followRef.current) setFollowing(true);
+  };
+  const handleThreadClick = () => {
+    window.requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (el && el.clientHeight > 0 && followRef.current && distanceToEnd(el) > 24) setFollowing(false);
+    });
+  };
+
+  // A finished run folds its steps away. Keep them open for someone who is reading them.
+  const wasBusyRef = useRef(chatBusy);
+  useLayoutEffect(() => {
+    const finished = wasBusyRef.current && !chatBusy;
+    wasBusyRef.current = chatBusy;
+    const last = messages.length - 1;
+    if (finished && !followRef.current && messages[last]?.role === "assistant") {
+      setExpandedSteps((prev) => ({ ...prev, [last]: true }));
+    }
+  }, [chatBusy, messages]);
+
+  useLayoutEffect(() => {
+    if (followRef.current) toEnd();
   }, [messages, chatBusy, liveSteps, liveStatus]);
+
+  // The composer growing or the tab reopening changes the room there is.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => followRef.current && toEnd());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // Grow the composer with its content (up to the CSS max-height).
   useLayoutEffect(() => {
@@ -554,8 +619,12 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
   const runningAgent = agents.find((a) => a.id === runningAgentId);
   const activeLabel = runningAgent?.label.replace(/\s+CLI$/i, "") ?? runningAgentId;
   const availableModels = active?.models ?? [];
+  const [showOlderModels, setShowOlderModels] = useState(false);
+  const [refreshingModels, setRefreshingModels] = useState(false);
   // Saved picks may be a short name ("opus"), so match the alias too.
   const activeModelObj = availableModels.find((m) => m.id === selectedModel || (m.alias && m.alias === selectedModel));
+  const olderModels = availableModels.filter((m) => m.older && m !== activeModelObj);
+  const listedModels = showOlderModels ? availableModels : availableModels.filter((m) => !olderModels.includes(m));
   const availableEfforts = activeModelObj?.effort_levels ?? active?.effort_levels ?? [];
   const modelPillLabel = [
     activeModelObj ? activeModelObj.label : selectedModel,
@@ -647,6 +716,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
       onQueuePrompt?.(composed);
       return;
     }
+    setFollowing(true);
     onSendPrompt(composed);
   };
 
@@ -696,7 +766,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
         </div>
       )}
 
-      <div ref={scrollRef} className="director-thread">
+      <div ref={scrollRef} className="director-thread" onScroll={handleThreadScroll} onClick={handleThreadClick}>
         {isEmpty ? (
           <div className="director-empty">
             <div>
@@ -826,6 +896,15 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                         />
                       </div>
                     )}
+                {m.role === "assistant" && m.metrics?.outputs?.length ? (
+                  <RunOutputs
+                    outputs={m.metrics.outputs}
+                    onPreview={(path) => onPreviewFile?.(path)}
+                    onOpen={(path) => onOpenPath?.(path)}
+                    onReveal={(path) => onRevealPath?.(path)}
+                    onCopyPath={(path) => onCopyPath?.(path)}
+                  />
+                ) : null}
               </div>
             );
           })
@@ -882,6 +961,20 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
           );
         })()}
       </div>
+
+      {!following && !isEmpty && (
+        <div className="jump-latest">
+          <button
+            type="button"
+            onClick={() => {
+              setFollowing(true);
+              toEnd();
+            }}
+          >
+            <ArrowDown size={13} /> Jump to latest
+          </button>
+        </div>
+      )}
 
       <form
         className="composer"
@@ -1134,7 +1227,40 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                   <>
                     {availableModels.length > 0 && onChangeModel && (
                       <>
-                        <div className="menu-label">Model</div>
+                        <div className="menu-label menu-label-row">
+                          Model
+                          {onRefreshAgents && (
+                            <button
+                              type="button"
+                              className="icon-btn sm"
+                              aria-label="Check for new models"
+                              title="Check for new models"
+                              disabled={refreshingModels}
+                              onClick={() => {
+                                setRefreshingModels(true);
+                                void onRefreshAgents().finally(() => setRefreshingModels(false));
+                              }}
+                            >
+                              <RefreshCw size={12} className={refreshingModels ? "spin" : ""} />
+                            </button>
+                          )}
+                        </div>
+                        {active?.update_available && active.latest_version && onOpenAiSettings && (
+                          <button
+                            type="button"
+                            className="menu-item"
+                            onClick={() => {
+                              close();
+                              onOpenAiSettings();
+                            }}
+                          >
+                            <Download size={14} color="var(--accent)" />
+                            <span>
+                              Update {active.label.replace(/\s+CLI$/i, "")}
+                              <span className="menu-sub">Version {active.latest_version} may add newer models</span>
+                            </span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="menu-item"
@@ -1147,7 +1273,7 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                           {!selectedModel && <Check size={14} className="menu-check" />}
                         </button>
                         <div className="menu-scroll">
-                        {availableModels.map((m) => (
+                        {listedModels.map((m) => (
                           <button
                             key={m.id}
                             type="button"
@@ -1166,6 +1292,12 @@ export const AiDirectorRail: React.FC<AiDirectorRailProps> = ({
                             {activeModelObj?.id === m.id && <Check size={14} className="menu-check" />}
                           </button>
                         ))}
+                        {olderModels.length > 0 && !showOlderModels && (
+                          <button type="button" className="menu-item" onClick={() => setShowOlderModels(true)}>
+                            <span style={{ color: "var(--text-3)" }}>Older models ({olderModels.length})</span>
+                            <ChevronDown size={13} className="menu-check" style={{ color: "var(--text-3)" }} />
+                          </button>
+                        )}
                         </div>
                       </>
                     )}

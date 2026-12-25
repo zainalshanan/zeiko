@@ -364,6 +364,55 @@ struct RunMetrics {
     renders: RenderStats,
     /// Sum of `elapsed_ms` over every counted render-log line.
     render_ms_total: u64,
+    /// Finished files this run left in renders/, shown in the chat to open with one click.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    outputs: Vec<RunOutput>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct RunOutput {
+    /// Relative to the project, with forward slashes.
+    path: String,
+    kind: String,
+    size_bytes: u64,
+    #[serde(default)]
+    draft: bool,
+}
+
+/// Videos, images and audio in renders/ written during `[started_ms, finished_ms + 2000]`.
+/// Finals come before drafts, then newest first.
+fn run_outputs(project_dir: &Path, started_ms: u64, finished_ms: u64) -> Vec<RunOutput> {
+    fn walk(dir: &Path, rel: &str, depth: u32, found: &mut Vec<(u64, RunOutput)>) {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Some(name) = e.file_name().to_str().map(String::from) else { continue };
+            if is_working_render(&name) {
+                continue;
+            }
+            let (path, rel) = (e.path(), format!("{rel}/{name}"));
+            if path.is_dir() {
+                if depth < 3 {
+                    walk(&path, &rel, depth + 1, found);
+                }
+                continue;
+            }
+            let kind = classify_preview_kind(&path);
+            let Ok(meta) = e.metadata() else { continue };
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64);
+            if let (true, Some(ms)) = (matches!(kind, "video" | "image" | "audio"), modified) {
+                let draft = name.to_ascii_lowercase().contains("_draft.");
+                found.push((ms, RunOutput { path: rel, kind: kind.into(), size_bytes: meta.len(), draft }));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(&project_dir.join("renders"), "renders", 0, &mut found);
+    found.retain(|(ms, _)| (started_ms..=finished_ms.saturating_add(2000)).contains(ms));
+    found.sort_by_key(|(ms, o)| (o.draft, std::cmp::Reverse(*ms)));
+    found.into_iter().map(|(_, o)| o).take(24).collect()
 }
 
 /// Pure aggregation: `render_log` is the text of `logs/render_log.jsonl`. Lines that are
@@ -438,6 +487,7 @@ fn compute_run_metrics(
         cost_usd: usage.and_then(|u| u.total_cost_usd),
         renders,
         render_ms_total: total,
+        outputs: Vec::new(),
     }
 }
 
@@ -455,7 +505,8 @@ fn record_run_metrics(
     let log = fs::read(project_dir.join("logs").join("render_log.jsonl"))
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
-    let m = compute_run_metrics(&log, started_ms, finished_ms, driver, model, usage, ok, cancelled);
+    let mut m = compute_run_metrics(&log, started_ms, finished_ms, driver, model, usage, ok, cancelled);
+    m.outputs = run_outputs(project_dir, started_ms, finished_ms);
     if let Ok(line) = serde_json::to_string(&m) {
         let logs = project_dir.join("logs");
         let _ = fs::create_dir_all(&logs);
@@ -588,6 +639,7 @@ pub async fn run_server(projects_dir: PathBuf, port: u16) -> Result<()> {
         .route("/api/setup/install", post(start_setup_install_api))
         .route("/api/setup/sign-in", post(open_sign_in_api))
         .route("/api/agents", get(get_agents))
+        .route("/api/agents/update", post(update_agent_api))
         .route("/api/agents/register-mcp", post(register_agent_mcp_api))
         .route("/api/providers", get(providers))
         .route("/api/skills/catalog", get(get_skills_catalog_api))
@@ -714,6 +766,29 @@ async fn start_setup_install_api(
     if let Some(bad) = ids.iter().find(|i| !vh_core::setup::COMPONENT_IDS.contains(&i.as_str())) {
         return Err((StatusCode::BAD_REQUEST, format!("Unknown component: {bad}")));
     }
+    let root = state.harness_root.clone();
+    start_setup_job(&state, move |log| vh_core::setup::install(&root, &ids, log))
+}
+
+/// Update one installed AI CLI. Waits for the director, whose run uses that same program.
+async fn update_agent_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SignInReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if !vh_core::setup::AGENT_IDS.contains(&req.agent.as_str()) {
+        return Err((StatusCode::BAD_REQUEST, format!("Unknown agent: {}", req.agent)));
+    }
+    if state.agent_runs.lock().await.values().any(|r| r.finished_ms.is_none()) {
+        return Err((StatusCode::CONFLICT, "The director is working. Update when it's finished.".into()));
+    }
+    start_setup_job(&state, move |log| vh_core::setup::update_agent(&req.agent, log))
+}
+
+/// Run one install or update in the background; `/api/setup` reports its progress.
+fn start_setup_job(
+    state: &AppState,
+    work: impl FnOnce(&mut dyn FnMut(String)) -> Result<(), String> + Send + 'static,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     {
         let mut job = state.setup_job.lock().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "lock".to_string()))?;
         if job.running {
@@ -722,7 +797,6 @@ async fn start_setup_install_api(
         *job = SetupJob { running: true, ..Default::default() };
     }
     let job = state.setup_job.clone();
-    let root = state.harness_root.clone();
     tokio::task::spawn_blocking(move || {
         let log_job = job.clone();
         let mut log = move |line: String| {
@@ -734,7 +808,7 @@ async fn start_setup_install_api(
                 }
             }
         };
-        let result = vh_core::setup::install(&root, &ids, &mut log);
+        let result = work(&mut log);
         if let Ok(mut j) = job.lock() {
             j.running = false;
             j.finished = true;
@@ -760,7 +834,17 @@ async fn open_sign_in_api(Json(req): Json<SignInReq>) -> Result<Json<serde_json:
     Ok(Json(serde_json::json!({ "opened": true })))
 }
 
-async fn get_agents() -> Json<serde_json::Value> {
+#[derive(Deserialize)]
+struct AgentsQuery {
+    /// Ask the CLIs and release channels again instead of using what was remembered.
+    #[serde(default)]
+    refresh: bool,
+}
+
+async fn get_agents(Query(q): Query<AgentsQuery>) -> Json<serde_json::Value> {
+    if q.refresh {
+        vh_core::agent_catalog::forget_cached();
+    }
     let list = tokio::task::spawn_blocking(detect_cli_agents)
         .await
         .unwrap_or_default();
@@ -804,7 +888,15 @@ async fn get_agent_history(
     AxumPath(name): AxumPath<String>,
 ) -> Json<serde_json::Value> {
     let dir = state.projects_dir.join(&name);
-    Json(serde_json::json!({ "messages": load_chat_history(&dir) }))
+    let mut messages = load_chat_history(&dir);
+    for m in messages.iter_mut().filter_map(|m| m.metrics.as_mut()) {
+        // Runs from before outputs were recorded: work them out from the file times.
+        if m.outputs.is_empty() {
+            m.outputs = run_outputs(&dir, m.started_ms, m.finished_ms);
+        }
+        m.outputs.retain(|o| dir.join(&o.path).is_file());
+    }
+    Json(serde_json::json!({ "messages": messages }))
 }
 
 async fn clear_agent_history(
@@ -1633,7 +1725,8 @@ fn project_summary(dir: &Path) -> serde_json::Value {
             .unwrap_or_default()
     };
     let clips = files_in("raw", &[".mp4", ".mov", ".webm", ".mkv", ".wav", ".mp3", ".m4a"]);
-    let renders = files_in("renders", &[".mp4"]);
+    let mut renders = files_in("renders", &[".mp4"]);
+    renders.retain(|r| !is_working_render(&r.0));
     let mut sheets = files_in("qa", &[".png", ".jpg"]);
     sheets.sort_by(|a, b| b.1.cmp(&a.1));
     let updated = [
@@ -1876,7 +1969,7 @@ fn scan_project_media(project_dir: &Path, project_name: &str) -> ProjectMediaSca
             if !matches!(ext.as_str(), "mp4" | "mov" | "webm" | "mkv" | "m4v") {
                 continue;
             }
-            if let Some(fname) = e.file_name().to_str() {
+            if let Some(fname) = e.file_name().to_str().filter(|n| !is_working_render(n)) {
                 let meta = e.metadata().ok();
                 let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
                 let mod_ms = meta.as_ref().map(modified_ms_of).unwrap_or(0);
@@ -3241,12 +3334,22 @@ async fn render_scene_video_api(
     Ok(Json(resp.outputs))
 }
 
+/// Files in renders/ that aren't videos to watch: renders in progress, and the silent copies older
+/// versions made for cutting out the speaker.
+fn is_working_render(name: &str) -> bool {
+    name.starts_with('.') || name.ends_with("_matte-base.mp4")
+}
+
 async fn render_master_api(
     State(state): State<Arc<AppState>>,
     AxumPath(name): AxumPath<String>,
     Json(mut req): Json<MasterRenderRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let dir = state.projects_dir.join(&name);
+    // The director is still changing the edit, and a render holds files it needs to replace.
+    if state.agent_runs.lock().await.get(&name).is_some_and(|r| r.finished_ms.is_none()) {
+        return Err((StatusCode::CONFLICT, "The director is still working on this project. Render when it's finished.".into()));
+    }
     let snap = load_project(&dir).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
     // If edit_plan.json exists and request didn't override tracks, merge its B-roll/overlays/SFX!
     if let Some(plan) = MasterRenderRequest::load_edit_plan(&dir) {
@@ -3259,6 +3362,10 @@ async fn render_master_api(
         if req.sfx_cues.is_empty() {
             req.sfx_cues = plan.sfx_cues;
         }
+        if req.caption_suppress_ranges.is_empty() {
+            req.caption_suppress_ranges = plan.caption_suppress_ranges;
+        }
+        req.caption_y = req.caption_y.or(plan.caption_y);
         if req.effects.is_empty() {
             req.effects = plan.effects;
         }
@@ -3419,6 +3526,7 @@ async fn auto_produce_api(
             .as_ref()
             .map(|p| p.caption_suppress_ranges.clone())
             .unwrap_or_default(),
+        caption_y: existing_plan.as_ref().and_then(|p| p.caption_y),
         broll_clips: existing_plan.as_ref().map(|p| p.broll_clips.clone()).unwrap_or_default(),
         motion_overlays: existing_plan.as_ref().map(|p| p.motion_overlays.clone()).unwrap_or_default(),
         sfx_cues: existing_plan.as_ref().map(|p| p.sfx_cues.clone()).unwrap_or_default(),
@@ -3722,6 +3830,7 @@ async fn get_edit_plan_api(
         flip_horizontal: false,
         caption_style: None,
         caption_suppress_ranges: vec![],
+        caption_y: None,
         broll_clips: vec![],
         motion_overlays: vec![],
         sfx_cues: vec![],
@@ -4616,6 +4725,24 @@ mod tests {
     }
     use super::*;
     use axum::body::to_bytes;
+
+    #[test]
+    fn run_outputs_lists_finished_files_from_this_run_only() {
+        let dir = std::env::temp_dir().join(format!("vh_outputs_{}", epoch_ms()));
+        let renders = dir.join("renders");
+        fs::create_dir_all(renders.join("carousel")).unwrap();
+        for f in ["final_a.mp4", "final_a_draft.mp4", "final_a_matte-base.mp4", "subtitles.srt", "carousel/01.png"] {
+            fs::write(renders.join(f), b"x").unwrap();
+        }
+        let now = epoch_ms();
+        let paths: Vec<String> = run_outputs(&dir, now - 60_000, now).into_iter().map(|o| o.path).collect();
+        assert_eq!(paths.len(), 3, "{paths:?}");
+        assert!(paths.contains(&"renders/final_a.mp4".to_string()));
+        assert!(paths.contains(&"renders/carousel/01.png".to_string()));
+        assert_eq!(paths[2], "renders/final_a_draft.mp4");
+        assert!(run_outputs(&dir, now + 60_000, now + 90_000).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn test_parse_byte_range_valid_and_invalid() {

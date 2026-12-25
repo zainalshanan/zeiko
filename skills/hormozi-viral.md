@@ -24,7 +24,7 @@ Never open with "Hey guys" or self-introductions. Open *in media res* with frict
 ## 2. Cutroom Editing Recipe
 - **Pacing / Rough Cut:** Ruthless dead-air removal (`trim_silences_ms: 350`). Cut EVERY breath, stutter, retake, and filler word in `words.json`.
 - **Captions:** `caption_style: "hormozi-pop"` (ALL-CAPS heavy bold, 2–3 words max, bright yellow popping active word, auto-fit safe margins).
-- **Color Grade:** `color_grade: "vibrant"` (bright, punchy contrast so yellow/white captions snap off the background).
+- **Color Grade:** `color_grade: "vibrant"` (bright, punchy contrast so yellow/white captions snap off the background). Optional: keep it only if skin and walls look better than ungraded in `preview_frames`; indoor or phone footage usually does not need it.
 - **Camera Movement:** Alternate punch-in zooms (`1.12x–1.18x`) every 3–5 seconds (`zoom_keyframes.json`) or `whip-zoom` / `punch-cut` on emphasis words so the frame never feels static.
 - **Visual Interrupts (Every 3–6s):**
   - Short `1.2s–2.5s` transparent HTML overlays (`scenes/<id>/index.html`, `1080x1920`, `background: transparent`) showing bold stat counters, red `✕` callouts, or tweet/SMS cards.

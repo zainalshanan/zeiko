@@ -244,6 +244,8 @@ pub fn plan_master_render(
             "aac".into(),
             "-b:a".into(),
             "192k".into(),
+            "-ar".into(),
+            "48000".into(),
             output_mp4.to_string_lossy().into_owned(),
         ],
     }

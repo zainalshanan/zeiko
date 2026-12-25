@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { AGENT_IDS, AgentSetupButton, SetupPanel } from "./SetupPanel";
+import { AGENT_IDS, AgentSetupButton, AgentUpdateButton, SetupPanel } from "./SetupPanel";
 import {
   AlertTriangle,
   Bot,
@@ -100,6 +100,8 @@ interface SettingsViewProps {
   onChangePermissionMode: (m: PermissionMode) => void;
   doctor: Record<string, EnvTool>;
   onRecheck: () => Promise<void>;
+  /** Ask the agents again for their version and models, and look for updates. */
+  onRefreshAgents: () => Promise<void>;
   providers: ProviderCap[];
   project: ProjectSnap | null;
   activeName: string;
@@ -178,7 +180,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
 /* ---------------- AI director ---------------- */
 const AiSection: React.FC<SettingsViewProps> = (props) => {
-  const { agents, defaultAgent, onChangeDefaultAgent, permissionMode, onChangePermissionMode, onRecheck, onNotify } = props;
+  const { agents, defaultAgent, onChangeDefaultAgent, permissionMode, onChangePermissionMode, onRecheck, onRefreshAgents, onNotify } = props;
   const [checking, setChecking] = useState(false);
   const [connectingMcp, setConnectingMcp] = useState<string | null>(null);
 
@@ -223,13 +225,13 @@ const AiSection: React.FC<SettingsViewProps> = (props) => {
             onClick={async () => {
               setChecking(true);
               try {
-                await onRecheck();
+                await onRefreshAgents();
               } finally {
                 setChecking(false);
               }
             }}
           >
-            <RefreshCw size={14} className={checking ? "spin" : ""} /> Re-detect
+            <RefreshCw size={14} className={checking ? "spin" : ""} /> Check again
           </button>
         </div>
         <div className="list-card">
@@ -264,6 +266,9 @@ const AiSection: React.FC<SettingsViewProps> = (props) => {
                       : a.auth_model
                         ? `Uses your ${a.auth_model.replace(/ subscription$/i, "")} plan.`
                         : install?.note}
+                    {a.available && a.version && (
+                      <> Version {a.version}{a.latest_version && !a.update_available ? " (latest)" : ""}.</>
+                    )}
                   </div>
                   {!a.available && install && !AGENT_IDS.includes(a.id) && (
                     <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
@@ -273,6 +278,17 @@ const AiSection: React.FC<SettingsViewProps> = (props) => {
                   )}
                 </div>
                 <div className="row-actions">
+                  {a.available && a.update_available && a.latest_version && (
+                    <AgentUpdateButton
+                      apiBase={props.apiBase}
+                      agentId={a.id}
+                      latest={a.latest_version}
+                      onDone={async (error) => {
+                        await onRefreshAgents();
+                        onNotify(error ?? `${a.label} is up to date.`);
+                      }}
+                    />
+                  )}
                   {(AGENT_IDS.includes(a.id) || (a.available && a.signed_in === false)) && (
                     <AgentSetupButton
                       apiBase={props.apiBase}

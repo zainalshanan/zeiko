@@ -27,6 +27,7 @@
 Cutroom pairs a full video editor with an **AI director**: the coding agent you already pay for (**Claude Code**, **Antigravity** or **Codex**), running on your computer with Cutroom's editing tools. You describe the edit in plain words, and it does the work:
 
 - **Cuts the boring parts:** filler words, retakes and long pauses, from a word-level transcript.
+- **Picks the better take:** it listens to every take and checks where you look, so lines read off a script lose to the ones said to camera.
 - **Adds captions:** animated, word-timed, in seven styles, kept clear of the action.
 - **Builds the visuals:** motion graphics, B-roll, website captures, zooms that follow the action, colour grades and effects.
 - **Mixes the sound:** music that ducks under your voice automatically, plus sound effects on the beats.

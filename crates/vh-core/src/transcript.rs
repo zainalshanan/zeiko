@@ -196,7 +196,7 @@ impl Transcript {
         max_words_per_cue: usize,
         preset_raw: &str,
     ) -> String {
-        self.to_ass_styled_filtered(brand, width, height, max_words_per_cue, preset_raw, &[])
+        self.to_ass_styled_filtered(brand, width, height, max_words_per_cue, preset_raw, &[], None)
     }
 
     /// Same as `to_ass_styled`, additionally omitting words inside any `(start_ms, end_ms)`
@@ -209,6 +209,7 @@ impl Transcript {
         max_words_per_cue: usize,
         preset_raw: &str,
         suppress_ranges: &[(u64, u64)],
+        caption_y: Option<f64>,
     ) -> String {
         if !suppress_ranges.is_empty() {
             let mut filtered = self.clone();
@@ -225,6 +226,7 @@ impl Transcript {
                 max_words_per_cue,
                 preset_raw,
                 &[],
+                caption_y,
             );
         }
         let preset = preset_raw.trim().to_lowercase();
@@ -277,7 +279,8 @@ impl Transcript {
                     1u32,
                     2u32,
                     0u32,
-                    0.60_f64,
+                    // Chest height: below the chin in a medium shot, above the Reels buttons.
+                    0.70_f64,
                     "#FFFFFF",
                 ),
                 "editorial-sub" | "editorial" | "cinema" => (
@@ -347,6 +350,7 @@ impl Transcript {
         };
         let margin_x = ((width as f64) * 0.075).round() as u32; // generous safe left/right margins
         let safe_width = (width as f64) - (margin_x as f64 * 2.0);
+        let pos_y_ratio = caption_y.map(|y| y.clamp(0.08, 0.95)).unwrap_or(pos_y_ratio);
         let margin_v = ((1.0 - pos_y_ratio) * height as f64).round() as u32;
         let font_name = if is_thin {
             // Shipped in assets/fonts/stack (compositor passes it to libass via fontsdir)
@@ -646,8 +650,11 @@ mod tests {
             6,
             "editorial-sub",
             &[(3000, 5500)],
+            Some(0.75),
         );
         assert!(!filtered.contains("VideoHarness."));
+        // caption_y moves them: 25% of 1080 up from the bottom, also when words are suppressed.
+        assert!(filtered.contains(",2,144,144,270,1\n"), "{filtered}");
         assert!(filtered.contains("hello"));
     }
 }

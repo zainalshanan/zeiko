@@ -243,6 +243,46 @@ export const SetupPanel: React.FC<SetupPanelProps> = ({ apiBase, group = "all", 
   );
 };
 
+/** Wait for the running install or update; returns what went wrong, or null. */
+async function waitForSetupJob(apiBase: string): Promise<string | null> {
+  for (;;) {
+    await new Promise((r) => window.setTimeout(r, 1200));
+    const s = (await (await fetch(`${apiBase}/api/setup`)).json()) as SetupState;
+    if (!s.job.running) return s.job.ok ? null : s.job.error ?? "Something went wrong";
+  }
+}
+
+/** Update one installed AI agent CLI to its newest release. */
+export const AgentUpdateButton: React.FC<{
+  apiBase: string;
+  agentId: string;
+  latest: string;
+  onDone: (error: string | null) => void | Promise<void>;
+}> = ({ apiBase, agentId, latest, onDone }) => {
+  const [busy, setBusy] = useState(false);
+  const update = async () => {
+    setBusy(true);
+    let error: string | null;
+    try {
+      const res = await fetch(`${apiBase}/api/agents/update`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agent: agentId }),
+      });
+      error = res.ok ? await waitForSetupJob(apiBase) : (await res.text()) || "Couldn't start the update";
+    } catch {
+      error = "Can't reach the Cutroom engine";
+    }
+    await onDone(error);
+    setBusy(false);
+  };
+  return (
+    <button type="button" className="btn sm accent" disabled={busy} onClick={() => void update()}>
+      {busy ? <RefreshCw size={13} className="spin" /> : <Download size={13} />} {busy ? "Updating…" : `Update to ${latest}`}
+    </button>
+  );
+};
+
 /** Install or sign in to one AI agent CLI, inline in a list row. */
 export const AgentSetupButton: React.FC<{
   apiBase: string;
@@ -267,14 +307,7 @@ export const AgentSetupButton: React.FC<{
     try {
       const res = await post("/api/setup/install", { components: [agentId] });
       if (!res.ok) throw new Error(res.status === 409 ? "Another install is running" : await res.text());
-      for (;;) {
-        await new Promise((r) => window.setTimeout(r, 1200));
-        const s = (await (await fetch(`${apiBase}/api/setup`)).json()) as SetupState;
-        if (!s.job.running) {
-          if (!s.job.ok) setFailed(s.job.error ?? "Install failed");
-          break;
-        }
-      }
+      setFailed(await waitForSetupJob(apiBase));
       await onChanged?.();
     } catch (e) {
       setFailed(e instanceof Error ? e.message : "Install failed");

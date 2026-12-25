@@ -89,6 +89,9 @@ export interface EditPlan {
   apply_zooms: boolean;
   flip_horizontal: boolean;
   caption_style: CaptionPreset;
+  /** Set by the director: when captions make way for on-screen text, and how high they sit. */
+  caption_suppress_ranges?: Array<{ start_ms: number; end_ms: number }>;
+  caption_y?: number;
   broll_clips: BrollPlacement[];
   motion_overlays: MotionOverlayPlacement[];
   sfx_cues: SfxPlacement[];
@@ -341,6 +344,8 @@ export interface AgentModelOption {
   alias?: string;
   /** Effort levels this model accepts, when known. Empty = none. */
   effort_levels?: string[];
+  /** Still works, but a newer version exists. */
+  older?: boolean;
 }
 
 export interface CliAgent {
@@ -353,6 +358,10 @@ export interface CliAgent {
   signed_in?: boolean | null;
   account_label?: string | null;
   mcp_registered?: boolean | null;
+  version?: string | null;
+  /** Newest version the maker has released, when it could be checked. */
+  latest_version?: string | null;
+  update_available?: boolean;
   models?: AgentModelOption[];
   effort_levels?: string[];
 }
@@ -401,6 +410,16 @@ export interface RunMetrics {
   cost_usd?: number;
   renders: { full: RunOpStat; draft: RunOpStat; preview: RunOpStat; matte_base: RunOpStat; scene: RunOpStat };
   render_ms_total: number;
+  /** Finished files the run left in renders/. */
+  outputs?: RunOutput[];
+}
+
+export interface RunOutput {
+  /** Relative to the project folder. */
+  path: string;
+  kind: "video" | "image" | "audio";
+  size_bytes: number;
+  draft?: boolean;
 }
 
 export interface AgentStreamEvent {
@@ -502,6 +521,11 @@ export function normalizeEditPlan(raw: unknown, fallbackSource = ""): EditPlan {
     apply_zooms: typeof obj.apply_zooms === "boolean" ? obj.apply_zooms : true,
     flip_horizontal: typeof obj.flip_horizontal === "boolean" ? obj.flip_horizontal : true,
     caption_style,
+    caption_suppress_ranges: Array.isArray(obj.caption_suppress_ranges)
+      ? (obj.caption_suppress_ranges as EditPlan["caption_suppress_ranges"])
+      : undefined,
+    caption_y: typeof obj.caption_y === "number" ? obj.caption_y : undefined,
+    lut_file: typeof obj.lut_file === "string" ? obj.lut_file : undefined,
     broll_clips: Array.isArray(obj.broll_clips) ? (obj.broll_clips as BrollPlacement[]) : [],
     motion_overlays: Array.isArray(obj.motion_overlays) ? (obj.motion_overlays as MotionOverlayPlacement[]) : [],
     sfx_cues: Array.isArray(obj.sfx_cues) ? (obj.sfx_cues as SfxPlacement[]) : [],

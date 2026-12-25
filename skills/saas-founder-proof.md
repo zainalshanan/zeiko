@@ -22,6 +22,6 @@ Friendly, crisp, "show don't tell" builder energy—proof on screen by second 10
 ## 2. Cutroom Editing Recipe
 - **Pacing:** Tight conversational rhythm (`trim_silences_ms: 500`).
 - **Captions:** `caption_style: "karaoke-read"` or `"box-pill"` (super legible, modern tech aesthetic).
-- **Color Grade:** `color_grade: "cinematic"` or `"warm"`.
+- **Color Grade:** none by default; `"cinematic"` or `"warm"` only if clearly better than ungraded in `preview_frames`.
 - **B-Roll Proof:** `layout: "split-top"` (website/app top 54%, face bottom 46%) or `"pip-corner"`, with `j_cut_ms: 220` and `l_cut_ms: 150`.
 - **SFX & Music:** `camera_shutter_real` into proof reveals, `message_pop` for notifications, `swoosh_transition` for UI cards, `bell_ding` on results, `lofi_founder_beat.mp3` at `music_volume: 0.14`.

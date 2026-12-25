@@ -244,7 +244,7 @@ function evaluateZoomSegmentsAtMs(segments: PreparedZoomSegment[], ms: number): 
 function colorGradeToCssFilter(grade: ColorGrade | null): string {
   switch (grade) {
     case "cinematic":
-      return "contrast(1.12) saturate(1.14) brightness(0.97) sepia(0.08)";
+      return "contrast(1.06) saturate(1.03)";
     case "moody":
       return "contrast(1.18) saturate(0.78) brightness(0.9) hue-rotate(-6deg)";
     case "vibrant":

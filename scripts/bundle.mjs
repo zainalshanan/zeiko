@@ -47,6 +47,7 @@ mkdirSync(join(payload, "workers", "py"), { recursive: true });
 for (const f of readdirSync(join(ROOT, "workers", "py"))) {
   if (f.endsWith(".py") || f === "requirements.txt") copy(join("workers", "py", f));
 }
+copy(join("workers", "py", "models")); // face landmarks for check_eyeline / review_takes
 if (existsSync(join(ROOT, ".claude", "CLAUDE.md"))) copy(join(".claude", "CLAUDE.md"), "CLAUDE.md");
 if (existsSync(join(ROOT, "GEMINI.md"))) copy("GEMINI.md");
 const version = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version;

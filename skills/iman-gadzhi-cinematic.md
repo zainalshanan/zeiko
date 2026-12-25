@@ -22,7 +22,7 @@ Reads like a high-stakes narrative expose—serious, confident, rhythmic pauses,
    - Formula: *"The businesses that install this in 2026 win their market. The rest stay stuck on pen and paper. Link in bio."*
 
 ## 2. Cutroom Editing Recipe
-- **Aesthetic & Color Grade:** `color_grade: "moody"` (rich dark contrast, subtle desaturation, luxury documentary vibe).
+- **Aesthetic & Color Grade:** `color_grade: "moody"` (rich dark contrast, subtle desaturation, luxury documentary vibe). Compare with ungraded in `preview_frames`; skip it if the footage is already dark or faces lose detail.
 - **Texture & Cinematography (`effects`):**
   - Full-clip subtle `film-grain` (`at_ms: 0, duration_ms: 90000`) + `vignette` (`at_ms: 0, duration_ms: 90000`) to remove sterile webcam flatness!
   - `rgb-split` (`160ms`) + `shake` (`220ms`) on major reveals or villain lines.

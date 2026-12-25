@@ -335,12 +335,15 @@ export const App: React.FC = () => {
   };
 
   const loadMeta = async () => {
+    // Checking agent versions and models can take a few seconds; projects shouldn't wait for it.
+    const agentsReq: Promise<CliAgent[] | null> = fetch(`${API}/api/agents`)
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
     try {
-      const [pRes, provRes, docRes, agRes] = await Promise.all([
+      const [pRes, provRes, docRes] = await Promise.all([
         fetch(`${API}/api/projects`).then((r) => r.json()),
         fetch(`${API}/api/providers`).then((r) => r.json()),
         fetch(`${API}/api/doctor`).then((r) => r.json()),
-        fetch(`${API}/api/agents`).then((r) => r.json()),
       ]);
       const list = (pRes.projects ?? []) as string[];
       setProjects(list);
@@ -349,23 +352,6 @@ export const App: React.FC = () => {
       );
       setProviders(provRes ?? []);
       setDoctor(docRes ?? {});
-      const ags = (agRes ?? []) as CliAgent[];
-      setAgents(ags);
-      const preferred = readPref("cutroom.defaultAgent", "");
-      const pick =
-        ags.find((a) => a.id === preferred && a.available && a.signed_in !== false) ??
-        ags.find((a) => a.available && a.signed_in === true) ??
-        ags.find((a) => a.id === preferred && a.available) ??
-        ags.find((a) => a.available);
-      if (pick) {
-        setActiveAgent(pick.id);
-        setDefaultAgent((cur) => {
-          const valid = cur && ags.some((a) => a.id === cur);
-          if (valid) return cur;
-          writePref("cutroom.defaultAgent", pick.id);
-          return pick.id;
-        });
-      }
       if (!activeNameRef.current) {
         const last = readPref("cutroom.lastProject", "");
         if (list.includes(last)) setActiveName(last);
@@ -374,7 +360,39 @@ export const App: React.FC = () => {
     } catch {
       notify("Can't reach the Cutroom engine. Starting it can take a few seconds…");
     }
+    const ags = await agentsReq;
+    if (!ags) return;
+    setAgents(ags);
+    const preferred = readPref("cutroom.defaultAgent", "");
+    const pick =
+      ags.find((a) => a.id === preferred && a.available && a.signed_in !== false) ??
+      ags.find((a) => a.available && a.signed_in === true) ??
+      ags.find((a) => a.id === preferred && a.available) ??
+      ags.find((a) => a.available);
+    if (pick) {
+      setActiveAgent(pick.id);
+      setDefaultAgent((cur) => {
+        const valid = cur && ags.some((a) => a.id === cur);
+        if (valid) return cur;
+        writePref("cutroom.defaultAgent", pick.id);
+        return pick.id;
+      });
+    }
   };
+
+  /** Versions, updates and models of the AI agents, without touching which one is picked. */
+  const refreshAgents = async (force = false) => {
+    try {
+      const res = await fetch(`${API}/api/agents${force ? "?refresh=true" : ""}`);
+      if (res.ok) setAgents((await res.json()) as CliAgent[]);
+    } catch {
+      // Engine is away; the next check will catch up.
+    }
+  };
+  useEffect(() => {
+    const t = window.setInterval(() => void refreshAgents(), 30 * 60_000);
+    return () => window.clearInterval(t);
+  }, []);
 
   const detectLatestRender = async (
     name: string,
@@ -1380,6 +1398,11 @@ export const App: React.FC = () => {
       notify("Record or import a video first.");
       return;
     }
+    // Saving our copy of the plan now would overwrite the director's, and the render would lock its files.
+    if (chatBusy || runningProjects.includes(activeName)) {
+      notify("The director is still working on this video. You can render when it's finished.");
+      return;
+    }
     const planToRender: EditPlan = normalizeEditPlan({ ...currentPlan, source_file: src }, src);
     setBusy(true);
     setBusyLabel(`Rendering Final ${planToRender.aspect_ratio} MP4…`);
@@ -2314,6 +2337,19 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleCopyLocalPath = async (targetPath: string) => {
+    if (!activeName) return;
+    try {
+      const res = await fetch(`${API}/api/projects/${encodeURIComponent(activeName)}/file-preview?path=${encodeURIComponent(targetPath)}`);
+      if (!res.ok) throw new Error((await res.text().catch(() => "")) || `HTTP ${res.status}`);
+      const { abs_path } = await res.json();
+      await navigator.clipboard.writeText(abs_path);
+      notify("Copied the full path");
+    } catch (e) {
+      notify(`Couldn't copy the path: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
   const handleLoadRenderFromPreview = (projectRelPath: string, filename: string) => {
     if (!activeName) return;
     const encodedRel = projectRelPath
@@ -2480,6 +2516,7 @@ export const App: React.FC = () => {
         view={inProject ? "project" : view === "project" ? "home" : view}
         collapsed={sidebarCollapsed}
         agent={activeAgentInfo}
+        agents={agents}
         agentBusy={chatBusy || runningProjects.length > 0}
         runningProjects={runningProjects}
         onToggleCollapse={() =>
@@ -2591,6 +2628,7 @@ export const App: React.FC = () => {
             onChangePermissionMode={changePermissionMode}
             doctor={doctor}
             onRecheck={loadMeta}
+            onRefreshAgents={() => refreshAgents(true)}
             providers={providers}
             project={project}
             activeName={activeName}
@@ -2856,8 +2894,11 @@ export const App: React.FC = () => {
                   onSetMediaRole={handleSetMediaRole}
                   onOpenStyles={() => setShowStyleGallery(true)}
                   onOpenAiSettings={() => openSettings("ai")}
+                  onRefreshAgents={() => refreshAgents(true)}
                   onPreviewFile={(path, line) => setPreviewFile({ path, line })}
                   onRevealPath={(path) => void handleOpenLocalPath(path, "reveal")}
+                  onOpenPath={(path) => void handleOpenLocalPath(path, "open")}
+                  onCopyPath={(path) => void handleCopyLocalPath(path)}
                   directorPin={directorPin}
                   onClearDirectorPin={() => setDirectorPin(null)}
                   focusComposerSeq={focusComposerSeq}

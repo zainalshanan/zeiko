@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod agent_catalog;
 pub mod cache;
 pub mod compositor;
 pub mod config;

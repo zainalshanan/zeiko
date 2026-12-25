@@ -674,6 +674,51 @@ fn install_python(root: &Path, log: Log) -> Result<(), String> {
     if python_ready(root) { Ok(()) } else { Err("packages installed but failed to import".into()) }
 }
 
+/// `curl`, preferring the one that ships with the system.
+pub(crate) fn curl() -> Command {
+    Command::new(system_tool("curl"))
+}
+
+/// Update an installed agent CLI with its own updater, then check that the version really moved.
+pub fn update_agent(id: &str, log: Log) -> Result<(), String> {
+    use crate::agent_catalog as catalog;
+    if !AGENT_IDS.contains(&id) {
+        return Err(format!("unknown agent {id}"));
+    }
+    let bin = which::which(id).map_err(|_| "It isn't installed yet.".to_string())?;
+    let before = catalog::installed_version(&bin);
+    // An npm copy of Codex is replaced through npm; everything else updates itself.
+    let from_npm = std::fs::canonicalize(&bin)
+        .unwrap_or_else(|_| bin.clone())
+        .to_string_lossy()
+        .replace('\\', "/")
+        .split('/')
+        .any(|part| part == "npm" || part == "node_modules");
+    let mut cmd = if id == "codex" && from_npm {
+        let mut c = npm_command();
+        c.args(["install", "-g", "@openai/codex@latest", "--no-audit", "--no-fund"]);
+        c
+    } else {
+        let mut c = Command::new(&bin);
+        c.arg("update");
+        c
+    };
+    log(format!("Updating from {}…", before.as_deref().unwrap_or("the installed version")));
+    let result = run_logged(&mut cmd, log);
+    catalog::forget_cached();
+    result?;
+    let after = which::which(id).ok().and_then(|b| catalog::installed_version(&b));
+    match (&after, catalog::latest_version(id)) {
+        (Some(now), Some(latest)) if catalog::is_newer(&latest, now) => {
+            Err(format!("The updater finished, but version {now} is still installed ({latest} is out)."))
+        }
+        _ => {
+            log(format!("✓ Now on {}", after.as_deref().unwrap_or("the newest version")));
+            Ok(())
+        }
+    }
+}
+
 /// Run the agent's official installer (Anthropic / Google / OpenAI). Each signs in on first run.
 fn install_agent(id: &str, log: Log) -> Result<(), String> {
     let script = |unix: &str, win: &str| -> Command {

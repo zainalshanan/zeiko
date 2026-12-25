@@ -23,7 +23,7 @@ export type VisualEffectKind =
   | "blur-focus"
   | "letterbox"
   | "punch-cut";
-export type ColorGrade = "cinematic" | "moody" | "vibrant" | "warm";
+export type ColorGrade = "none" | "cinematic" | "moody" | "vibrant" | "warm";
 export type BrollLayout = "fullscreen" | "split-top" | "pip-corner" | "card-top";
 export type BrollTransitionIn = "fade" | "slide-left" | "slide-right" | "slide-up";
 export type BrollTransitionOut = "fade";
@@ -95,6 +95,9 @@ export interface EditPlan {
   caption_style?: CaptionStyle;
   /** Optional `[start_ms, end_ms]` windows where burned captions are suppressed to prevent double-text over kinetic type or title cards. */
   caption_suppress_ranges?: Array<{ start_ms: number; end_ms: number }>;
+  /** Caption height, 0 (top) to 1 (bottom). Default: the style's own. Keep captions off the mouth and chin (`check_eyeline` reports `chin_y`). */
+  caption_y?: number;
+  /** Default ungraded. Add a look only if asked, or if it beats the original in a `preview_frames` comparison. */
   color_grade?: ColorGrade;
   /** Optional custom `.cube` 3D LUT path (relative to project dir or `assets/luts/`). */
   lut_file?: string;
@@ -192,6 +195,9 @@ export interface CutroomAction {
     | "beat_detect"
     | "audio_envelope"
     | "shot_sheets"
+    | "review_takes" // { files? }: every take's words with times, marked where the speaker looks away
+    | "transcribe" // { input }: make this clip the project's words.json
+    | "check_eyeline" // { input } or { files: [...] }: where a speaker looks away from camera (reports only)
     | "subject_matte"
     | "fetch_wikimedia"
     | "fetch_stock"

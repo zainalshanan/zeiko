@@ -1344,6 +1344,79 @@ kbd, .kbd {
   border-bottom: 0;
 }
 
+/* Files a director run made */
+.run-outputs {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.02);
+}
+.run-outputs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 4px 4px 12px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.run-output {
+  display: flex;
+  align-items: center;
+  border-top: 1px solid var(--border);
+  padding-right: 4px;
+}
+.run-output-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px 8px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.run-output-main:hover { background: rgba(255, 255, 255, 0.05); border: 0; }
+.run-output-icon { display: inline-flex; flex: none; color: var(--accent); }
+.run-output-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.run-output-name { font-size: 13px; overflow-wrap: anywhere; }
+.run-output-sub { font-size: 11px; color: var(--text-2); }
+.run-output-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.run-output-btn:hover { background: rgba(255, 255, 255, 0.1); color: #fff; border: 0; }
+.run-output-main:focus-visible, .run-output-btn:focus-visible, .run-outputs-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.run-outputs-more {
+  width: 100%;
+  padding: 7px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.run-outputs-more:hover { color: #fff; background: rgba(255, 255, 255, 0.05); }
+
 .md-img-btn {
   display: block;
   padding: 0;
@@ -1889,3 +1962,27 @@ kbd, .kbd {
   border-color: rgba(16, 185, 129, 0.42);
   color: #a7f3d0;
 }
+
+/* Jump back to new activity in the director chat (floats over the thread, takes no room) */
+.jump-latest { position: relative; height: 0; flex: none; z-index: 2; }
+.jump-latest button {
+  position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%);
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border-strong);
+  background: var(--panel-3); color: var(--text); font-size: 12.5px; cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+.jump-latest button:hover { border-color: var(--accent); }
+.menu-label-row { display: flex; align-items: center; justify-content: space-between; }
+
+/* AI agent update notice in the sidebar */
+.sidebar-update {
+  display: flex; align-items: center; gap: 2px; margin-bottom: 4px; padding-right: 4px;
+  border-radius: var(--radius); border: 1px solid var(--border-strong); background: var(--panel-2);
+}
+.sidebar-update-main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; padding: 7px 9px;
+  border: 0; background: transparent; color: var(--accent); font-size: 12.5px; font-weight: 500; cursor: pointer; text-align: left;
+}
+.app.sidebar-collapsed .sidebar-update { padding-right: 0; }
+.app.sidebar-collapsed .sidebar-update-main { justify-content: center; }

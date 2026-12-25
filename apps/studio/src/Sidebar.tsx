@@ -1,5 +1,6 @@
-import React from "react";
+import React, { useState } from "react";
 import {
+  Download,
   FolderOpen,
   Loader2,
   MoreHorizontal,
@@ -11,10 +12,11 @@ import {
   Settings,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import { KindIcon } from "./projectKinds";
 import type { CliAgent, ProjectSummary } from "./types";
-import { Menu, timeAgo } from "./ui";
+import { Menu, readPref, timeAgo, writePref } from "./ui";
 
 export type AppView = "home" | "project" | "settings";
 
@@ -24,6 +26,8 @@ interface SidebarProps {
   view: AppView;
   collapsed: boolean;
   agent?: CliAgent;
+  /** Every detected AI agent, to point out updates. */
+  agents: CliAgent[];
   agentBusy: boolean;
   /** Projects where the director is working right now (possibly in the background). */
   runningProjects: string[];
@@ -43,6 +47,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   view,
   collapsed,
   agent,
+  agents,
   agentBusy,
   runningProjects,
   onToggleCollapse,
@@ -60,6 +65,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
     : agent?.available && agent?.signed_in !== false
       ? "ok"
       : "warn";
+
+  // Hidden per version, so the next release shows up again.
+  const [hiddenUpdates, setHiddenUpdates] = useState<Record<string, string>>({});
+  const update = agents.find(
+    (a) =>
+      a.available &&
+      a.update_available &&
+      a.latest_version &&
+      (hiddenUpdates[a.id] ?? readPref(`cutroom.updateHidden.${a.id}`, "")) !== a.latest_version
+  );
+  const hideUpdate = (a: CliAgent) => {
+    writePref(`cutroom.updateHidden.${a.id}`, a.latest_version ?? "");
+    setHiddenUpdates((prev) => ({ ...prev, [a.id]: a.latest_version ?? "" }));
+  };
 
   return (
     <aside className="sidebar">
@@ -187,6 +206,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </nav>
 
       <div className="sidebar-foot">
+        {update && (
+          <div className="sidebar-update">
+            <button
+              type="button"
+              className="sidebar-update-main"
+              onClick={() => onOpenSettings("ai")}
+              title={`${update.label} ${update.latest_version} is out (you have ${update.version ?? "an older version"})`}
+            >
+              <Download size={14} />
+              <span className="nav-text">Update {update.label.replace(/\s+CLI$/i, "")}</span>
+            </button>
+            {!collapsed && (
+              <button type="button" className="icon-btn sm" aria-label="Hide this update" title="Hide until the next version" onClick={() => hideUpdate(update)}>
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        )}
         <button type="button" className="nav-item" onClick={onOpenStyles} title="Styles">
           <span className="nav-icon"><Sparkles size={15} /></span>
           <span className="nav-text"><span className="nav-title">Styles</span></span>

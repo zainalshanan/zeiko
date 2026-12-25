@@ -118,6 +118,9 @@ pub struct MasterRenderRequest {
     /// Optional `[start_ms, end_ms]` windows where burned captions are muted (prevents doubling up over kinetic typography or title cards!)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub caption_suppress_ranges: Vec<CaptionSuppressRange>,
+    /// Height of burned captions, 0 (top) to 1 (bottom). Unset = the caption style's own height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_y: Option<f64>,
     #[serde(default)]
     pub broll_clips: Vec<BrollPlacement>,
     #[serde(default)]
@@ -802,8 +805,33 @@ fn decimate_placed_input(line: &str, window_expr: &str) -> String {
     let Some(tb) = tail.find("/TB") else { return line.to_string() };
     let offset = &tail[..tb];
     let post = &tail[tb + 3..];
-    let pre_part = if pre.is_empty() { String::new() } else { format!(",{pre}") };
-    format!("{head}setpts=PTS-STARTPTS+{offset}/TB,select='{window_expr}'{pre_part}{post}")
+    if pre.is_empty() {
+        return format!("{head}setpts=PTS-STARTPTS+{offset}/TB,select='{window_expr}'{post}");
+    }
+    // Fades in `pre` are timed from the clip's own start, so run them on clip time.
+    format!("{head}setpts=PTS-STARTPTS+{offset}/TB,select='{window_expr}',setpts=PTS-{offset}/TB,{pre},setpts=PTS+{offset}/TB{post}")
+}
+
+/// A clip named in the edit plan: relative to the project, or just the name of a file in raw/.
+fn resolve_clip(project_dir: &Path, file: &str) -> PathBuf {
+    let direct = project_dir.join(file);
+    if direct.exists() {
+        return direct;
+    }
+    let in_raw = project_dir.join("raw").join(file);
+    if in_raw.exists() { in_raw } else { direct }
+}
+
+/// B-roll and overlays the plan names that don't exist, so a render would leave them out.
+pub fn missing_media(project_dir: &Path, plan: &MasterRenderRequest) -> Option<String> {
+    let missing: Vec<&str> = plan
+        .broll_clips
+        .iter()
+        .map(|b| b.file.as_str())
+        .filter(|f| !resolve_clip(project_dir, f).exists())
+        .chain(plan.motion_overlays.iter().map(|o| o.clip_path.as_str()).filter(|f| !project_dir.join(f).exists()))
+        .collect();
+    (!missing.is_empty()).then(|| format!("Not found, so left out of the video: {}. Fix these paths in edit_plan.json.", missing.join(", ")))
 }
 
 /// Filename of a draft sibling of a final render (`x.mp4` -> `x_draft.mp4`).
@@ -875,6 +903,27 @@ fn rel_to_project(project_dir: &Path, p: &Path) -> String {
 
 pub const PICTURE_LOCK_FILE: &str = ".vh-picture-lock.json";
 pub const PICTURE_LOCK_WARNING: &str = "Cuts changed since overlays/B-roll were timed (picture lock broken): their timings are now stale. Re-time them (re-run stack_type for type cards) before rendering.";
+
+/// Identifies an intermediate render: its ffmpeg inputs (with size and date), filter graph and window.
+fn intermediate_key(args: &[String], graph: &[String], window: (Option<u64>, Option<u64>, u64)) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for a in args {
+        h.update(a.as_bytes());
+        h.update([0]);
+        // The filter script is rewritten every time; its contents are hashed below.
+        if a.ends_with(".filter.txt") {
+            continue;
+        }
+        if let Ok(m) = fs::metadata(a) {
+            let modified = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+            h.update(format!("{}:{:?}", m.len(), modified).as_bytes());
+        }
+    }
+    h.update(graph.join(";").as_bytes());
+    h.update(format!("{window:?}").as_bytes());
+    hex::encode(h.finalize())
+}
 
 /// Hash of the cut state: every word's cut flag + start/end of uncut words + the silence policy.
 pub fn cut_signature(transcript: &Transcript, policy: (u64, u64)) -> String {
@@ -1031,7 +1080,12 @@ pub async fn render_master_with(
         crate::progress::report(project_dir, "render_composite", "Rendering the final video", 1, 2);
     }
 
-    let renders_dir = project_dir.join("renders");
+    // Working copies (the silent matte base) stay out of renders/, where they'd pass for the final video.
+    let renders_dir = if opts.intermediate {
+        project_dir.join(".vh-cache").join("matte")
+    } else {
+        project_dir.join("renders")
+    };
     fs::create_dir_all(&renders_dir)?;
 
     let stem = input
@@ -1125,7 +1179,7 @@ pub async fn render_master_with(
                 .collect();
             fs::write(
                 &p,
-                t.to_ass_styled_filtered(brand, out_w, out_h, max_w, style_name, &suppress),
+                t.to_ass_styled_filtered(brand, out_w, out_h, max_w, style_name, &suppress, req.caption_y),
             )?;
             Some(p)
         } else {
@@ -1151,7 +1205,7 @@ pub async fn render_master_with(
         .broll_clips
         .iter()
         .filter_map(|b| {
-            let p = project_dir.join(&b.file);
+            let p = resolve_clip(project_dir, &b.file);
             if p.exists() && b.end_ms > b.start_ms {
                 Some((b, p))
             } else {
@@ -1336,10 +1390,11 @@ pub async fn render_master_with(
     }
     let mut cur_v = "[vbase]".to_string();
 
-    // V1.2 Optional Color Grade Look ("cinematic" | "moody" | "vibrant" | "warm")
+    // V1.2 Optional Color Grade Look ("cinematic" | "moody" | "vibrant" | "warm"); anything else = ungraded.
+    // "cinematic" must keep neutral walls neutral: phone footage is already contrasty and saturated.
     if let Some(grade) = req.color_grade.as_deref() {
         let g_expr = match grade.trim().to_lowercase().as_str() {
-            "cinematic" => Some("format=yuv420p,eq=contrast=1.10:saturation=1.08:brightness=-0.02,colorbalance=rs=-0.03:bs=0.04:rh=0.03:bh=-0.02,format=rgba"),
+            "cinematic" => Some("format=yuv420p,eq=contrast=1.06:saturation=1.03,colorbalance=rs=-0.01:bs=0.015,format=rgba"),
             "moody" => Some("format=yuv420p,eq=contrast=1.18:saturation=0.82:brightness=-0.05,vignette=angle=PI/5,format=rgba"),
             "vibrant" => Some("format=yuv420p,eq=contrast=1.08:saturation=1.22:brightness=0.03,format=rgba"),
             "warm" => Some("format=yuv420p,eq=contrast=1.06:saturation=1.10,colorbalance=rs=0.04:gs=0.01:bs=-0.04,format=rgba"),
@@ -1774,6 +1829,38 @@ pub async fn render_master_with(
         base_args.push("aac".into());
         base_args.push("-b:a".into());
         base_args.push("192k".into());
+        // loudnorm outputs 192 kHz, which AAC would otherwise keep as 96 kHz.
+        base_args.push("-ar".into());
+        base_args.push("48000".into());
+    }
+
+    // Same graph, window and source files as last time: keep the working copy instead of re-rendering it.
+    let reuse_key = opts.intermediate.then(|| {
+        intermediate_key(&base_args, &filter_parts, (opts.start_ms, opts.limit_ms, cfg.project.fps as u64))
+    });
+    let reuse_file = out_path.with_extension("key");
+    let intermediate_result = |filename: String| MasterRenderResult {
+        output_path: out_path.to_string_lossy().into_owned(),
+        filename,
+        aspect_ratio: req.aspect_ratio.clone(),
+        width: out_w,
+        height: out_h,
+        segments_kept: if segments.is_empty() { 1 } else { segments.len() },
+        broll_applied: valid_brolls.len(),
+        overlays_applied: valid_overlays.len(),
+        sfx_applied: 0,
+        burned_subtitles: ass_path.is_some(),
+        applied_zooms: active_zooms.len(),
+        normalized_lufs: cfg.providers.audio.target_lufs,
+        qa_contact_sheet: None,
+        qa_contact_times_ms: vec![],
+    };
+    if let Some(key) = &reuse_key {
+        if out_path.is_file() && fs::read_to_string(&reuse_file).is_ok_and(|k| &k == key) {
+            let _ = fs::remove_file(&filter_script);
+            return Ok(intermediate_result(filename));
+        }
+        let _ = fs::remove_file(&reuse_file);
     }
 
     // Write atomically to a temp file and rename ONLY after FFmpeg exits 0 so
@@ -1889,22 +1976,10 @@ pub async fn render_master_with(
     // 7. Generate 6-frame Visual QA contact sheet for agent/user inspection
     if opts.video_only {
         // Intermediate (matte base): no contact sheet, no audio.
-        return Ok(MasterRenderResult {
-            output_path: out_path.to_string_lossy().into_owned(),
-            filename,
-            aspect_ratio: req.aspect_ratio.clone(),
-            width: out_w,
-            height: out_h,
-            segments_kept: if segments.is_empty() { 1 } else { segments.len() },
-            broll_applied: valid_brolls.len(),
-            overlays_applied: valid_overlays.len(),
-            sfx_applied: 0,
-            burned_subtitles: ass_path.is_some(),
-            applied_zooms: active_zooms.len(),
-            normalized_lufs: cfg.providers.audio.target_lufs,
-            qa_contact_sheet: None,
-            qa_contact_times_ms: vec![],
-        });
+        if let Some(key) = &reuse_key {
+            let _ = fs::write(&reuse_file, key);
+        }
+        return Ok(intermediate_result(filename));
     }
     let draft_tag = if req.draft { "_draft" } else { "" };
     let qa_png = project_dir.join("qa").join(format!("contact_{stem}_{aspect_slug}{variant}{draft_tag}.png"));
@@ -1988,6 +2063,22 @@ mod tests {
     }
 
     #[test]
+    fn intermediate_key_changes_with_sources_graph_and_window() {
+        let src = std::env::temp_dir().join(format!("vh_key_{}.mp4", unix_ms()));
+        fs::write(&src, b"one").unwrap();
+        let args = vec!["-i".to_string(), src.to_string_lossy().into_owned()];
+        let graph = vec!["[0:v]null[vout]".to_string()];
+        let win = (Some(0), Some(1000), 30);
+        let key = intermediate_key(&args, &graph, win);
+        assert_eq!(key, intermediate_key(&args, &graph, win));
+        assert_ne!(key, intermediate_key(&args, &["[0:v]hflip[vout]".to_string()], win));
+        assert_ne!(key, intermediate_key(&args, &graph, (Some(0), Some(2000), 30)));
+        fs::write(&src, b"longer").unwrap();
+        assert_ne!(key, intermediate_key(&args, &graph, win));
+        let _ = fs::remove_file(&src);
+    }
+
+    #[test]
     fn preview_select_expr_and_tile_dims() {
         let e = build_select_expr(&[1_000, 2_500]);
         assert_eq!(
@@ -1996,7 +2087,7 @@ mod tests {
         );
         let line = "[3:v]scale=540:960,crop=540:960,format=rgba,setpts=PTS-STARTPTS+6.000/TB[broll0]";
         let d = decimate_placed_input(line, "W");
-        assert_eq!(d, "[3:v]setpts=PTS-STARTPTS+6.000/TB,select='W',scale=540:960,crop=540:960,format=rgba[broll0]");
+        assert_eq!(d, "[3:v]setpts=PTS-STARTPTS+6.000/TB,select='W',setpts=PTS-6.000/TB,scale=540:960,crop=540:960,format=rgba,setpts=PTS+6.000/TB[broll0]");
         // A-roll (input 0) and non-placement lines are untouched.
         assert_eq!(decimate_placed_input("[0:v]trim=start=1:end=2,setpts=PTS-STARTPTS[v]", "W"), "[0:v]trim=start=1:end=2,setpts=PTS-STARTPTS[v]");
         assert_eq!(dims_for_width("9:16", 540), (540, 960));
@@ -2104,6 +2195,13 @@ mod tests {
         )
         .unwrap();
         assert!(review_edit_plan(&clean, &[], Some(30_000)).is_empty());
+
+        // A grade gets a "compare it with the original" nudge; "none" is the clean default.
+        let mut graded = clean.clone();
+        graded.color_grade = Some("cinematic".into());
+        assert!(review_edit_plan(&graded, &[], Some(30_000)).iter().any(|m| m.contains("Colour grade `cinematic`")));
+        graded.color_grade = Some("none".into());
+        assert!(review_edit_plan(&graded, &[], Some(30_000)).is_empty());
     }
 
     #[test]
@@ -2385,6 +2483,13 @@ pub fn review_edit_plan(
         w.push(format!(
             "{n_ov} overlays in {:.0}s ({} budget {}). Illustrate the point being made, not each word, or raise `energy`.",
             budget.duration_s, energy.as_str(), lim_s(budget.max_overlays)
+        ));
+    }
+    if let Some(g) = plan.color_grade.as_deref().map(str::trim).filter(|g| {
+        matches!(g.to_lowercase().as_str(), "cinematic" | "moody" | "vibrant" | "warm")
+    }) {
+        w.push(format!(
+            "Colour grade `{g}` is on. Unless the user asked for it, compare it with the original using `preview_frames` with and without `edit_plan: {{\"color_grade\":\"none\"}}` at the same times; if skin or neutral walls shift, or blacks lose detail, set it to `none`."
         ));
     }
     w
