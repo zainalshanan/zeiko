@@ -9,8 +9,8 @@ description: Use after committing changes to Zeiko, before pushing, or when aske
 
 1. **Does the README need updating?** Read the diff. It does if the change touches anything the README states: install steps, screens or buttons, export formats, caption or style counts, commands, requirements, supported platforms. Verify counts and labels against the code. Fix it in the same push.
 2. **Is a release due?** Run `git log --oneline $(git describe --tags --abbrev=0)..HEAD`.
-   - User-facing fixes only: patch (`0.2.0` -> `0.2.1`).
-   - New features, or removed/changed UI: minor (`0.2.0` -> `0.3.0`).
+   - User-facing fixes or new features: patch (`0.3.0` -> `0.3.1`). Keep version steps small; this is the default even for big feature batches.
+   - Minor (`0.3.x` -> `0.4.0`) only when the developer asks for it.
    - Docs, CI, tests or refactors only: no release.
 3. **Report in one or two lines:** what you updated, and whether you recommend a release and which version. **Do not tag or publish unless the developer asked for a release.** A published release is what every user's installer downloads.
 
