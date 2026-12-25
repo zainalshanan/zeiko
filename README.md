@@ -195,7 +195,7 @@ Every project has two workspaces, **Capture** and **Studio**, plus an **Export**
   </tr>
 </table>
 
-**Also built in:** your **brand kit** (colours, fonts, social handle and notes the director follows), a **royalty-free library** of music and sound effects (the director can fetch more on request), **OpenTimelineIO export** (in the Export window) to finish an edit in DaVinci Resolve or Premiere, **integrations** with your own MCP servers, and **any file or folder** in the chat: attach documents or a folder, or link a folder on your computer (such as a website's code) so the director can work from it in place.
+**Also built in:** your **brand kit** (colours, fonts, social handle and notes the director follows), a **royalty-free library** of music and sound effects (the director can fetch more on request), **OpenTimelineIO export** (in the Export window) to finish an edit in DaVinci Resolve or Premiere, **integrations** with your own MCP servers, and **any file or folder** in the chat: attach documents or a folder, or link a folder on your computer (such as a website's code) so the director can work from it in place. **Settings → Usage** shows how much of your Claude plan is left (the 5-hour and weekly limits, also shown under the director in the sidebar) and what each director run used: time, tokens and what it would cost at API prices, per day, per project and per agent.
 
 ## Updating and uninstalling
 
