@@ -114,7 +114,7 @@ enum Commands {
         /// Only report what's installed
         #[arg(long)]
         check: bool,
-        /// Components to install (ffmpeg, node, browser, python, claude). Default: every missing required one.
+        /// Components to install (ffmpeg, node, browser, python, voice, claude, agy, codex). Default: every missing required one.
         components: Vec<String>,
     },
 }

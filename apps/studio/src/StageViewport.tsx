@@ -251,6 +251,14 @@ function colorGradeToCssFilter(grade: ColorGrade | null): string {
       return "contrast(1.08) saturate(1.38) brightness(1.03)";
     case "warm":
       return "contrast(1.05) saturate(1.18) sepia(0.18) brightness(1.02)";
+    case "teal-orange":
+      return "contrast(1.1) saturate(1.15)";
+    case "film":
+      return "contrast(0.95) saturate(0.92) sepia(0.12) brightness(1.02)";
+    case "faded":
+      return "contrast(0.84) saturate(0.76) brightness(1.06)";
+    case "noir":
+      return "grayscale(1) contrast(1.2)";
     default:
       return "";
   }
@@ -295,6 +303,8 @@ function evaluateVisualEffectsAtMs(effects: VisualEffectPlacement[], ms: number)
         dur = 450;
       } else if (kind === "whip-zoom" || kind === "punch-cut" || kind === "zoom-punch") {
         dur = 320;
+      } else if (kind === "light-leak") {
+        dur = 700;
       } else if (kind === "blur-focus" || kind === "blur") {
         dur = 520;
       } else {
@@ -322,6 +332,18 @@ function evaluateVisualEffectsAtMs(effects: VisualEffectPlacement[], ms: number)
     } else if (kind === "blur-focus" || kind === "blur") {
       const blurPx = Math.sin(p * Math.PI) * 5.2;
       if (blurPx > 0.15) filters.push(`blur(${blurPx.toFixed(2)}px)`);
+    } else if (kind === "glitch") {
+      // Jumps ten times a second, like the render; close enough to judge timing.
+      const n = Math.abs(Math.sin(Math.floor(ms / 100) * 12.9898) * 4375.85) % 1;
+      shakeX += (n - 0.5) * 16;
+      filters.push("saturate(1.5) contrast(1.12) hue-rotate(12deg)");
+    } else if (kind === "vhs") {
+      filters.push("saturate(0.8) contrast(1.06) brightness(1.03) blur(0.6px)");
+      filmGrain = true;
+    } else if (kind === "glow") {
+      filters.push("brightness(1.12) contrast(1.04)");
+    } else if (kind === "light-leak") {
+      filters.push(`sepia(${(Math.sin(p * Math.PI) * 0.45).toFixed(3)}) brightness(${(1 + Math.sin(p * Math.PI) * 0.2).toFixed(3)})`);
     } else if (kind === "vignette") {
       vignetteOpacity = Math.max(vignetteOpacity, 0.72);
     } else if (kind === "letterbox") {

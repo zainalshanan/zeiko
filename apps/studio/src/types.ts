@@ -19,7 +19,7 @@ export type CaptionPreset =
   | "editorial-sub"
   | "editorial-thin";
 
-export type ColorGrade = "none" | "cinematic" | "moody" | "vibrant" | "warm";
+export type ColorGrade = "none" | "cinematic" | "moody" | "vibrant" | "warm" | "teal-orange" | "film" | "faded" | "noir";
 
 export type FrameFitMode = "fill" | "fit-blur" | "fit-dark";
 
@@ -494,7 +494,7 @@ export function normalizeEditPlan(raw: unknown, fallbackSource = ""): EditPlan {
   const rawCap = typeof obj.caption_style === "string" ? (obj.caption_style as CaptionPreset) : "hormozi-pop";
   const caption_style = validCaptions.includes(rawCap) ? rawCap : "hormozi-pop";
 
-  const validGrades: ColorGrade[] = ["none", "cinematic", "moody", "vibrant", "warm"];
+  const validGrades: ColorGrade[] = ["none", "cinematic", "moody", "vibrant", "warm", "teal-orange", "film", "faded", "noir"];
   const rawGrade = typeof obj.color_grade === "string" ? (obj.color_grade.toLowerCase() as ColorGrade) : null;
   const color_grade = rawGrade && validGrades.includes(rawGrade) && rawGrade !== "none" ? rawGrade : null;
 

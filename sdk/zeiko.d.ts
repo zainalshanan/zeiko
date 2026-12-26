@@ -22,8 +22,12 @@ export type VisualEffectKind =
   | "rgb-split"
   | "blur-focus"
   | "letterbox"
-  | "punch-cut";
-export type ColorGrade = "none" | "cinematic" | "moody" | "vibrant" | "warm";
+  | "punch-cut"
+  | "glitch"
+  | "vhs"
+  | "glow"
+  | "light-leak"; // lasts at least 700ms
+export type ColorGrade = "none" | "cinematic" | "moody" | "vibrant" | "warm" | "teal-orange" | "film" | "faded" | "noir";
 export type BrollLayout = "fullscreen" | "split-top" | "pip-corner" | "card-top";
 export type BrollTransitionIn = "fade" | "slide-left" | "slide-right" | "slide-up";
 export type BrollTransitionOut = "fade";
@@ -134,6 +138,66 @@ export interface PreviewFramesArgs {
  */
 export interface RenderCompositeArgs extends Partial<EditPlan> {
   draft?: boolean;
+  /** Finals are checked by default (`caption_check` in the result); drafts only when true. */
+  check_captions?: boolean;
+}
+
+/**
+ * One ready-made animated part for the `graphic` op. For things that are meant to look ordinary
+ * (a chat, a name tag, a terminal). Its HTML is saved to scenes/gfx_<id>/index.html: edit it and
+ * call `render_scene_video` to restyle it.
+ */
+export type Graphic = {
+  /** Same id = replaces the earlier one. */
+  id?: string;
+  start_ms: number;
+  end_ms: number;
+  theme?: "clean" | "dark" | "glass" | "paper" | "neon";
+  /** "#rrggbb" */
+  accent?: string;
+  /** Centre of the graphic, 0..1 of the frame. Always kept inside the frame. */
+  x?: number;
+  y?: number;
+  /** 0.4..2 */
+  scale?: number;
+  /** Hide captions while it is up. */
+  mute_captions?: boolean;
+} & (
+  | { kind: "counter"; to: number; from?: number; decimals?: number; prefix?: string; suffix?: string; label?: string }
+  | { kind: "chat"; title?: string; messages: Array<{ from: "me" | "them"; text: string }> }
+  | { kind: "notification"; app?: string; icon?: string; title: string; text?: string }
+  | { kind: "checklist"; title?: string; items: Array<string | { text: string; ok?: boolean }> }
+  | { kind: "steps"; title?: string; items: string[] }
+  | { kind: "compare"; left: { title: string; items: string[] }; right: { title: string; items: string[] } }
+  | { kind: "bars"; title?: string; prefix?: string; suffix?: string; items: Array<{ label: string; value: number; highlight?: boolean }> }
+  | { kind: "quote"; text: string; by?: string }
+  | { kind: "lower-third"; name: string; role?: string }
+  | { kind: "terminal"; title?: string; lines: string[] }
+  | { kind: "end-card"; title: string; text?: string; button?: string }
+);
+
+export interface MakeClipsArgs {
+  /** Times in the long recording. Each clip becomes the project `<this project>-<name>`. */
+  clips: Array<{ name: string; start_ms: number; end_ms: number }>;
+  file?: string;
+  aspect_ratio?: "9:16" | "16:9" | "1:1";
+}
+
+/** Runs on this computer. Start with `{ task: "check" }`. The original file is never changed. */
+export interface EnhanceVideoArgs {
+  task: "check" | "upscale" | "smooth" | "stabilize" | "denoise" | "clean_audio";
+  file?: string;
+  /** upscale */
+  to?: "1080p" | "1440p" | "4k";
+  /** upscale: "natural" (default, keeps skin real) | "detail" (much slower) | "animation" (drawn or flat) */
+  look?: "natural" | "detail" | "animation";
+  /** smooth: slow motion instead of 60 fps (no sound) */
+  slow?: 2 | 4;
+  /** stabilize, denoise, clean_audio */
+  strength?: "light" | "medium" | "strong";
+  /** Stops with an estimate if the job would take longer (default 15). */
+  max_minutes?: number;
+  accept_slow?: boolean;
 }
 
 /** One line of a `stack_type` card (sizes are px at 1080 wide). */
@@ -190,6 +254,7 @@ export interface ZeikoAction {
     | "preview_scene"
     | "write_overlay_scene"
     | "render_scene_video"
+    | "graphic" // { graphics: Graphic[], apply?, force? }: ready-made parts; design hero moments with write_overlay_scene
     | "stack_type"
     | "join_takes"
     | "render_slides"
@@ -200,11 +265,15 @@ export interface ZeikoAction {
     | "review_takes" // { files? }: every take's words with times, marked where the speaker looks away
     | "transcribe" // { input }: make this clip the project's words.json
     | "check_eyeline" // { input } or { files: [...] }: where a speaker looks away from camera (reports only)
+    | "check_captions" // { file? }: captions on faces, buttons or graphics, hard to read, or out of time (runs by itself on finals)
+    | "make_clips" // MakeClipsArgs: moments of a long recording become their own projects
+    | "enhance_video" // EnhanceVideoArgs: upscale, smooth, stabilize, denoise, clean audio on this computer
     | "subject_matte"
     | "fetch_wikimedia"
     | "fetch_stock"
     | "fetch_icon"
     | "analyze_reference"
+    | "fetch_reference" // { url, name?, max_sec? }: download a linked video to study its style
     | "check_timeline"
     | "qa_guardrails"
     | "capture_url"

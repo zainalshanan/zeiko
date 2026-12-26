@@ -41,52 +41,61 @@ EDGE_MS = 700  # this close to the start or end of the clip, it may be a planned
 MAX_SHEET = 24
 
 
-def face_pose(session, frame):
-    """(yaw, pitch, eye height, face height, chin height) of the largest face in a SIZE x SIZE BGR frame, or None."""
+def open_model():
+    import onnxruntime as ort
+
+    opts = ort.SessionOptions()
+    opts.log_severity_level = 3
+    return ort.InferenceSession(str(MODEL), opts, providers=["CPUExecutionProvider"])
+
+
+def detect_faces(session, frame, min_score: float = 0.5) -> list:
+    """(score, [left, top, right, bottom], 5 landmarks) for every hit in a SIZE x SIZE BGR frame.
+    Neighbouring hits on the same face are not merged."""
     import numpy as np
 
     names = [o.name for o in session.get_outputs()]
     out = dict(zip(names, session.run(None, {session.get_inputs()[0].name: frame})))
-    best = None
+    faces = []
     for stride in (8, 16, 32):
         cols = SIZE // stride
         score = np.sqrt(
             np.clip(out[f"cls_{stride}"].reshape(-1), 0, 1) * np.clip(out[f"obj_{stride}"].reshape(-1), 0, 1)
         )
-        hits = np.nonzero(score > 0.5)[0]
-        if not len(hits):
-            continue
-        box = out[f"bbox_{stride}"].reshape(-1, 4)[hits]
-        kps = out[f"kps_{stride}"].reshape(-1, 5, 2)[hits]
-        grid = np.stack([hits % cols, hits // cols], axis=1)
-        size = np.exp(box[:, 2:]) * stride
-        # Largest face first; among near-identical boxes on it, the most confident.
-        rank = np.round(size[:, 0] * size[:, 1] / 4000.0) + score[hits]
-        i = int(np.argmax(rank))
-        if best is None or rank[i] > best[0]:
-            best = (
-                float(rank[i]),
-                (kps[i] + grid[i]) * stride,
-                float(size[i, 1]),
-                float((box[i, 1] + grid[i, 1]) * stride + size[i, 1] / 2),
-            )
-    if best is None:
+        for i in np.nonzero(score > min_score)[0]:
+            cell = np.array([i % cols, i // cols])
+            dx, dy, dw, dh = out[f"bbox_{stride}"].reshape(-1, 4)[i]
+            cx, cy = (cell + (dx, dy)) * stride
+            w, h = np.exp((dw, dh)) * stride
+            points = (out[f"kps_{stride}"].reshape(-1, 5, 2)[i] + cell) * stride
+            faces.append((float(score[i]), [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2], points))
+    return faces
+
+
+def face_pose(session, frame):
+    """(yaw, pitch, eye height, face height, chin height) of the largest face in a SIZE x SIZE BGR frame, or None."""
+    faces = detect_faces(session, frame)
+    if not faces:
         return None
-    _, (eye_a, eye_b, nose, mouth_a, mouth_b), face_h, chin = best
+
+    def rank(face):
+        # Largest face first; among near-identical boxes on it, the most confident.
+        score, (left, top, right, bottom), _ = face
+        return round((right - left) * (bottom - top) / 4000.0) + score
+
+    _, (_, top, _, chin), (eye_a, eye_b, nose, mouth_a, mouth_b) = max(faces, key=rank)
+    face_h = chin - top
     eyes, mouth = (eye_a + eye_b) / 2, (mouth_a + mouth_b) / 2
     yaw = (nose[0] - (eyes[0] + mouth[0]) / 2) / max(1.0, face_h)
     pitch = (nose[1] - eyes[1]) / max(1.0, mouth[1] - eyes[1])
-    return float(yaw), float(pitch), float(eyes[1]), float(face_h), chin
+    return float(yaw), float(pitch), float(eyes[1]), float(face_h), float(chin)
 
 
 def track(path: Path, meta: dict) -> list:
     """Head pose at FPS for the whole clip; None where no face is visible."""
     import numpy as np
-    import onnxruntime as ort
 
-    opts = ort.SessionOptions()
-    opts.log_severity_level = 3
-    session = ort.InferenceSession(str(MODEL), opts, providers=["CPUExecutionProvider"])
+    session = open_model()
     vf = f"fps={FPS},scale={SIZE}:{SIZE}:force_original_aspect_ratio=decrease,pad={SIZE}:{SIZE}:0:(oh-ih)/2"
     proc = subprocess.Popen(
         [find_bin("ffmpeg"), "-v", "error", "-i", str(path), "-an", "-vf", vf, "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],

@@ -256,10 +256,7 @@ pub fn detect_external_mcp_servers(harness_root: &Path) -> Vec<DetectedMcpServer
                 }
             }
         }
-        for rel in [
-            home.join(".gemini").join("antigravity-cli").join("settings.json"),
-            home.join(".gemini").join("antigravity").join("mcp_config.json"),
-        ] {
+        for rel in crate::agent::agy_mcp_config_paths(home) {
             if let Some(cfg) = read_json(&rel) {
                 push_servers(&mut out, cfg.get("mcpServers"), "Antigravity CLI");
             }

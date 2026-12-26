@@ -69,7 +69,8 @@ pub struct SfxPlacement {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisualEffectPlacement {
-    /// "flash" | "bw-punch" | "shake" | "whip-zoom" | "vignette"
+    /// "flash" | "bw-punch" | "shake" | "whip-zoom" | "vignette" | "film-grain" | "rgb-split" | "blur-focus"
+    /// | "letterbox" | "punch-cut" | "glitch" | "vhs" | "glow" | "light-leak"
     pub kind: String,
     pub at_ms: u64,
     #[serde(default = "default_fx_dur")]
@@ -134,7 +135,7 @@ pub struct MasterRenderRequest {
     pub sfx_cues: Vec<SfxPlacement>,
     #[serde(default)]
     pub effects: Vec<VisualEffectPlacement>,
-    /// Optional project-wide color grade: "cinematic" | "moody" | "vibrant" | "warm"
+    /// Optional project-wide color grade: "cinematic" | "moody" | "vibrant" | "warm" | "teal-orange" | "film" | "faded" | "noir"
     #[serde(default)]
     pub color_grade: Option<String>,
     /// Optional path to a `.cube` 3D LUT file (relative to project dir or `assets/luts/`)
@@ -374,7 +375,7 @@ fn resolve_sfx_file(project_dir: &Path, kind: &str) -> Option<PathBuf> {
 }
 
 /// Locate the bundled caption font folder (`assets/fonts/stack`) in the workspace.
-fn resolve_caption_fonts_dir(project_dir: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_caption_fonts_dir(project_dir: &Path) -> Option<PathBuf> {
     let mut roots = Vec::new();
     if let Some(p) = project_dir.parent().and_then(|p| p.parent()) {
         roots.push(p.to_path_buf());
@@ -1052,6 +1053,30 @@ pub async fn render_preview_frames(
     })
 }
 
+/// The `.ass` captions a render burns in, for a transcript already in output time.
+pub fn burned_captions(
+    transcript: &Transcript,
+    cfg: &HarnessConfig,
+    brand: &BrandConfig,
+    req: &MasterRenderRequest,
+    width: u32,
+    height: u32,
+) -> String {
+    let style = req
+        .caption_style
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&brand.captions.style);
+    let suppress: Vec<(u64, u64)> = req
+        .caption_suppress_ranges
+        .iter()
+        .filter(|r| r.end_ms > r.start_ms)
+        .map(|r| (r.start_ms, r.end_ms))
+        .collect();
+    let max_words = cfg.providers.asr.options.max_words_per_caption;
+    transcript.to_ass_styled_filtered(brand, width, height, max_words, style, &suppress, req.caption_y)
+}
+
 /// Full Multi-Track AI CapCut Compositor:
 /// - Track V1: A-Roll trimmed of dead air & cut words (30ms crossfades) + smooth zooms + 9:16/16:9 reframe
 /// - Track V2: B-Roll cutaways (e.g. website proof clips) spliced cleanly over exact windows
@@ -1184,22 +1209,7 @@ pub async fn render_master_with(
             } else {
                 renders_dir.join(format!("subtitles_{aspect_slug}.ass"))
             };
-            let max_w = cfg.providers.asr.options.max_words_per_caption;
-            let style_name = req
-                .caption_style
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(&brand.captions.style);
-            let suppress: Vec<(u64, u64)> = req
-                .caption_suppress_ranges
-                .iter()
-                .filter(|r| r.end_ms > r.start_ms)
-                .map(|r| (r.start_ms, r.end_ms))
-                .collect();
-            fs::write(
-                &p,
-                t.to_ass_styled_filtered(brand, out_w, out_h, max_w, style_name, &suppress, req.caption_y),
-            )?;
+            fs::write(&p, burned_captions(t, cfg, brand, req, out_w, out_h))?;
             Some(p)
         } else {
             None
@@ -1417,6 +1427,12 @@ pub async fn render_master_with(
             "moody" => Some("format=yuv420p,eq=contrast=1.18:saturation=0.82:brightness=-0.05,vignette=angle=PI/5,format=rgba"),
             "vibrant" => Some("format=yuv420p,eq=contrast=1.08:saturation=1.22:brightness=0.03,format=rgba"),
             "warm" => Some("format=yuv420p,eq=contrast=1.06:saturation=1.10,colorbalance=rs=0.04:gs=0.01:bs=-0.04,format=rgba"),
+            // Cool shadows, warm highlights; the mid-tones (skin) are left where they are.
+            "teal-orange" => Some("format=yuv420p,eq=contrast=1.08:saturation=1.06,colorbalance=rs=-0.06:bs=0.07:rh=0.06:bh=-0.06,format=rgba"),
+            // Print stock: lifted blacks, rolled-off whites, a little warmth.
+            "film" => Some("curves=all='0/0.03 0.25/0.23 0.75/0.79 1/0.97':r='0/0 0.5/0.515 1/1':b='0/0.01 0.5/0.49 1/0.96',eq=saturation=0.94,format=rgba"),
+            "faded" => Some("curves=all='0/0.10 0.5/0.52 1/0.93',eq=saturation=0.78,format=rgba"),
+            "noir" => Some("hue=s=0,curves=all='0/0 0.25/0.17 0.75/0.84 1/1',format=rgba"),
             _ => None,
         };
         if let Some(expr) = g_expr {
@@ -1455,7 +1471,13 @@ pub async fn render_master_with(
     // V1.5 Timed CapCut Visual FX (flash, bw-punch, camera shake, whip-zoom, vignette)
     for (i, fx_cue) in req.effects.iter().take(16).enumerate() {
         let s = fx_cue.at_ms as f64 / 1000.0;
-        let dur = (fx_cue.duration_ms.max(60) as f64) / 1000.0;
+        // These need time to be seen at all, so a short or missing duration is stretched.
+        let shortest = match fx_cue.kind.as_str() {
+            "light-leak" => 700,
+            "vhs" | "glow" => 400,
+            _ => 60,
+        };
+        let dur = (fx_cue.duration_ms.max(shortest) as f64) / 1000.0;
         let e = s + dur;
         let next_v = format!("[vfx{i}]");
         let fx_expr = match fx_cue.kind.as_str() {
@@ -1516,6 +1538,42 @@ pub async fn render_master_with(
                      scale={out_w}:{out_h}:flags=lanczos{next_v}"
                 )
             }
+            // A torn, colour-split copy jumps sideways ten times a second over the clean picture.
+            "glitch" => format!(
+                "{cur_v}split=2[gla{i}][glb{i}];\
+                 [glb{i}]rgbashift=rh=-{px}:bh={px}:gv={half},noise=alls=12:allf=t,format=rgba,crop=iw:ih*0.42:0:'ih*0.58*mod(abs(sin(floor(t*10)*78.233))*4375.85,1)'[glc{i}];\
+                 [gla{i}][glc{i}]overlay=x='W*0.05*(2*mod(abs(sin(floor(t*10)*12.9898))*4375.85,1)-1)':\
+                 y='H*0.58*mod(abs(sin(floor(t*10)*78.233))*4375.85,1)':enable='between(t,{s:.3},{e:.3})'{next_v}",
+                px = (out_w.min(out_h) / 70).max(4),
+                half = (out_w.min(out_h) / 180).max(2),
+            ),
+            "vhs" => format!(
+                "{cur_v}format=yuv420p,eq=saturation=0.8:contrast=1.06:brightness=0.02:enable='between(t,{s:.3},{e:.3})',\
+                 chromashift=cbh={px}:crh=-{px}:enable='between(t,{s:.3},{e:.3})',\
+                 gblur=sigma={blur:.2}:sigmaV=0:enable='between(t,{s:.3},{e:.3})',\
+                 noise=alls=16:allf=t+u:enable='between(t,{s:.3},{e:.3})',\
+                 drawgrid=w=iw+4:h={line}:t={thick}:c=black@0.22:enable='between(t,{s:.3},{e:.3})',format=rgba{next_v}",
+                px = (out_w.min(out_h) / 150).max(2),
+                blur = out_w.min(out_h) as f64 / 700.0,
+                line = (out_h / 240).max(3),
+                thick = (out_h / 640).max(1),
+            ),
+            // Highlights bloom softly over the sharp picture.
+            "glow" => format!(
+                "{cur_v}format=gbrp,split=2[gwa{i}][gwb{i}];[gwb{i}]curves=all='0/0 0.45/0.06 1/1',gblur=sigma={sigma:.1}[gwc{i}];\
+                 [gwa{i}][gwc{i}]blend=all_mode=screen:all_opacity=0.65:enable='between(t,{s:.3},{e:.3})',format=rgba{next_v}",
+                sigma = out_w.min(out_h) as f64 / 36.0,
+            ),
+            // A warm flare drifts across, drawn tiny and enlarged because it has no detail.
+            "light-leak" => format!(
+                "color=c=black:s=64x64:r=30:d={dur:.3},format=gbrp,\
+                 geq=r='255*exp(-(pow(X/W-1.25+1.5*T/{dur:.3},2)*7+pow(Y/H-0.3,2)*2.2))*sin(PI*T/{dur:.3})':\
+                 g='122*exp(-(pow(X/W-1.25+1.5*T/{dur:.3},2)*11+pow(Y/H-0.3,2)*3))*sin(PI*T/{dur:.3})':\
+                 b='46*exp(-(pow(X/W-1.25+1.5*T/{dur:.3},2)*16+pow(Y/H-0.3,2)*4))*sin(PI*T/{dur:.3})',\
+                 scale={out_w}:{out_h}:flags=bicubic,setsar=1,setpts=PTS+{s:.3}/TB[lk{i}];\
+                 {cur_v}format=gbrp,setsar=1[lkb{i}];\
+                 [lkb{i}][lk{i}]blend=all_mode=screen:eof_action=pass:enable='between(t,{s:.3},{e:.3})',format=rgba{next_v}"
+            ),
             _ => continue,
         };
         filter_parts.push(fx_expr);
@@ -2224,6 +2282,15 @@ mod tests {
         .unwrap();
         assert!(review_edit_plan(&clean, &[], Some(30_000)).is_empty());
 
+        // Leaning on ready-made graphics is flagged; one or two next to custom scenes is not.
+        let overlays = |files: &[&str]| -> MasterRenderRequest {
+            let list: Vec<_> = files.iter().enumerate().map(|(i, f)| serde_json::json!({
+                "clip_path": format!("scenes/{f}_rendered.mov"), "start_ms": i * 5000, "end_ms": i * 5000 + 3000 })).collect();
+            serde_json::from_value(serde_json::json!({ "source_file": "aroll.mp4", "motion_overlays": list })).unwrap()
+        };
+        assert!(ready_made_graphics_note(&overlays(&["gfx_a", "gfx_b", "gfx_c"])).is_some());
+        assert!(ready_made_graphics_note(&overlays(&["gfx_a", "gfx_b", "hook", "payoff"])).is_none());
+
         // A grade gets a "compare it with the original" nudge; "none" is the clean default.
         let mut graded = clean.clone();
         graded.color_grade = Some("cinematic".into());
@@ -2395,6 +2462,18 @@ const HEAVY_SFX: &[&str] = &["whoosh", "swoosh", "boom", "impact", "riser", "gli
 /// Effects / layouts that are big enough moves to earn a heavy SFX.
 const BIG_MOVES: &[&str] = &["whip-zoom", "shake", "punch-cut", "wipe-reveal"];
 
+/// Ready-made graphics (`graphic` op) are for plain working parts. When they carry a video, it starts
+/// to look like every other one: say so while it is still cheap to change.
+pub fn ready_made_graphics_note(plan: &MasterRenderRequest) -> Option<String> {
+    let ready = plan.motion_overlays.iter().filter(|o| {
+        Path::new(&o.clip_path).file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("gfx_"))
+    }).count();
+    (ready > 2 && ready * 2 > plan.motion_overlays.len()).then(|| format!(
+        "{ready} of {} graphics are ready-made. Fine for chats, notifications, name tags and terminals; design the hook, the key number and the payoff yourself (`write_overlay_scene`) so this video has its own look.",
+        plan.motion_overlays.len()
+    ))
+}
+
 /// Cheap edit-plan review run when the plan is saved: flags over-editing before any render
 /// (SFX spam, SFX with nothing moving on screen, heavy whooshes on subtle effects, too many
 /// zooms or overlays). Returns plain-language warnings; never changes the plan.
@@ -2420,6 +2499,9 @@ pub fn review_edit_plan(
     if energy == Energy::Max {
         // Meme / chaos edit: maximal on purpose. Nothing to flag.
         return w;
+    }
+    if let Some(note) = ready_made_graphics_note(plan) {
+        w.push(note);
     }
     let budget = edit_budget(span, energy);
     let over = |n: usize, lim: Option<usize>| lim.map(|l| n > l).unwrap_or(false);

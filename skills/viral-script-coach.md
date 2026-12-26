@@ -21,3 +21,5 @@ When the user asks to write, rewrite, or punch up a script (e.g. "write an Iman 
    - In your chat reply, provide:
      1. 3 alternate 0–3s hook options (Contrarian, Story-Loop, Authority)
      2. Suggested visual B-roll / overlay beats + matching Zeiko style skill (`hormozi-viral`, `iman-gadzhi-cinematic`, or `saas-founder-proof`).
+
+For a deeper hook pass (12 shapes, a scoring table and A/B versions), load `viral-hooks`.

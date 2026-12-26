@@ -445,7 +445,13 @@ pub async fn run_python_json_script(
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
 
     if !output.status.success() {
-        let detail = if !stderr.is_empty() {
+        // Workers explain a failure in JSON; stderr also holds progress lines and harmless warnings.
+        let told = serde_json::from_str::<Value>(stdout.lines().last().unwrap_or_default())
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from));
+        let detail = if let Some(told) = told {
+            told
+        } else if !stderr.is_empty() {
             stderr
         } else if !stdout.is_empty() {
             stdout
@@ -469,6 +475,10 @@ const WORKFLOW_SKILLS: &[&str] = &[
     "director-storyboard",
     "remotion-hyperframes",
     "viral-script-coach",
+    "viral-hooks",
+    "repurpose",
+    "copy-style",
+    "local-enhance",
     "content-machine",
 ];
 

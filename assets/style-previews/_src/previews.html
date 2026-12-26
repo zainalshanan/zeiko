@@ -183,6 +183,31 @@
   .th .ctr { position: absolute; right: 14px; top: 12px; font-size: 14px; font-weight: 700; color: #0B0E14; background: #34D399; padding: 4px 10px; border-radius: 6px; }
   .th .big { position: absolute; left: 26px; bottom: 26px; font-family: Anton, sans-serif; font-size: 64px; line-height: .95; color: #fff; text-transform: uppercase; -webkit-text-stroke: 3px #000; paint-order: stroke fill; }
   .th img { position: absolute; right: 10px; bottom: -10px; height: 300px; filter: brightness(0) invert(.92); }
+  /* Chat story */
+  #chat-story { background: linear-gradient(115deg, #22303a 0%, #101418 58%); color: #E9EDEF; }
+  #chat-story .talk { left: 400px; top: 60px; width: 480px; display: flex; flex-direction: column; gap: 14px; font-size: 25px; line-height: 1.28; }
+  #chat-story .talk div { max-width: 370px; padding: 16px 22px; border-radius: 26px 26px 26px 8px; background: #243039; align-self: flex-start; }
+  #chat-story .talk .me { align-self: flex-end; background: #2FBF71; color: #06210f; border-radius: 26px 26px 8px 26px; }
+  #chat-story .talk .when { align-self: center; background: none; padding: 26px 0 10px; font-size: 17px; color: #8b98a1; }
+  #chat-story .talk .dots { display: flex; gap: 9px; padding: 22px 24px; }
+  #chat-story .dots i { width: 13px; height: 13px; border-radius: 50%; background: #F2B84B; } #chat-story .dots i + i { opacity: .55; } #chat-story .dots i + i + i { opacity: .25; }
+
+  /* Retro tape */
+  #retro-tape { background: #171614; }
+  #retro-tape .tv { left: 170px; top: 50px; width: 940px; height: 700px; border-radius: 26px; overflow: hidden; filter: saturate(.72) contrast(.9) sepia(.18);
+    background: radial-gradient(150px 150px at 72% 34%, #ffe7ae 0 46%, rgba(255,214,140,.35) 60%, transparent 75%), linear-gradient(180deg, #d98f63 0%, #e9b98a 44%, #5C7C86 45%, #3d5a63 100%); }
+  #retro-tape .leak { inset: 0; background: linear-gradient(100deg, rgba(255,120,50,.5), transparent 28%); mix-blend-mode: screen; }
+  #retro-tape .scan { inset: 0; background: repeating-linear-gradient(0deg, rgba(0,0,0,.16) 0 2px, transparent 2px 5px); }
+  #retro-tape .tear { left: -20px; right: -20px; height: 16px; background: linear-gradient(90deg, transparent, rgba(255,255,255,.5) 20%, rgba(255,255,255,.1) 60%, rgba(255,255,255,.45)); }
+  #retro-tape .date { left: 56px; bottom: 44px; font: 600 40px "Barlow Condensed"; letter-spacing: .08em; color: #fff3d6; text-shadow: 2px 0 rgba(255,60,60,.6), -2px 0 rgba(60,200,255,.5); }
+  #retro-tape img { bottom: 0; height: 430px; filter: brightness(0) invert(.12) sepia(.3); }
+
+  /* Noir interview */
+  #noir-interview { background: radial-gradient(620px 640px at 76% 40%, #6d6d70 0%, #2a2a2c 48%, #0C0C0D 82%); color: #F2F0EC; }
+  #noir-interview img { right: 110px; bottom: 0; height: 650px; filter: brightness(0); }
+  #noir-interview .line { left: 90px; top: 250px; width: 600px; font-family: ISerif; font-size: 82px; line-height: 1.02; letter-spacing: -.02em; }
+  #noir-interview .line span { color: #D8452E; }
+  #noir-interview .who { left: 94px; top: 560px; font-family: IDLight; font-size: 25px; color: #b9b9bb; }
 </style>
 </head>
 <body>
@@ -283,6 +308,33 @@
   <div class="abs lines">This is how<br/>you <span class="y">grow</span><br/><span class="g">10x faster</span></div>
   <div class="abs emoji">📈</div>
   <div class="abs prog"></div>
+</section>
+
+<section class="card" id="chat-story">
+  <div class="abs talk">
+    <div class="when">Tuesday 23:47</div>
+    <div>Hey, quick question about the invoice</div>
+    <div class="me">Sure, what's up?</div>
+    <div>Why does it say "emotional damage: $400"</div>
+    <div class="me">Because of the meeting</div>
+    <div class="dots"><i></i><i></i><i></i></div>
+  </div>
+</section>
+
+<section class="card" id="retro-tape">
+  <div class="abs tv">
+    <img class="abs" src="../../art/people/bust2.webp" style="left:90px"/>
+    <img class="abs" src="../../art/people/bust5.webp" style="left:500px; height:400px"/>
+    <div class="abs leak"></div><div class="abs scan"></div>
+    <div class="abs tear" style="top:150px"></div><div class="abs tear" style="top:596px; opacity:.6"></div>
+    <div class="abs date">AUG 14 1997</div>
+  </div>
+</section>
+
+<section class="card" id="noir-interview">
+  <img class="abs" src="../../art/people/bust4.webp"/>
+  <div class="abs line">I kept the shop open <span>eleven days</span> too long.</div>
+  <div class="abs who">Marta, baker, on closing down</div>
 </section>
 
 <section class="card" id="carousel-deck">

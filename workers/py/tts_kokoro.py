@@ -2,16 +2,16 @@
 """
 Zeiko Free Local TTS Worker (tts_kokoro.py).
 
-Engine fallback cascade (all local / $0):
-  1. kokoro (PyTorch KPipeline) if installed
-  2. kokoro_onnx if installed & model files are available
-  3. edge_tts if installed (Microsoft Neural voices, free)
-  4. Windows built-in offline SAPI (System.Speech.Synthesis.SpeechSynthesizer)
+Engine fallback cascade (free):
+  1. kokoro (PyTorch KPipeline) if someone installed it
+  2. kokoro_onnx: what Zeiko's setup installs. Its model (~340 MB) downloads once, on first use or
+     through `--prepare`
+  3. edge_tts if installed (Microsoft Neural voices, online)
+  4. Windows built-in offline SAPI: robotic, so using it adds a warning to the result
 
 Normalizes output audio to 48 kHz mono 16-bit PCM WAV via ffmpeg and
-optionally generates word-level timestamps (`words.json`) using engine word
-timings, Parakeet ONNX ASR (when `--align-asr` is set), or speech-envelope
-syllable-weighted alignment.
+optionally generates word-level timestamps (`words.json`): the script's own words, timed by the
+engine, or by listening to the result with Parakeet, or by syllable-weighted estimate.
 
 Prints a single valid JSON object to stdout; diagnostics go to stderr.
 """
@@ -28,7 +28,42 @@ import subprocess
 import sys
 import tempfile
 import wave
+from difflib import SequenceMatcher
 from pathlib import Path
+
+from model_files import fetch
+
+
+KOKORO_DIR = Path.home() / ".cache" / "kokoro-onnx"
+KOKORO_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+KOKORO_FILES = {
+    "kokoro-v1.0.onnx": "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
+    "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
+}
+# The first letter of a Kokoro voice is its language.
+KOKORO_LANGS = {
+    "a": "en-us",
+    "b": "en-gb",
+    "e": "es",
+    "f": "fr-fr",
+    "h": "hi",
+    "i": "it",
+    "j": "ja",
+    "p": "pt-br",
+    "z": "cmn",
+}
+
+
+def kokoro_model_files() -> tuple[str, str]:
+    """Paths of the Kokoro model and voices, downloading them the first time."""
+    model, voices = os.environ.get("KOKORO_ONNX_MODEL", ""), os.environ.get("KOKORO_VOICES_BIN", "")
+    if model and voices and Path(model).exists() and Path(voices).exists():
+        return model, voices
+    paths = [
+        str(fetch(f"{KOKORO_URL}/{name}", KOKORO_DIR / name, sha, f"the voice model ({name})"))
+        for name, sha in KOKORO_FILES.items()
+    ]
+    return paths[0], paths[1]
 
 
 def strip_win_prefix(p: str) -> str:
@@ -273,19 +308,12 @@ def try_kokoro_onnx(text: str, raw_out: Path, voice: str, speed: float) -> tuple
         return False, []
 
     try:
-        model_path = os.environ.get("KOKORO_ONNX_MODEL", "")
-        voices_path = os.environ.get("KOKORO_VOICES_BIN", "")
-        if not (model_path and voices_path and Path(model_path).exists() and Path(voices_path).exists()):
-            cache_dir = Path.home() / ".cache" / "kokoro-onnx"
-            m = cache_dir / "kokoro-v1.0.onnx"
-            v = cache_dir / "voices-v1.0.bin"
-            if m.exists() and v.exists():
-                model_path, voices_path = str(m), str(v)
-            else:
-                log("kokoro_onnx installed but model files not found in KOKORO_ONNX_MODEL / ~/.cache/kokoro-onnx")
-                return False, []
-        kokoro = Kokoro(model_path, voices_path)
-        samples, sr = kokoro.create(text, voice=voice, speed=speed, lang="en-us")
+        kokoro = Kokoro(*kokoro_model_files())
+        if voice not in kokoro.get_voices():
+            fallback = "am_michael" if voice[1:2] == "m" else "af_heart"
+            log(f"no Kokoro voice called {voice}; using {fallback}")
+            voice = fallback
+        samples, sr = kokoro.create(text, voice=voice, speed=speed, lang=KOKORO_LANGS.get(voice[0], "en-us"))
         sf.write(str(raw_out), samples, sr)
         return True, []
     except Exception as exc:
@@ -480,18 +508,68 @@ def try_parakeet_align(wav_path: Path) -> list[dict] | None:
         return None
 
 
+def align_script(text: str, heard: list[dict], start_ms: int, end_ms: int) -> list[dict] | None:
+    """Give the script's own words the times at which they were heard.
+
+    The recogniser spells names and numbers its own way, so its text never replaces the script; words
+    it heard differently are spread over the gap between their matched neighbours.
+    """
+
+    def norm(word: str) -> str:
+        return re.sub(r"[^\w]", "", word).lower()
+
+    tokens = text.split()
+    pairs: dict[int, tuple[int, int]] = {}
+    matcher = SequenceMatcher(None, [norm(t) for t in tokens], [norm(h["text"]) for h in heard], autojunk=False)
+    for block in matcher.get_matching_blocks():
+        for k in range(block.size):
+            h = heard[block.b + k]
+            pairs[block.a + k] = (h["start_ms"], h["end_ms"])
+    if len(pairs) < max(1, len(tokens) * 0.5):
+        return None
+
+    out: list[dict] = []
+    i = 0
+    while i < len(tokens):
+        if i in pairs:
+            st, en = pairs[i]
+            out.append({"text": tokens[i], "start_ms": st, "end_ms": en})
+            i += 1
+            continue
+        j = i
+        while j < len(tokens) and j not in pairs:
+            j += 1
+        lo = out[-1]["end_ms"] if out else start_ms
+        hi = pairs[j][0] if j in pairs else end_ms
+        for w in build_proportional_words(" ".join(tokens[i:j]), lo, max(hi, lo + 60 * (j - i))):
+            out.append({"text": w["text"], "start_ms": w["start_ms"], "end_ms": w["end_ms"]})
+        i = j
+    for prev, cur in zip(out, out[1:]):
+        cur["start_ms"] = max(cur["start_ms"], prev["start_ms"] + 40)
+        prev["end_ms"] = min(max(prev["end_ms"], prev["start_ms"] + 40), cur["start_ms"])
+    return out
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Zeiko free local TTS worker (Kokoro -> Edge-TTS -> Windows SAPI).")
+    parser.add_argument("--prepare", action="store_true", help="Download the voice model and exit.")
     parser.add_argument("--text", type=str, default="", help="Text to synthesize.")
     parser.add_argument("--script-file", type=str, default="", help="Path to UTF-8 script text file.")
-    parser.add_argument("--out-wav", type=str, required=True, help="Output 48kHz mono PCM WAV path.")
+    parser.add_argument("--out-wav", type=str, default="", help="Output 48kHz mono PCM WAV path.")
     parser.add_argument("--out-words", type=str, default="", help="Optional output words.json path.")
     parser.add_argument("--voice", type=str, default="af_heart", help="Voice name (default: af_heart).")
     parser.add_argument("--speed", type=float, default=1.0, help="Speech speed multiplier (default: 1.0).")
-    parser.add_argument("--align-asr", action="store_true", help="Run local Parakeet ONNX ASR to refine word timings.")
+    parser.add_argument("--align-asr", action="store_true", help="Kept for older callers: timings are always aligned now.")
     args = parser.parse_args()
 
+    if args.prepare:
+        kokoro_model_files()
+        print(json.dumps({"ok": True}))
+        return
+
     try:
+        if not args.out_wav:
+            raise ValueError("Provide --out-wav.")
         text = args.text.strip()
         if not text and args.script_file:
             sf_path = Path(strip_win_prefix(args.script_file))
@@ -506,6 +584,7 @@ def main() -> None:
         speed = max(0.5, min(2.0, float(args.speed)))
 
         engine = ""
+        warnings: list[str] = []
         raw_timings: list[dict] = []
 
         with tempfile.TemporaryDirectory(prefix="zeiko_tts_") as tmp:
@@ -535,12 +614,16 @@ def main() -> None:
                 ok, raw_timings = run_windows_sapi(text, raw_wav, args.voice, speed)
                 if ok:
                     engine = "windows_sapi"
+                    warnings.append(
+                        "This is the robotic Windows voice, because the natural one isn't installed or failed. "
+                        "Install \"Voiceover engine\" in Settings > Setup (or run `zeiko setup`) and generate it again."
+                    )
                     raw_source = raw_wav
 
             if not raw_source or not raw_source.exists():
                 raise RuntimeError(
-                    "No TTS engine succeeded (tried kokoro, kokoro_onnx, edge_tts, windows_sapi). "
-                    "Install one with: pip install kokoro soundfile  OR  pip install edge-tts"
+                    "The voice engine isn't ready. Open Settings > Setup in Zeiko and install "
+                    "\"Voiceover engine\" (or run `zeiko setup`), then try again."
                 )
 
             normalize_to_48k_mono(raw_source, out_wav)
@@ -554,21 +637,23 @@ def main() -> None:
             out_words.parent.mkdir(parents=True, exist_ok=True)
 
             words: list[dict] | None = None
-            if args.align_asr:
-                words = try_parakeet_align(out_wav)
-
-            if not words and raw_timings:
+            if raw_timings:
                 words = format_words_from_timings(raw_timings, duration_ms)
-
             if not words:
                 sp_start, sp_end = estimate_speech_bounds_ms(out_wav, duration_ms)
-                words = build_proportional_words(text, sp_start, sp_end)
+                heard = try_parakeet_align(out_wav)
+                aligned = align_script(text, heard, sp_start, sp_end) if heard else None
+                if aligned:
+                    words = format_words_from_timings(aligned, duration_ms)
+                else:
+                    words = build_proportional_words(text, sp_start, sp_end)
+                    warnings.append("Word timings are estimated, so captions may drift from the voice slightly.")
 
             word_count = len(words)
             payload = {
                 "source_media": str(out_wav),
                 "provider": f"tts:{engine}",
-                "language": "en",
+                "language": KOKORO_LANGS.get(args.voice[:1], "en")[:2] if engine.startswith("kokoro") else "en",
                 "duration_ms": duration_ms,
                 "words": words,
                 "silences": compute_silences(words),
@@ -583,6 +668,7 @@ def main() -> None:
             "duration_ms": duration_ms,
             "words_path": words_path_str,
             "word_count": word_count,
+            "warnings": warnings,
         }
         sys.stdout.write(json.dumps(result) + "\n")
     except Exception as exc:

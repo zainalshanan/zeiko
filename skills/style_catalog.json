@@ -131,6 +131,45 @@
       "prompt_hint": "Use the hormozi-viral skill: tight filler removal, punchy 3-5s visual resets, bold active-word captions, crisp proof callouts, and high-energy retention hooks."
     },
     {
+      "id": "chat-story",
+      "energy": "standard",
+      "name": "Chat Story",
+      "tagline": "A story told one message at a time, with the pause before the reply doing the work",
+      "skill": "chat-story",
+      "category": "faceless",
+      "formats": ["9:16", "faceless"],
+      "palette": ["#101418", "#E9EDEF", "#2FBF71", "#F2B84B"],
+      "preview_image": "/assets/style-previews/chat-story.png",
+      "badge": "Faceless",
+      "prompt_hint": "Use the chat-story skill: open on the message that causes the trouble, one message at a time, one long pause before the reply that matters. Design this conversation's own messenger and background."
+    },
+    {
+      "id": "retro-tape",
+      "energy": "calm",
+      "name": "Retro Tape",
+      "tagline": "Camcorder warmth, faded colour and short bursts of tape wear on real moments",
+      "skill": "retro-tape",
+      "category": "nostalgia",
+      "formats": ["9:16", "16:9", "4:5"],
+      "palette": ["#2B2A28", "#E8D9B8", "#C96F4A", "#5C7C86"],
+      "preview_image": "/assets/style-previews/retro-tape.png",
+      "badge": "Nostalgic",
+      "prompt_hint": "Use the retro-tape skill: faded grade, vhs effect only in short bursts at cuts, light leaks between chapters, room sound kept. Pick a year and a reason for the camera to be there."
+    },
+    {
+      "id": "noir-interview",
+      "energy": "calm",
+      "name": "Noir Interview",
+      "tagline": "Black and white, long looks and one accent colour for stories that need weight",
+      "skill": "noir-interview",
+      "category": "documentary",
+      "formats": ["16:9", "9:16"],
+      "palette": ["#0C0C0D", "#F2F0EC", "#8A8A8C", "#D8452E"],
+      "preview_image": "/assets/style-previews/noir-interview.png",
+      "badge": "Interview",
+      "prompt_hint": "Use the noir-interview skill: noir grade, slow pushes, thin low captions, one accent colour taken from the person's own work, and keep the silence before the hard answer."
+    },
+    {
       "id": "carousel-deck",
       "energy": "standard",
       "name": "Carousel Swipe Deck",

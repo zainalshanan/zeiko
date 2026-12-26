@@ -422,33 +422,41 @@ fn sanitize_cli_option(opt: Option<&str>) -> Option<String> {
     }
 }
 
+/// Where Antigravity keeps its MCP servers. `agy mcp add` writes the first one; the rest are older layouts.
+pub(crate) fn agy_mcp_config_paths(home: &Path) -> [std::path::PathBuf; 4] {
+    let gemini = home.join(".gemini");
+    [
+        gemini.join("config").join("mcp_config.json"),
+        gemini.join("antigravity-cli").join("settings.json"),
+        gemini.join("antigravity-cli").join("mcp.json"),
+        gemini.join("antigravity").join("mcp_config.json"),
+    ]
+}
+
+/// The program an enabled MCP entry called `name` starts in Antigravity's settings.
+fn agy_mcp_command(home: &Path, name: &str) -> Option<String> {
+    agy_mcp_config_paths(home).iter().find_map(|path| {
+        let val: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        let servers = val.get("mcpServers")?.as_object()?;
+        let entry = servers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name))?.1;
+        if entry.get("disabled").and_then(|d| d.as_bool()).unwrap_or(false) {
+            return None;
+        }
+        entry.get("command").and_then(|c| c.as_str()).map(String::from)
+    })
+}
+
+fn agy_zeiko_connected(home: &Path) -> bool {
+    // An entry left behind by a moved or uninstalled app can't start, so it doesn't count.
+    agy_mcp_command(home, "zeiko").is_some_and(|c| Path::new(&c).is_file())
+}
+
 /// Check whether the Zeiko MCP server is registered for a given CLI driver.
 pub fn probe_zeiko_mcp_registered(id: &str) -> Option<bool> {
     match id {
         // Claude Code receives Zeiko's `--mcp-config` automatically on every spawn.
         "claude" => Some(true),
-        "agy" => {
-            let home = user_home_dir()?;
-            for path in [
-                home.join(".gemini").join("antigravity-cli").join("settings.json"),
-                home.join(".gemini").join("antigravity-cli").join("mcp.json"),
-                home.join(".gemini").join("antigravity").join("mcp_config.json"),
-            ] {
-                if let Ok(raw) = std::fs::read_to_string(&path) {
-                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                        if val
-                            .get("mcpServers")
-                            .and_then(|v| v.as_object())
-                            .map(|m| m.keys().any(|k| k.eq_ignore_ascii_case("zeiko")))
-                            .unwrap_or(false)
-                        {
-                            return Some(true);
-                        }
-                    }
-                }
-            }
-            Some(false)
-        }
+        "agy" => Some(agy_zeiko_connected(&user_home_dir()?)),
         "codex" => {
             let home = user_home_dir()?;
             let cfg = home.join(".codex").join("config.toml");
@@ -461,6 +469,20 @@ pub fn probe_zeiko_mcp_registered(id: &str) -> Option<bool> {
             Some(false)
         }
         _ => None,
+    }
+}
+
+/// Antigravity takes no per-run MCP config, so a connection made earlier must point at this copy of
+/// Zeiko. Repairs one that went stale (app moved or updated, or the pre-rename `cutroom` entry);
+/// someone who never pressed Connect is left alone.
+fn refresh_agy_mcp(harness_root: &Path) {
+    let Some(home) = user_home_dir() else { return };
+    let want = resolve_target_bin(harness_root, "zeiko-mcp");
+    let want = want.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    let current = agy_mcp_command(&home, "zeiko");
+    let had_old = agy_mcp_command(&home, "cutroom").is_some();
+    if current.as_deref() != Some(want.as_str()) && (current.is_some() || had_old) && Path::new(&want).is_file() {
+        let _ = register_zeiko_mcp("agy", harness_root);
     }
 }
 
@@ -488,7 +510,16 @@ pub fn register_zeiko_mcp(driver: &str, harness_root: &Path) -> VhResult<String>
                 }
             })?;
             if out.status.success() {
-                Ok(format!("Registered Zeiko MCP in Antigravity CLI ({clean_bin})."))
+                if user_home_dir().is_some_and(|h| agy_zeiko_connected(&h)) {
+                    Ok("Antigravity can now use Zeiko's tools.".into())
+                } else {
+                    Err(VhError::Worker {
+                        provider: "agy".into(),
+                        message: format!(
+                            "`agy mcp add` finished, but Zeiko isn't in Antigravity's settings or {clean_bin} is missing."
+                        ),
+                    })
+                }
             } else {
                 let err = format!(
                     "{}\n{}",
@@ -675,8 +706,9 @@ fn build_harness_prompt(project_dir: &Path, harness_root: &Path, user_prompt: &s
          - One style named -> load its skill via `read_skill` and follow it. Multiple styles / \"variants\" -> render one version per style (`output_name: \"<style-id>\"`, settings in `variants/<style-id>.json`). None specified -> choose or blend the best fit and state why in one line. Styles guide, never cage.\n\n\
          ZEIKO TOOLS (load only what this task needs):\n\
          - `zeiko_search`: inspect ops, presets & providers on demand.\n\
-         - `zeiko_execute`: batch ops (`list_project_state`, `list_skills`, `read_skill`, `read_brand_memory`, `save_brand_memory`, `cut_fillers`, `fix_subtitles`, `tts_kokoro`, `beat_detect`, `shot_sheets`, `review_takes`, `transcribe`, `check_eyeline`, `subject_matte`, `analyze_reference`, `fetch_wikimedia`, `fetch_sfx`, `capture_url`, `preview_scene`, `write_overlay_scene`, `render_scene_video`, `stack_type`, `join_takes`, `render_slides`, `set_zooms`, `save_edit_plan`, `ripple_cut`, `preview_frames`, `render_composite`, `qa_guardrails`, `export_otio`).\n\
-         - Skills on demand via `read_skill`: `'motion-craft'` for motion graphics, `'director-storyboard'` for planning, or any style skill.\n\n\
+         - `zeiko_execute`: batch ops (`list_project_state`, `list_skills`, `read_skill`, `read_brand_memory`, `save_brand_memory`, `cut_fillers`, `fix_subtitles`, `tts_kokoro`, `beat_detect`, `shot_sheets`, `review_takes`, `transcribe`, `check_eyeline`, `subject_matte`, `analyze_reference`, `fetch_reference`, `make_clips`, `enhance_video`, `check_captions`, `graphic`, `fetch_wikimedia`, `fetch_sfx`, `capture_url`, `preview_scene`, `write_overlay_scene`, `render_scene_video`, `stack_type`, `join_takes`, `render_slides`, `set_zooms`, `save_edit_plan`, `ripple_cut`, `preview_frames`, `render_composite`, `qa_guardrails`, `export_otio`).\n\
+         - Skills on demand via `read_skill`: `'motion-craft'` for motion graphics, `'director-storyboard'` for planning, `'copy-style'` when the user shares a video link to match, `'viral-hooks'` for openings, `'repurpose'` for one long video into several, `'local-enhance'` for low-quality footage, or any style skill.\n\
+         - Design graphics for THIS video: its subject, brand and footage decide type, colour, layout and motion, so two videos never look alike. `graphic` is only for plain working parts (chat bubbles, a notification, a name tag, a terminal); the hook, key numbers and payoff get their own scene via `write_overlay_scene`.\n\n\
          GOOD HABITS (a default playbook, not a state machine; skip passes that do not apply):\n\
          1. Inspect first (`list_project_state`; respect the media tags; ask up to 3 questions only if a critical decision is missing). Set edit_plan `energy` from the request and style: `calm` (documentary), `standard` (default), `high` (hype, ads), `max` (meme/chaos). Plan inside `edit_budget`; every zoom, sound and overlay needs a reason, and SFX sit on a visible event matching its weight.\n\
          2. Edit sheet before any render: write `edit_sheet.md`, one line per beat (output time, spoken line, what happens: cut/zoom/card/B-roll/SFX/nothing, and why). Re-read it and strike what a human editor would not do. A speaker saying \"recording\" does not need a REC overlay; a clean speaker is a valid choice.\n\
@@ -1022,6 +1054,29 @@ fn describe_zeiko_op(action: &serde_json::Value) -> (String, Option<String>) {
             }
         }
         "check_eyeline" => ("Checking where the speaker looks away".to_string(), None),
+        "check_captions" => ("Checking the captions".to_string(), None),
+        "fetch_reference" => ("Fetching the reference video".to_string(), None),
+        "graphic" => ("Rendering graphics".to_string(), None),
+        "make_clips" => {
+            let n = args.get("clips").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+            (format!("Cutting {n} clip{}", if n == 1 { "" } else { "s" }), None)
+        }
+        "enhance_video" => {
+            let what = match arg_str(&["task"]).as_deref() {
+                Some("check") => "Checking what this computer can enhance",
+                Some("upscale") => "Upscaling video",
+                Some("smooth") => "Smoothing motion",
+                Some("stabilize") => "Stabilizing footage",
+                Some("denoise") => "Cleaning up picture noise",
+                Some("clean_audio") => "Cleaning up audio",
+                _ => "Enhancing video",
+            };
+            let file = arg_str(&["file"]).map(|s| basename_of(&s));
+            match file {
+                Some(f) => (format!("{what} ({f})"), Some(f)),
+                None => (what.to_string(), None),
+            }
+        }
         "review_takes" => ("Listening to and watching each take".to_string(), None),
         "transcribe" => ("Transcribing speech".to_string(), None),
         "shot_sheets" => {
@@ -1381,6 +1436,7 @@ pub async fn run_cli_agent_turn(
             c
         }
         "agy" => {
+            refresh_agy_mcp(harness_root);
             let mut c = build_cli_command("agy");
             for d in workspace_dirs(&clean_root, harness_root) {
                 c.args(["--add-dir", &d]);
@@ -3346,6 +3402,7 @@ async fn run_stream_once(
             c
         }
         "agy" => {
+            refresh_agy_mcp(harness_root);
             let mut c = build_cli_command("agy");
             if let Some(sid) = resume_session_id {
                 c.args(["--conversation", sid]);
@@ -3713,6 +3770,30 @@ mod tests {
         assert!(turn.output.contains("BANANA"), "reply ignored the steer: {}", turn.output);
         assert!(!steer_agent(&proj, "after the end").await, "finished runs must refuse steering");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn agy_connection_is_read_from_the_file_agy_mcp_add_writes() {
+        let home = std::env::temp_dir().join(format!("vh-agy-mcp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let cfg = home.join(".gemini").join("config").join("mcp_config.json");
+        std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+        let bin = home.join("zeiko-mcp.exe");
+        std::fs::write(&bin, "").unwrap();
+        let write = |entry: serde_json::Value| {
+            std::fs::write(&cfg, serde_json::json!({ "mcpServers": entry }).to_string()).unwrap();
+        };
+
+        assert!(!agy_zeiko_connected(&home));
+        write(serde_json::json!({ "cutroom": { "command": bin } }));
+        assert!(!agy_zeiko_connected(&home));
+        write(serde_json::json!({ "zeiko": { "command": bin, "disabled": false } }));
+        assert!(agy_zeiko_connected(&home));
+        write(serde_json::json!({ "zeiko": { "command": bin, "disabled": true } }));
+        assert!(!agy_zeiko_connected(&home));
+        write(serde_json::json!({ "zeiko": { "command": home.join("gone.exe") } }));
+        assert!(!agy_zeiko_connected(&home));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

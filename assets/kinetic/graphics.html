@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Zeiko graphics</title>
+<!--
+  Ready-made graphics for the `graphic` op. The op injects a JSON spec below and copies
+  assets/fonts/stack into ./fonts. Deterministic: every pixel is a function of the frame passed to
+  window.__VH_SEEK__(frame). Open the file on its own to see the demo.
+
+  spec = { width, height, fps, duration_ms, graphic: {
+    kind, theme: "clean" | "dark" | "glass" | "paper" | "neon", accent: "#RRGGBB",
+    x, y (centre of the graphic, fractions of the frame), scale,
+    ...the kind's own fields:
+    counter       { from, to, decimals, prefix, suffix, label }
+    chat          { title, messages: [{ from: "me" | "them", text }] }
+    notification  { app, icon, title, text }
+    checklist     { title, items: ["text" | { text, ok: false }] }
+    compare       { left: { title, items }, right: { title, items } }
+    bars          { title, items: [{ label, value, highlight: true }], prefix, suffix }
+    quote         { text, by }
+    lower-third   { name, role }
+    terminal      { title, lines: ["$ command", "output"] }
+    steps         { title, items: ["text"] }
+    end-card      { title, text, button }
+  } }
+-->
+<style>
+  @font-face { font-family: "Body"; src: url("fonts/InterDisplay-Medium.ttf"); }
+  @font-face { font-family: "Strong"; src: url("fonts/InterDisplay-SemiBold.ttf"); }
+  @font-face { font-family: "Heavy"; src: url("fonts/InterDisplay-Black.ttf"); }
+  @font-face { font-family: "Serif"; src: url("fonts/InstrumentSerif-Regular.ttf"); }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: transparent; overflow: hidden; }
+  #stage { position: relative; overflow: hidden; font-family: "Body", system-ui, sans-serif; }
+  #g { position: absolute; transform-origin: 50% 50%; color: var(--ink); font-size: calc(var(--base) * var(--u)); line-height: 1.3; }
+  .card { background: var(--card); border: var(--edge); border-radius: calc(var(--round) * var(--u)); box-shadow: var(--shadow); padding: calc(38px * var(--u)); }
+  .title { font-family: "Strong"; font-size: 1.18em; line-height: 1.2; margin-bottom: 0.8em; }
+  .soft { color: var(--soft); }
+  .title.paper { font-size: 1.5em; }
+  .paper { font-family: "Serif"; }
+  .row { display: flex; align-items: center; gap: 0.7em; }
+  .row + .row { margin-top: 0.72em; }
+  .mark { flex: none; width: 1.35em; height: 1.35em; border-radius: 50%; display: grid; place-items: center; background: var(--accent); }
+  .mark svg { width: 62%; height: 62%; fill: none; stroke: var(--on-accent); stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; }
+  .mark.no { background: var(--track); } .mark.no svg { stroke: var(--soft); }
+  .num { font-family: "Strong"; font-size: 0.72em; color: var(--on-accent); }
+  .counter { text-align: center; }
+  .counter .value { font-family: "Heavy"; font-size: 5.2em; line-height: 1; letter-spacing: -0.045em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .counter .label { font-family: "Strong"; font-size: 1.2em; margin-top: 0.45em; }
+  .bare { text-shadow: 0 0.06em 0.5em rgba(0,0,0,0.45); }
+  .chat { padding: 0; overflow: hidden; }
+  .chat .head { font-family: "Strong"; padding: 0.85em 1.1em; border-bottom: 1px solid var(--track); display: flex; align-items: center; gap: 0.6em; }
+  .chat .face { width: 1.9em; height: 1.9em; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-size: 0.86em; }
+  .chat .msgs { padding: 1.1em; display: flex; flex-direction: column; gap: 0.5em; }
+  .msg { max-width: 82%; padding: 0.62em 0.95em; border-radius: 1.15em; background: var(--track); align-self: flex-start; transform-origin: 0 100%; }
+  .msg.me { align-self: flex-end; background: var(--accent); color: var(--on-accent); transform-origin: 100% 100%; }
+  .notif { display: flex; gap: 0.85em; align-items: center; padding: calc(26px * var(--u)); }
+  .notif .icon { flex: none; width: 2.7em; height: 2.7em; border-radius: 0.65em; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-family: "Heavy"; font-size: 1.05em; }
+  .notif .top { display: flex; justify-content: space-between; font-size: 0.78em; margin-bottom: 0.15em; }
+  .notif .body { flex: 1; min-width: 0; }
+  .cols { display: flex; gap: calc(22px * var(--u)); }
+  .cols > div { flex: 1; min-width: 0; }
+  .cols .win { outline: calc(4px * var(--u)) solid var(--accent); }
+  .bar { height: 0.92em; background: var(--track); border-radius: 1em; overflow: hidden; margin-top: 0.3em; }
+  .bar i { display: block; height: 100%; width: 100%; border-radius: 1em; background: var(--track-strong); transform-origin: 0 50%; }
+  .bar.top i { background: var(--accent); }
+  .barrow + .barrow { margin-top: 0.85em; }
+  .barrow .cap { display: flex; justify-content: space-between; }
+  .barrow .cap b { font-family: "Strong"; font-weight: normal; font-variant-numeric: tabular-nums; }
+  .quote .text { font-family: "Serif"; font-size: 1.95em; line-height: 1.12; letter-spacing: -0.01em; }
+  .quote .by { margin-top: 1em; }
+  .third { display: flex; align-items: stretch; gap: 0.75em; padding: calc(26px * var(--u)) calc(34px * var(--u)); }
+  .third .tick { width: calc(8px * var(--u)); border-radius: 9px; background: var(--accent); transform-origin: 50% 0; }
+  .third .name { font-family: "Strong"; font-size: 1.35em; line-height: 1.15; }
+  .term { font-family: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace; font-size: 0.86em; padding: 0; overflow: hidden; }
+  .term .head { display: flex; gap: 0.5em; align-items: center; padding: 0.8em 1em; border-bottom: 1px solid var(--track); font-size: 0.86em; }
+  .term .dot { width: 0.72em; height: 0.72em; border-radius: 50%; background: var(--track-strong); }
+  .term .lines { padding: 1.1em 1.2em 1.3em; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .term .cmd { color: var(--accent-text); }
+  .end { text-align: center; }
+  .end .big { font-family: "Heavy"; font-size: 2.3em; line-height: 1.02; letter-spacing: -0.035em; }
+  .end .sub { margin-top: 0.7em; font-size: 1.1em; }
+  .end .btn { display: inline-block; margin-top: 1.1em; padding: 0.72em 1.5em; border-radius: 3em; background: var(--accent); color: var(--on-accent); font-family: "Strong"; font-size: 1.12em; }
+</style>
+</head>
+<body>
+<div id="stage"><div id="g"></div></div>
+<script>
+const SPEC = /*__GRAPHIC_SPEC__*/null;
+const DEMO = { width: 1080, height: 1920, fps: 30, duration_ms: 4000, graphic: {
+  kind: "checklist", theme: "dark", title: "Before you post", items: ["Hook in 2 seconds", "Captions on", { text: "Logo intro", ok: false }] } };
+
+const S = SPEC || DEMO, G = S.graphic, W = S.width, H = S.height, FPS = S.fps, DUR = S.duration_ms;
+const U = Math.min(W, H) / 1080, TALL = H > W;
+const THEMES = {
+  clean: { card: "#ffffff", ink: "#15171c", soft: "#6a7080", track: "#eceef2", strong: "#c3c8d2", edge: "none", round: 34, accent: "#2563eb", shadow: "0 30px 70px rgba(12,16,28,.28)" },
+  dark: { card: "#14161c", ink: "#f4f5f7", soft: "#9aa1b0", track: "#282c36", strong: "#4a5160", edge: "1px solid #2b303b", round: 34, accent: "#f5b921", shadow: "0 30px 80px rgba(0,0,0,.5)" },
+  glass: { card: "linear-gradient(160deg, rgba(40,44,56,.80), rgba(22,25,34,.74))", ink: "#ffffff", soft: "#c6cbd8", track: "rgba(255,255,255,.16)", strong: "rgba(255,255,255,.38)", edge: "1.5px solid rgba(255,255,255,.26)", round: 44, accent: "#7dd3fc", shadow: "0 30px 70px rgba(0,0,0,.36)" },
+  paper: { card: "#f6f0e4", ink: "#2a241b", soft: "#7c705d", track: "#e6dcc8", strong: "#c4b698", edge: "none", round: 10, accent: "#c2412d", shadow: "0 18px 40px rgba(40,28,10,.34)" },
+  neon: { card: "#0b0714", ink: "#f6efff", soft: "#a996c9", track: "#251a3b", strong: "#4a3672", edge: "2px solid var(--accent)", round: 22, accent: "#ff3ea5", shadow: "0 0 60px color-mix(in srgb, var(--accent) 45%, transparent)" },
+};
+const t = THEMES[G.theme] || THEMES.clean;
+const accent = /^#[0-9a-f]{6}$/i.test(G.accent || "") ? G.accent : t.accent;
+const lum = (hex) => { const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+const root = document.documentElement.style;
+for (const [k, v] of Object.entries({ u: U, base: TALL ? "43px" : "36px", card: t.card, ink: t.ink, soft: t.soft, track: t.track, "track-strong": t.strong, edge: t.edge, round: t.round + "px", shadow: t.shadow, accent, "on-accent": lum(accent) > 0.36 ? "#111318" : "#ffffff", "accent-text": G.theme === "clean" || G.theme === "paper" || !G.theme ? (lum(accent) > 0.36 ? t.ink : accent) : (lum(accent) < 0.12 ? t.ink : accent) })) root.setProperty("--" + k, v);
+
+const el = (cls, text, tag = "div") => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = String(text); return n; };
+const add = (p, ...kids) => { kids.forEach((k) => k && p.appendChild(k)); return p; };
+const clamp = (v) => Math.min(1, Math.max(0, v));
+const out = (v) => 1 - (1 - clamp(v)) ** 4;
+const pop = (v) => { v = clamp(v); const c = 1.35; return 1 + (c + 1) * (v - 1) ** 3 + c * (v - 1) ** 2; };
+const icon = (ok) => { const m = el("mark" + (ok ? "" : " no")); m.innerHTML = ok ? '<svg viewBox="0 0 24 24"><path d="M4 12.5l5.2 5.2L20 7"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>'; return m; };
+const list = (v) => (Array.isArray(v) ? v : []);
+
+const stage = document.getElementById("stage"), g = document.getElementById("g");
+stage.style.width = W + "px"; stage.style.height = H + "px";
+const paints = []; // fn(ms), run on every frame
+const enter = (n, at, dy = 26, ms = 420) => paints.push((now) => { const p = (now - at) / ms; n.style.opacity = clamp(p * 2.2); n.style.transform = `translateY(${(1 - out(p)) * dy * U}px)`; });
+// Items arrive one after another, all of them settled by 60% of the time on screen.
+const stagger = (n, wish) => Math.min(wish, (DUR * 0.6 - 300) / Math.max(1, n));
+
+let width = TALL ? 0.8 : 0.44;
+const kinds = {
+  counter() {
+    const box = add(el("counter" + (G.theme ? " card" : " bare")), el("value"), G.label && el("label", G.label));
+    if (!G.theme) root.setProperty("--ink", "#ffffff");
+    const from = Number(G.from) || 0, to = Number(G.to) || 0, dec = Number(G.decimals) || 0, v = box.firstChild;
+    const show = (n) => `${G.prefix || ""}${n.toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec })}${G.suffix || ""}`;
+    const long = Math.max(show(from).length, show(to).length);
+    v.style.fontSize = `${Math.min(5.2, 26 / long)}em`;
+    const run = Math.min(1500, DUR * 0.5);
+    paints.push((ms) => { v.textContent = show(from + (to - from) * out((ms - 120) / run)); const k = clamp((ms - 120 - run * 0.8) / 260); v.style.transform = `scale(${1 + Math.sin(k * Math.PI) * 0.05})`; });
+    return box;
+  },
+  chat() {
+    const box = el("card chat"), msgs = el("msgs"), items = list(G.messages);
+    if (G.title) add(box, add(el("head"), el("face", G.title.trim()[0]?.toUpperCase()), el("", G.title)));
+    const gap = stagger(items.length, 850);
+    items.forEach((m, i) => { const n = el("msg" + (m.from === "me" ? " me" : ""), m.text); add(msgs, n); const at = 260 + i * gap; paints.push((ms) => { const p = (ms - at) / 300; n.style.opacity = clamp(p * 3); n.style.transform = `scale(${0.7 + 0.3 * pop(p)})`; }); });
+    return add(box, msgs);
+  },
+  notification() {
+    const top = add(el("top soft"), el("", G.app || ""), el("", "now"));
+    return add(el("card notif"), el("icon", G.icon || (G.app || G.title || "!").trim()[0]), add(el("body"), top, add(el("", G.title), null), G.text && el("soft", G.text)));
+  },
+  checklist() {
+    const box = add(el("card"), G.title && el("title", G.title)), items = list(G.items), gap = stagger(items.length, 520);
+    items.forEach((it, i) => { const o = typeof it === "string" ? { text: it } : it, ok = o.ok !== false, m = icon(ok), r = add(el("row"), m, el(ok ? "" : "soft", o.text)); add(box, r); enter(r, 200 + i * gap); paints.push((ms) => { m.style.transform = `scale(${pop((ms - 320 - i * gap) / 320)})`; }); });
+    return box;
+  },
+  steps() {
+    const box = add(el("card"), G.title && el("title", G.title)), items = list(G.items), gap = stagger(items.length, 620);
+    items.forEach((it, i) => { const r = add(el("row"), add(el("mark"), el("num", i + 1)), el("", typeof it === "string" ? it : it.text)); add(box, r); enter(r, 200 + i * gap); });
+    return box;
+  },
+  compare() {
+    width = TALL ? 0.88 : 0.6;
+    const cols = el("cols"), most = Math.max(list(G.left?.items).length, list(G.right?.items).length), gap = stagger(most, 420);
+    [[G.left, false], [G.right, true]].forEach(([side, win], c) => {
+      const box = add(el("card" + (win ? " win" : "")), el("title", side?.title || ""));
+      list(side?.items).forEach((it, i) => { const r = add(el("row"), icon(win), el(win ? "" : "soft", it)); add(box, r); enter(r, 260 + i * gap + c * 160); });
+      enter(box, c * 160); add(cols, box);
+    });
+    return cols;
+  },
+  bars() {
+    const box = add(el("card"), G.title && el("title", G.title)), items = list(G.items), max = Math.max(...items.map((i) => Number(i.value) || 0), 1e-9), gap = stagger(items.length, 260);
+    items.forEach((it, i) => {
+      const v = Number(it.value) || 0, val = el("", "", "b"), bar = add(el("bar" + ((items.some((x) => x.highlight) ? it.highlight : v === max) ? " top" : "")), el("", null, "i")), dec = Number.isInteger(v) ? 0 : 1;
+      const r = add(el("barrow"), add(el("cap"), el("", it.label), val), bar); add(box, r); enter(r, 160 + i * gap);
+      paints.push((ms) => { const p = out((ms - 260 - i * gap) / 900); bar.firstChild.style.transform = `scaleX(${Math.max(0.001, (v / max) * p)})`; val.textContent = `${G.prefix || ""}${(v * p).toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec })}${G.suffix || ""}`; });
+    });
+    return box;
+  },
+  quote() { return add(el("card quote"), el("text", `“${G.text || ""}”`), G.by && el("by soft", G.by)); },
+  "lower-third"() {
+    width = 0;
+    const tick = el("tick"); paints.push((ms) => { tick.style.transform = `scaleY(${out((ms - 160) / 420)})`; });
+    return add(el("card third"), tick, add(el(""), el("name", G.name), G.role && el("soft", G.role)));
+  },
+  terminal() {
+    const body = el("lines"), box = add(el("card term"), add(el("head soft"), el("dot"), el("dot"), el("dot"), el("", G.title || "")), body), lines = list(G.lines).map(String);
+    const budget = DUR * 0.6, chars = lines.reduce((n, l) => n + (l.startsWith("$") ? l.length : 6), 0), per = Math.min(38, budget / Math.max(1, chars));
+    let at = 260;
+    lines.forEach((l) => { const cmd = l.startsWith("$"), n = el(cmd ? "cmd" : "soft"), from = at, ghost = el("", l || " ", "span"), len = l.length; add(body, add(n, ghost)); at += (cmd ? len : 6) * per;
+      paints.push((ms) => { const k = Math.floor((ms - from) / per); if (!cmd) { n.style.opacity = k >= 0 ? 1 : 0; return; } n.innerHTML = ""; add(n, el("", l.slice(0, Math.max(0, k)), "span")); const rest = el("", l.slice(Math.max(0, k)), "span"); rest.style.opacity = 0; add(n, rest); }); });
+    return box;
+  },
+  "end-card"() {
+    const btn = G.button && el("btn", G.button);
+    if (btn) paints.push((ms) => { btn.style.transform = `scale(${0.6 + 0.4 * pop((ms - 520) / 380)})`; btn.style.opacity = clamp((ms - 520) / 120); });
+    return add(el("card end"), el("big", G.title), G.text && el("sub soft", G.text), btn);
+  },
+};
+
+add(g, (kinds[G.kind] || kinds.checklist)());
+if (G.theme === "paper") g.querySelectorAll(".title, .name, .label, .big").forEach((n) => n.classList.add("paper"));
+const HOME = { "lower-third": [TALL ? 0.5 : 0.24, TALL ? 0.68 : 0.82], notification: [0.5, TALL ? 0.2 : 0.14], "end-card": [0.5, 0.42], counter: [0.5, 0.3] };
+const [hx, hy] = HOME[G.kind] || [0.5, TALL ? 0.32 : 0.5];
+if (width) g.style.width = `${width * W}px`; else g.style.maxWidth = `${0.86 * W}px`;
+const scale = Math.min(2, Math.max(0.4, Number(G.scale) || 1));
+
+let place = [0, 0];
+function settle() {
+  // Keep the whole graphic in frame wherever it was asked to go.
+  const w = g.offsetWidth * scale, h = g.offsetHeight * scale, pad = 0.03 * Math.min(W, H);
+  const fit = (c, size, full) => (size + pad * 2 > full ? full / 2 : Math.min(full - pad - size / 2, Math.max(pad + size / 2, c)));
+  place = [fit((G.x ?? hx) * W, w, W) - g.offsetWidth / 2, fit((G.y ?? hy) * H, h, H) - g.offsetHeight / 2];
+}
+function paint(ms) {
+  paints.forEach((f) => f(ms));
+  const p = ms / 460, gone = clamp((ms - (DUR - 240)) / 220), drop = G.kind === "notification" ? -1 : 1;
+  const y = (1 - out(p)) * 60 * U * drop + gone * gone * 30 * U * drop;
+  g.style.opacity = clamp(p * 2.4) * (1 - gone);
+  g.style.transform = `translate(${place[0]}px, ${place[1] + y}px) scale(${scale * (0.94 + 0.06 * out(p))})`;
+}
+settle();
+document.fonts?.ready.then(() => { settle(); if (window.__last != null) paint(window.__last); });
+window.__VH_SEEK__ = (frame) => { settle(); window.__last = (frame / FPS) * 1000; paint(window.__last); };
+if (!window.__VH_HEADLESS__) {
+  const t0 = performance.now();
+  const loop = () => { paint((performance.now() - t0) % (DUR + 400)); requestAnimationFrame(loop); };
+  loop();
+}
+</script>
+</body>
+</html>

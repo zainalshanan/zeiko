@@ -191,17 +191,17 @@ pub fn provider_catalog() -> Vec<ProviderCapability> {
             best_for: vec!["human-handoff".into(), "nle-editing".into()],
             status: "ready".into(),
         },
-        // --- Future Extensions (Wired Contracts) ---
         ProviderCapability {
             id: "kokoro-local".into(),
             stage: "tts".into(),
             runtime: "python".into(),
             license: "Apache-2.0".into(),
             local: true,
-            description: "Future extension: local 82M neural TTS voiceover generator.".into(),
-            best_for: vec!["faceless-explainers".into()],
-            status: "future-extension".into(),
+            description: "Natural voiceover from a script on this computer (Kokoro 82M), with word timings for captions. Op: tts_kokoro.".into(),
+            best_for: vec!["faceless-explainers".into(), "voiceover".into()],
+            status: "ready".into(),
         },
+        // --- Future Extensions (Wired Contracts) ---
         ProviderCapability {
             id: "playwright-telemetry".into(),
             stage: "capture".into(),

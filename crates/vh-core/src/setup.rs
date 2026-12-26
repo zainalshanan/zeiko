@@ -4,6 +4,7 @@
 //! - FFmpeg + FFprobe: static builds (BtbN on Windows/Linux, martin-riedl.de on macOS)
 //! - Node.js: the official LTS archive from nodejs.org (SHA-256 verified)
 //! - Python: `uv` (SHA-256 verified) creates `workers/py/.venv` and downloads Python itself
+//! - Voiceover: the Kokoro voice model (SHA-256 verified by the worker) in `~/.cache/kokoro-onnx`
 //! - Headless browser: Playwright Chromium for website capture and motion graphics
 //! - AI agents (optional, the user picks): Claude Code, Antigravity CLI, Codex CLI via their official installers
 //!
@@ -33,7 +34,7 @@ pub struct SetupComponent {
     pub account_label: Option<String>,
 }
 
-pub const COMPONENT_IDS: &[&str] = &["ffmpeg", "node", "browser", "python", "claude", "agy", "codex"];
+pub const COMPONENT_IDS: &[&str] = &["ffmpeg", "node", "browser", "python", "voice", "claude", "agy", "codex"];
 
 /// AI director CLIs Zeiko can install. None is preferred: the user picks whichever plan they have.
 pub const AGENT_IDS: &[&str] = &["claude", "agy", "codex"];
@@ -157,7 +158,7 @@ fn python_ready(root: &Path) -> bool {
     }
     // Venv made by hand or by the setup script: verify once, then remember.
     let mut cmd = Command::new(&py);
-    cmd.args(["-c", "import onnx_asr, soundfile"]).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.args(["-c", "import onnx_asr, soundfile, kokoro_onnx, yt_dlp"]).stdout(Stdio::null()).stderr(Stdio::null());
     no_window(&mut cmd);
     let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
     if ok {
@@ -165,6 +166,12 @@ fn python_ready(root: &Path) -> bool {
         let _ = std::fs::write(python_marker(root), want);
     }
     ok
+}
+
+/// The Kokoro voice model, where `tts_kokoro.py` keeps it.
+fn voice_model_ready() -> bool {
+    let dir = home_dir().unwrap_or_default().join(".cache").join("kokoro-onnx");
+    ["kokoro-v1.0.onnx", "voices-v1.0.bin"].iter().all(|f| dir.join(f).is_file())
 }
 
 fn playwright_cache_dir() -> Option<PathBuf> {
@@ -220,6 +227,7 @@ pub fn status(root: &Path) -> Vec<SetupComponent> {
         .map(|v| format!("Node {v}"));
     let (browser_ok, browser_detail) = browser_state(root);
     let py_ok = python_ready(root);
+    let voice_ok = voice_model_ready();
     let agent = |id: &'static str, label: &'static str, why: &'static str| {
         let found = which::which(id).ok();
         let (signed_in, account_label) = match &found {
@@ -291,6 +299,21 @@ pub fn status(root: &Path) -> Vec<SetupComponent> {
             signed_in: None,
             account_label: None,
         },
+        SetupComponent {
+            id: "voice",
+            label: "Voiceover engine",
+            why: "Reads scripts aloud in a natural voice, on this computer (Kokoro, 340 MB)",
+            required: true,
+            ok: py_ok && voice_ok,
+            detail: match (py_ok, voice_ok) {
+                (true, true) => "Ready".into(),
+                (true, false) => "The voice model isn't downloaded yet".into(),
+                _ => "Not installed".into(),
+            },
+            installable: true,
+            signed_in: None,
+            account_label: None,
+        },
         agent("claude", "Claude Code", "AI director · uses your Claude plan"),
         agent("agy", "Antigravity CLI", "AI director · uses your Google account"),
         agent("codex", "Codex CLI", "AI director · uses your ChatGPT plan"),
@@ -341,8 +364,13 @@ pub fn install(root: &Path, ids: &[String], log: Log) -> Result<(), String> {
     if need_browser {
         step("Headless browser", &mut |log| install_browser(root, log), log);
     }
-    if wanted("python") {
+    // The voice runs in the same Python environment as transcription.
+    let need_voice = wanted("voice");
+    if wanted("python") || (need_voice && !python_ready(root)) {
         step("Transcription engine", &mut |log| install_python(root, log), log);
+    }
+    if need_voice {
+        step("Voiceover engine", &mut |log| install_voice(root, log), log);
     }
     for (id, name) in [("claude", "Claude Code"), ("agy", "Antigravity CLI"), ("codex", "Codex CLI")] {
         if wanted(id) {
@@ -663,7 +691,7 @@ fn install_python(root: &Path, log: Log) -> Result<(), String> {
         cmd.args(["venv", "--python", "3.12"]).arg(&venv);
         run_logged(&mut cmd, log)?;
     }
-    log("Installing transcription packages…".into());
+    log("Installing transcription and voice packages…".into());
     let mut cmd = Command::new(&uv);
     cmd.args(["pip", "install", "--python"])
         .arg(venv_python(root))
@@ -672,6 +700,14 @@ fn install_python(root: &Path, log: Log) -> Result<(), String> {
     run_logged(&mut cmd, log)?;
     let _ = std::fs::remove_file(python_marker(root));
     if python_ready(root) { Ok(()) } else { Err("packages installed but failed to import".into()) }
+}
+
+fn install_voice(root: &Path, log: Log) -> Result<(), String> {
+    log("Downloading the voice model (about 340 MB)…".into());
+    let mut cmd = Command::new(venv_python(root));
+    cmd.arg(root.join("workers").join("py").join("tts_kokoro.py")).arg("--prepare");
+    run_logged(&mut cmd, log)?;
+    if voice_model_ready() { Ok(()) } else { Err("the voice model didn't appear after the download".into()) }
 }
 
 /// `curl`, preferring the one that ships with the system.
@@ -817,6 +853,8 @@ mod tests {
         // No worker build in an empty folder.
         assert!(!comps.iter().find(|c| c.id == "browser").unwrap().ok);
         assert!(!comps.iter().find(|c| c.id == "python").unwrap().ok);
+        // The voice model alone isn't enough: it runs in that Python environment.
+        assert!(!comps.iter().find(|c| c.id == "voice").unwrap().ok);
         assert!(extra_path_dirs(&tmp).contains(&runtime_dir(&tmp).join("ffmpeg")));
         assert_eq!(sign_in_args_for("claude"), &["auth", "login"]);
         assert_eq!(sign_in_args_for("agy"), &["login"]);

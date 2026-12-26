@@ -175,7 +175,7 @@ fn code_mode_tools() -> Value {
         },
         {
             "name": "zeiko_execute",
-            "description": "Optional shortcuts: run a batch of Zeiko editing ops in ONE round-trip. Mix freely with direct ffmpeg/scripts/file edits whenever those give a better result. Ops: (list_project_state, set_media_role, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, audio_envelope, shot_sheets, review_takes (every take's words with times plus where the speaker looks away: use it to choose takes), check_eyeline, transcribe, subject_matte, fetch_wikimedia, fetch_stock, fetch_icon, analyze_reference, check_timeline, qa_guardrails, fetch_sfx, synth_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, stack_type, join_takes, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_storyboard, save_edit_plan, ripple_cut (remove an output-time range and pull everything after it earlier; any video, with or without a transcript), list_edit_versions, restore_edit_version, preview_frames (cheap stills of the real composite at times_ms, no audio/MP4: check before rendering), render_composite (draft:true = fast 540p preview render), add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
+            "description": "Optional shortcuts: run a batch of Zeiko editing ops in ONE round-trip. Mix freely with direct ffmpeg/scripts/file edits whenever those give a better result. Ops: (list_project_state, set_media_role, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, audio_envelope, shot_sheets, review_takes (every take's words with times plus where the speaker looks away: use it to choose takes), check_eyeline, transcribe, subject_matte, fetch_wikimedia, fetch_stock, fetch_icon, analyze_reference, fetch_reference (download a video from a TikTok/Reels/Shorts/YouTube link to study its style), make_clips (cut moments of a long recording into their own projects), graphic (ready-made chat, notification, lower-third, terminal, counter, checklist, compare, bars, quote, steps, end-card, for plain working parts only; design hero moments yourself with write_overlay_scene), enhance_video (on this computer: upscale, 60fps/slow motion, stabilize, denoise, clean_audio; task check first), check_captions (faces, app buttons, contrast, timing; runs by itself after a final render), check_timeline, qa_guardrails, fetch_sfx, synth_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, stack_type, join_takes, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_storyboard, save_edit_plan, ripple_cut (remove an output-time range and pull everything after it earlier; any video, with or without a transcript), list_edit_versions, restore_edit_version, preview_frames (cheap stills of the real composite at times_ms, no audio/MP4: check before rendering), render_composite (draft:true = fast 540p preview render), add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_dir", "actions"],
@@ -249,6 +249,11 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
                     "fetch_stock",
                     "fetch_icon",
                     "analyze_reference",
+                    "fetch_reference",
+                    "make_clips",
+                    "graphic",
+                    "enhance_video",
+                    "check_captions",
                     "check_timeline",
                     "qa_guardrails",
                     "capture_url",
@@ -271,8 +276,11 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
                     "caption_styles": ["hormozi-pop", "karaoke-read", "box-pill", "viral-bounce", "minimal-clean", "editorial-sub", "editorial-thin"],
                     "edit_energy": ["calm", "standard", "high", "max"],
                     "pacing": ["natural", "tight", "off"],
-                    "visual_effects": ["flash", "bw-punch", "shake", "whip-zoom", "vignette", "film-grain", "rgb-split", "blur-focus", "letterbox", "punch-cut"],
-                    "color_grades": ["none", "cinematic", "moody", "vibrant", "warm"],
+                    "visual_effects": ["flash", "bw-punch", "shake", "whip-zoom", "vignette", "film-grain", "rgb-split", "blur-focus", "letterbox", "punch-cut", "glitch", "vhs", "glow", "light-leak"],
+                    "color_grades": ["none", "cinematic", "moody", "vibrant", "warm", "teal-orange", "film", "faded", "noir"],
+                    "graphics": GRAPHIC_KINDS,
+                    "graphic_themes": ["clean", "dark", "glass", "paper", "neon"],
+                    "enhance_tasks": ["check", "upscale", "smooth", "stabilize", "denoise", "clean_audio"],
                     "broll_layouts": ["fullscreen", "split-top", "pip-corner", "card-top"],
                     "broll_transitions": ["fade", "slide-left", "slide-right", "slide-up"],
                     "frame_fits": ["fill", "fit-blur", "fit-dark"],
@@ -435,6 +443,11 @@ fn op_progress_label(op: &str) -> &'static str {
         "fetch_sfx" | "fetch_stock" | "fetch_wikimedia" | "fetch_icon" => "Downloading media",
         "check_eyeline" => "Checking where the speaker looks away",
         "review_takes" => "Listening to and watching each take",
+        "fetch_reference" => "Fetching the reference video",
+        "make_clips" => "Cutting clips",
+        "graphic" => "Rendering graphics",
+        "enhance_video" => "Enhancing on this computer",
+        "check_captions" => "Checking the captions",
         "analyze_reference" | "shot_sheets" => "Studying the footage",
         _ => "Working",
     }
@@ -2769,7 +2782,98 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             let mut out = serde_json::to_value(res)?;
             out["draft"] = json!(plan.draft);
             add_render_warnings(&mut out, dir, snap.transcript.as_ref(), &plan);
+            // Finals are checked every time; a draft only when asked, to keep it quick.
+            let wanted = args.get("check_captions").and_then(|v| v.as_bool()).unwrap_or(!plan.draft);
+            if wanted {
+                let video = PathBuf::from(out["output_path"].as_str().unwrap_or_default());
+                // The video is finished either way, so a failed check is reported and nothing more.
+                match vh_core::caption_check::check_captions(dir, &harness_root, &snap.config, &snap.brand, snap.transcript.as_ref(), &plan, &video).await {
+                    Ok(Some(report)) => out["caption_check"] = report,
+                    Ok(None) => {}
+                    Err(e) => out["caption_check"] = json!({ "ok": false, "error": e.to_string() }),
+                }
+            }
             Ok(out)
+        }
+        "fetch_reference" => {
+            let url = args["url"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("fetch_reference needs 'url': a link to the video"))?;
+            let mut py_args = vec![
+                "--url".to_string(), url.to_string(),
+                "--raw-dir".into(), strip_win_prefix(&abs_dir.join("raw")),
+                "--qa-dir".into(), strip_win_prefix(&abs_dir.join("qa")),
+            ];
+            if let Some(name) = args["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                py_args.push(format!("--name={name}"));
+            }
+            if let Some(sec) = args["max_sec"].as_u64() {
+                py_args.extend(["--max-sec".into(), sec.to_string()]);
+            }
+            let mut out = run_python_json_script(&harness_root, "fetch_reference.py", &py_args, Some(&abs_dir)).await?;
+            if let Some(file) = out["file"].as_str().map(|f| f.trim_start_matches("raw/").to_string()) {
+                vh_core::media_roles::set_role(&abs_dir, &file, "reference")?;
+                out["role"] = json!("reference");
+                out["next"] = json!("Look at opening_sheet and contact_sheet, then follow the `copy-style` skill. Never cut this file into the video.");
+            }
+            Ok(out)
+        }
+        "enhance_video" => {
+            let task = args["task"].as_str().unwrap_or("check").to_string();
+            let mut py_args = vec!["--task".to_string(), task.clone(), "--project-dir".into(), strip_win_prefix(&abs_dir)];
+            if task != "check" {
+                let file = args["file"].as_str().or_else(|| args["input"].as_str())
+                    .ok_or_else(|| anyhow::anyhow!("enhance_video needs 'file' (e.g. raw/clip.mp4 or renders/final.mp4)"))?;
+                let src = resolve_project_or_asset_path(&abs_dir, &harness_root, file, &["raw", "renders"], false);
+                py_args.extend(["--input".into(), strip_win_prefix(&src)]);
+            }
+            for (key, flag) in [("to", "--to"), ("look", "--look"), ("strength", "--strength")] {
+                if let Some(v) = args[key].as_str() {
+                    py_args.extend([flag.into(), v.to_string()]);
+                }
+            }
+            if let Some(n) = args["slow"].as_u64() {
+                py_args.extend(["--slow".into(), n.to_string()]);
+            }
+            if let Some(m) = args["max_minutes"].as_f64() {
+                py_args.extend(["--max-minutes".into(), m.to_string()]);
+            }
+            if args["accept_slow"].as_bool().unwrap_or(false) {
+                py_args.push("--accept-slow".into());
+            }
+            let mut out = run_python_json_script(&harness_root, "enhance_video.py", &py_args, Some(&abs_dir)).await?;
+            if let Some(made) = out["file"].as_str().map(PathBuf::from) {
+                let name = made.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+                let folder = made.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or_default().to_string();
+                if folder == "raw" {
+                    // The better copy is for the same job as the file it came from.
+                    let from = args["file"].as_str().or_else(|| args["input"].as_str()).unwrap_or_default();
+                    let from = Path::new(from).file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                    if let Some(role) = vh_core::media_roles::load(&abs_dir).get(from) {
+                        vh_core::media_roles::set_role(&abs_dir, &name, role)?;
+                    }
+                }
+                out["file"] = json!(format!("{folder}/{name}"));
+            }
+            Ok(out)
+        }
+        "make_clips" => make_clips(&abs_dir, &harness_root, &args).await,
+        "graphic" => render_graphics(&abs_dir, &harness_root, &args).await,
+        "check_captions" => {
+            let snap = load_project(dir)?;
+            let mut overrides = args.clone();
+            let file = match overrides.as_object_mut().and_then(|o| o.remove("file")) {
+                Some(f) => f.as_str().map(String::from),
+                None => newest_final(dir),
+            }
+            .ok_or_else(|| anyhow::anyhow!("Nothing rendered yet: pass 'file' or run render_composite first"))?;
+            let video = resolve_project_or_asset_path(&abs_dir, &harness_root, &file, &["renders"], true);
+            if !video.is_file() {
+                anyhow::bail!("{file} not found");
+            }
+            let plan = merge_plan_with_saved(dir, &overrides)?;
+            vh_core::caption_check::check_captions(dir, &harness_root, &snap.config, &snap.brand, snap.transcript.as_ref(), &plan, &video)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("This edit has no burned-in captions to check"))
         }
         "qa" => {
             let snap = load_project(dir)?;
@@ -2819,9 +2923,210 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
     }
 }
 
-/// Content-addressed Playwright scene render: skips re-rendering unchanged scenes on disk so
-/// multi-scene builds survive interruptions, token limits, and single-beat tweaks.
-#[allow(clippy::too_many_arguments)]
+/// Copy `assets/fonts/stack` next to a scene so its page can load the fonts offline.
+fn copy_scene_fonts(harness_root: &Path, scene_dir: &Path) -> Result<()> {
+    let dst = scene_dir.join("fonts");
+    fs::create_dir_all(&dst)?;
+    for ent in fs::read_dir(harness_root.join("assets").join("fonts").join("stack"))?.flatten() {
+        let src = ent.path();
+        let to = dst.join(ent.file_name());
+        if src.extension().is_some_and(|e| e.eq_ignore_ascii_case("ttf")) && !to.exists() {
+            fs::copy(&src, &to)?;
+        }
+    }
+    Ok(())
+}
+
+const GRAPHIC_KINDS: &[&str] = &[
+    "counter", "chat", "notification", "checklist", "compare", "bars", "quote", "lower-third", "terminal", "steps", "end-card",
+];
+
+/// `graphic`: ready-made animated graphics (chats, name tags and other plain parts) from `assets/kinetic/graphics.html`, rendered to alpha
+/// clips and placed in the edit plan.
+async fn render_graphics(abs_dir: &Path, harness_root: &Path, args: &Value) -> Result<Value> {
+    let items = args["graphics"].as_array().cloned().unwrap_or_else(|| vec![args.clone()]);
+    let mut ids = std::collections::HashSet::new();
+    for (i, g) in items.iter().enumerate() {
+        let kind = g["kind"].as_str().unwrap_or_default();
+        if !GRAPHIC_KINDS.contains(&kind) {
+            anyhow::bail!("graphic {}: 'kind' must be one of {}", i + 1, GRAPHIC_KINDS.join(", "));
+        }
+        let (start, end) = (g["start_ms"].as_u64().unwrap_or(0), g["end_ms"].as_u64().unwrap_or(0));
+        if end < start + 800 {
+            anyhow::bail!("graphic {}: end_ms must be at least 800 after start_ms, or nobody can read it", i + 1);
+        }
+        if !ids.insert(graphic_id(g, i)) {
+            anyhow::bail!("graphic {}: 'id' is used twice", i + 1);
+        }
+    }
+    let plan = MasterRenderRequest::load_edit_plan(abs_dir);
+    let aspect = plan.as_ref().map(|p| p.aspect_ratio.as_str()).unwrap_or("9:16");
+    let (w, h) = match aspect {
+        "16:9" => (1920, 1080),
+        "1:1" => (1080, 1080),
+        "4:5" => (1080, 1350),
+        _ => (1080, 1920),
+    };
+    let (width, height) = (args["width"].as_u64().unwrap_or(w), args["height"].as_u64().unwrap_or(h));
+    let fps = args["fps"].as_u64().unwrap_or(30);
+    let template = fs::read_to_string(harness_root.join("assets").join("kinetic").join("graphics.html"))?;
+
+    let mut overlays = Vec::new();
+    let mut muted = Vec::new();
+    let mut made = Vec::new();
+    for (i, g) in items.iter().enumerate() {
+        vh_core::progress::report(abs_dir, "graphic", "Rendering graphic", (i + 1) as u32, items.len() as u32);
+        let id = graphic_id(g, i);
+        let (start, end) = (g["start_ms"].as_u64().unwrap_or(0), g["end_ms"].as_u64().unwrap_or(0));
+        let scene_id = format!("gfx_{id}");
+        let scene_dir = abs_dir.join("scenes").join(&scene_id);
+        copy_scene_fonts(harness_root, &scene_dir)?;
+        let spec = json!({ "width": width, "height": height, "fps": fps, "duration_ms": end - start, "graphic": g });
+        // Escape `</` so text can never close the <script> tag.
+        let html = template.replace("/*__GRAPHIC_SPEC__*/null", &serde_json::to_string(&spec)?.replace("</", "<\\/"));
+        let html_abs = scene_dir.join("index.html");
+        fs::write(&html_abs, &html)?;
+        let force = args["force"].as_bool().unwrap_or(false);
+        let res = render_scene_video_cached(abs_dir, harness_root, &scene_id, &html_abs, &html, width, height, fps, end - start, true, force).await?;
+        let clip = res["artifact_path"].as_str().map(String::from).unwrap_or_else(|| format!("scenes/{scene_id}_rendered.mov"));
+        overlays.push(json!({ "clip_path": clip, "start_ms": start, "end_ms": end }));
+        if g["mute_captions"].as_bool().unwrap_or(false) {
+            muted.push(json!({ "start_ms": start, "end_ms": end }));
+        }
+        made.push(json!({ "id": id, "clip_path": clip, "start_ms": start, "end_ms": end }));
+    }
+
+    let Some(mut plan) = plan.filter(|_| args["apply"].as_bool().unwrap_or(true)) else {
+        return Ok(json!({ "graphics": made, "motion_overlays": overlays, "caption_suppress_ranges": muted,
+            "next": "Add these to edit_plan.json, then preview_frames." }));
+    };
+    let clips: Vec<&str> = made.iter().filter_map(|m| m["clip_path"].as_str()).collect();
+    let old: Vec<(u64, u64)> = plan.motion_overlays.iter().filter(|o| clips.contains(&o.clip_path.as_str())).map(|o| (o.start_ms, o.end_ms)).collect();
+    plan.motion_overlays.retain(|o| !clips.contains(&o.clip_path.as_str()));
+    plan.caption_suppress_ranges.retain(|r| !old.contains(&(r.start_ms, r.end_ms)));
+    plan.motion_overlays.extend(serde_json::from_value::<Vec<vh_core::compositor::MotionOverlayPlacement>>(json!(overlays))?);
+    plan.caption_suppress_ranges.extend(serde_json::from_value::<Vec<vh_core::compositor::CaptionSuppressRange>>(json!(muted))?);
+    let version = snapshot_edit_plan_version(abs_dir, &plan, Some("graphic"))?;
+    plan.save_edit_plan(abs_dir)?;
+    let snap = load_project(abs_dir).ok();
+    vh_core::compositor::record_picture_lock(abs_dir, snap.as_ref().and_then(|s| s.transcript.as_ref()), &plan);
+    let times: Vec<u64> = made.iter().map(|m| (m["start_ms"].as_u64().unwrap_or(0) + 2 * m["end_ms"].as_u64().unwrap_or(0)) / 3).collect();
+    Ok(json!({ "applied_to": "edit_plan.json", "version": version, "graphics": made,
+        "review": vh_core::compositor::ready_made_graphics_note(&plan),
+        "restyle": "Each one is plain HTML in scenes/gfx_<id>/index.html: rewrite it and call render_scene_video to make it this video's own.",
+        "next": { "op": "preview_frames", "args": { "times_ms": times } } }))
+}
+
+/// File-safe name of one graphic: its `id`, or its place in the list.
+fn graphic_id(g: &Value, index: usize) -> String {
+    let id: String = g["id"].as_str().unwrap_or_default().chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).take(40).collect();
+    if id.is_empty() { format!("{}", index + 1) } else { id }
+}
+
+/// `make_clips`: turn moments of a long recording into their own projects, each with its footage,
+/// its part of the transcript and a starting edit plan.
+async fn make_clips(abs_dir: &Path, harness_root: &Path, args: &Value) -> Result<Value> {
+    let clips = args["clips"].as_array().filter(|a| !a.is_empty()).ok_or_else(|| {
+        anyhow::anyhow!("make_clips needs 'clips': [{{ \"name\": \"pricing-mistake\", \"start_ms\": 61000, \"end_ms\": 98000 }}] in the time of the long recording")
+    })?;
+    let transcript = load_project(abs_dir)?.transcript
+        .ok_or_else(|| anyhow::anyhow!("Transcribe the long recording first (`transcribe`), so clips start and end between words"))?;
+    let plan = MasterRenderRequest::load_edit_plan(abs_dir);
+    let file = args["file"].as_str().map(String::from)
+        .or_else(|| plan.as_ref().map(|p| p.source_file.clone()))
+        .or_else(|| Path::new(&transcript.source_media).file_name().and_then(|n| n.to_str()).map(String::from))
+        .ok_or_else(|| anyhow::anyhow!("Say which recording to use with 'file'"))?;
+    let src = resolve_project_or_asset_path(abs_dir, harness_root, &file, &["raw"], false);
+    if !src.is_file() {
+        anyhow::bail!("Recording not found: {file}");
+    }
+    let heard = Path::new(&transcript.source_media).file_name();
+    if heard.is_some() && heard != src.file_name() {
+        anyhow::bail!("words.json belongs to {}, not {file}: run `transcribe` on {file} first", transcript.source_media);
+    }
+    let length = vh_core::compositor::media_duration_ms(&src).await.unwrap_or(transcript.duration_ms);
+    let home = abs_dir.parent().ok_or_else(|| anyhow::anyhow!("The project has no parent folder"))?;
+    let base = abs_dir.file_name().and_then(|n| n.to_str()).unwrap_or("video").to_string();
+
+    // Settle every clip before making any, so a bad one doesn't leave half a set behind.
+    let mut jobs = Vec::new();
+    for (i, c) in clips.iter().enumerate() {
+        let (Some(from), Some(to)) = (c["start_ms"].as_u64(), c["end_ms"].as_u64()) else {
+            anyhow::bail!("clip {}: start_ms and end_ms are needed", i + 1);
+        };
+        let slug: String = c["name"].as_str().unwrap_or_default().to_lowercase()
+            .split(|ch: char| !ch.is_ascii_alphanumeric()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
+        let slug = if slug.is_empty() { format!("clip-{}", i + 1) } else { slug.chars().take(40).collect() };
+        let name = format!("{base}-{slug}");
+        let dir = home.join(&name);
+        if dir.exists() || jobs.iter().any(|(n, ..): &(String, PathBuf, u64, u64, Vec<vh_core::transcript::WordToken>, (bool, bool))| *n == name) {
+            anyhow::bail!("clip {}: a project called {name} already exists; pick another name", i + 1);
+        }
+        let mut words: Vec<_> = transcript.words.iter().filter(|w| (w.start_ms + w.end_ms) / 2 >= from && (w.start_ms + w.end_ms) / 2 < to).cloned().collect();
+        let (Some(first), Some(last)) = (words.first().cloned(), words.last().cloned()) else {
+            anyhow::bail!("clip {}: nobody speaks between {from} and {to} ms", i + 1);
+        };
+        // A little air around the words, without reaching into the ones left out.
+        let before = transcript.words.iter().filter(|w| w.end_ms <= first.start_ms).map(|w| w.end_ms).max().unwrap_or(0);
+        let after = transcript.words.iter().filter(|w| w.start_ms >= last.end_ms).map(|w| w.start_ms).min().unwrap_or(length);
+        let start = first.start_ms.saturating_sub(150).max(before);
+        let end = (last.end_ms + 300).min(after).min(length.max(last.end_ms));
+        for (n, w) in words.iter_mut().enumerate() {
+            w.id = format!("w{:04}", n + 1);
+            w.start_ms = w.start_ms.saturating_sub(start);
+            w.end_ms -= start.min(w.end_ms);
+        }
+        let ends_line = |t: &str| t.trim_end_matches(['"', '\'', ')']).ends_with(['.', '?', '!', '…']);
+        let previous = transcript.words.iter().rfind(|w| !w.cut && w.end_ms <= first.start_ms);
+        let mid = (previous.is_some_and(|w| !ends_line(&w.text)), !ends_line(&last.text));
+        jobs.push((name, dir, start, end, words, mid));
+    }
+
+    let total = jobs.len();
+    let mut made = Vec::new();
+    for (i, (name, dir, start, end, words, mid)) in jobs.into_iter().enumerate() {
+        vh_core::progress::report(abs_dir, "make_clips", "Cutting clip", (i + 1) as u32, total as u32);
+        vh_core::project::init_project(&dir, &name)?;
+        let out = dir.join("raw").join("aroll.mp4");
+        let res = tokio::process::Command::new("ffmpeg")
+            .args(["-y", "-v", "error", "-ss", &format!("{:.3}", start as f64 / 1000.0), "-t", &format!("{:.3}", (end - start) as f64 / 1000.0), "-i"])
+            .arg(strip_win_prefix(&src))
+            .args(["-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
+            .arg(strip_win_prefix(&out))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await?;
+        if !res.status.success() {
+            anyhow::bail!("Cutting {name} failed: {}", String::from_utf8_lossy(&res.stderr).trim());
+        }
+        let text = words.iter().filter(|w| !w.cut).map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        let mut t = transcript.clone();
+        t.source_media = strip_win_prefix(&out);
+        t.duration_ms = end - start;
+        t.silences = transcript.silences.iter().filter(|s| s.start_ms >= start && s.end_ms <= end).cloned()
+            .map(|mut s| { s.start_ms -= start; s.end_ms -= start; s }).collect();
+        t.words = words;
+        fs::write(dir.join("words.json"), serde_json::to_string_pretty(&t)?)?;
+        vh_core::media_roles::set_role(&dir, "aroll.mp4", "a-roll")?;
+
+        // The look carries over; anything placed in time belongs to the long edit and doesn't.
+        let mut start_plan = json!({ "source_file": "aroll.mp4", "aspect_ratio": args["aspect_ratio"].as_str().unwrap_or("9:16") });
+        if let Some(p) = &plan {
+            let p = serde_json::to_value(p)?;
+            for key in ["caption_style", "color_grade", "energy", "pacing", "music_file", "music_volume", "focus_x", "flip_horizontal"] {
+                if !p[key].is_null() {
+                    start_plan[key] = p[key].clone();
+                }
+            }
+        }
+        serde_json::from_value::<MasterRenderRequest>(start_plan)?.save_edit_plan(&dir)?;
+        made.push(json!({ "project": name, "project_dir": strip_win_prefix(&dir), "seconds": (end - start) as f64 / 1000.0,
+            "opens_with": text.chars().take(90).collect::<String>(), "starts_mid_sentence": mid.0, "ends_mid_sentence": mid.1 }));
+    }
+    Ok(json!({ "clips": made, "next": "Edit each project on its own: pass its project_dir to zeiko_execute. See the `repurpose` skill." }))
+}
+
 /// Problems the renderer works around silently: stale timings and clips it couldn't find.
 fn add_render_warnings(out: &mut Value, dir: &Path, transcript: Option<&vh_core::transcript::Transcript>, plan: &MasterRenderRequest) {
     let warnings: Vec<String> = vh_core::compositor::picture_lock_warning(dir, transcript, plan)
@@ -2998,6 +3303,9 @@ fn card_timing(card: &Value, dur_ms: u64) -> (f64, u64, u64) {
     (hero, landed.min(leaves), leaves)
 }
 
+/// Content-addressed Playwright scene render: skips re-rendering unchanged scenes on disk so
+/// multi-scene builds survive interruptions, token limits, and single-beat tweaks.
+#[allow(clippy::too_many_arguments)]
 async fn render_scene_video_cached(
     abs_dir: &Path,
     harness_root: &Path,
@@ -3232,6 +3540,11 @@ mod tests {
             "fetch_stock",
             "fetch_icon",
             "analyze_reference",
+            "fetch_reference",
+            "make_clips",
+            "graphic",
+            "enhance_video",
+            "check_captions",
             "audio_envelope",
             "check_timeline",
             "synth_sfx",

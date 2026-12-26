@@ -350,7 +350,12 @@ impl Transcript {
         };
         let margin_x = ((width as f64) * 0.075).round() as u32; // generous safe left/right margins
         let safe_width = (width as f64) - (margin_x as f64 * 2.0);
-        let pos_y_ratio = caption_y.map(|y| y.clamp(0.08, 0.95)).unwrap_or(pos_y_ratio);
+        // On a phone the app's own text and buttons cover the bottom, so no style starts below them.
+        let floor = match brand.safe_zones.get("9:16") {
+            Some(zone) if height as f64 > width as f64 * 1.5 => 1.0 - zone.bottom,
+            _ => 1.0,
+        };
+        let pos_y_ratio = caption_y.map(|y| y.clamp(0.08, 0.95)).unwrap_or(pos_y_ratio.min(floor));
         let margin_v = ((1.0 - pos_y_ratio) * height as f64).round() as u32;
         let font_name = if is_thin {
             // Shipped in assets/fonts/stack (compositor passes it to libass via fontsdir)

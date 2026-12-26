@@ -14,8 +14,8 @@ VideoHarness is an agent-native, local-first video production harness powered by
    - `storyboard.json` — visual beats anchored to `word_id`s, with per-scene `animator` selection
    - `timeline.json` — canonical non-destructive multi-track IR (exports to FFmpeg filtergraphs or OTIO/FCPXML)
    - `.vh-cache/` — SHA-256 content-addressed cache so re-runs never re-transcribe or re-burn API credits
-3. **Subtitles First, TTS Later**
-   v1 focuses on **extracting word-level subtitles & editing existing recordings** (`parakeet-onnx`, `whisperx`, `deepgram`, `srt-import`). The `tts` provider slot is defined in config and worker contracts so voice generation (`kokoro-local`, `qwen3-tts`, `elevenlabs`) drops in cleanly in v2.
+3. **Words First**
+   Every edit hangs off **word-level timings** (`parakeet-onnx`, `whisperx`, `deepgram`, `srt-import`). Local voiceover (`kokoro-local`) returns the same timings for the script it reads, so faceless and recorded videos share one pipeline.
 4. **Screen Capture Deferred, Interface Reserved**
    `capture` (`playwright-telemetry`, `screenforge`, `cap`) is reserved as an optional ingest adapter for Phase 2 without changing any downstream contracts.
 5. **Native App Path (Windows & macOS — T3 Code Style)**

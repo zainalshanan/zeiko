@@ -201,11 +201,11 @@ const AiSection: React.FC<SettingsViewProps> = (props) => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ agent: agentId }),
       });
-      const data = await r.json().catch(() => ({}));
+      const body = await r.text(); // Errors come back as plain text.
       if (!r.ok) {
-        onNotify(typeof data === "string" ? data : data?.message || `Failed to register Zeiko MCP (HTTP ${r.status})`);
+        onNotify(body || `Couldn't connect Zeiko (HTTP ${r.status})`);
       } else {
-        onNotify(data?.message || "Connected Zeiko MCP");
+        onNotify(JSON.parse(body)?.message || "Connected Zeiko's tools");
         await onRecheck();
       }
     } catch (e) {
