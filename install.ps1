@@ -1,8 +1,5 @@
 # Zeiko one-line installer (Windows): downloads the code to %USERPROFILE%\Zeiko-src and runs setup.
-#   Private repo (GitHub CLI signed in):
-#     gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/zeiko/contents/install.ps1 | Out-String | iex
-#   Public repo:
-#     irm https://raw.githubusercontent.com/zainalshanan/zeiko/master/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/zainalshanan/zeiko/master/install.ps1 | iex
 # Set ZEIKO_SRC to choose another folder, ZEIKO_BRANCH to install another branch.
 # Runs in its own scope so piping it into iex doesn't change settings in your PowerShell session.
 & {
@@ -39,7 +36,7 @@
     if (-not (Run 'gh' @('repo', 'clone', $Repo, $Dest, '--', '--branch', $Branch))) { throw "Couldn't download the code with gh." }
   } elseif (Has 'git') {
     Say "Downloading Zeiko to $Dest"
-    if (-not (Run 'git' @('clone', '--branch', $Branch, "https://github.com/$Repo.git", $Dest))) { throw "Couldn't download the code. If the repo is private, sign in with 'gh auth login' first, or download the ZIP from GitHub and double-click Setup.cmd inside it." }
+    if (-not (Run 'git' @('clone', '--branch', $Branch, "https://github.com/$Repo.git", $Dest))) { throw "Couldn't download the code. Check your connection, or download the ZIP from GitHub and double-click Setup.cmd inside it." }
   } else {
     Say "Downloading Zeiko to $Dest (ZIP)"
     $zip = Join-Path $env:TEMP 'zeiko-src.zip'

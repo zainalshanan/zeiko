@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 # Zeiko one-line installer (macOS / Linux): downloads the code to ~/Zeiko-src and runs setup.
-#   Private repo (GitHub CLI signed in):
-#     gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/zeiko/contents/install.sh | bash
-#   Public repo:
-#     curl -fsSL https://raw.githubusercontent.com/zainalshanan/zeiko/master/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/zainalshanan/zeiko/master/install.sh | bash
 # Set ZEIKO_SRC to choose another folder, ZEIKO_BRANCH to install another branch.
 set -euo pipefail
 REPO="zainalshanan/zeiko"
@@ -28,7 +25,7 @@ elif command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
   gh repo clone "$REPO" "$DEST" -- --branch "$BRANCH"
 else
   say "Downloading Zeiko to $DEST"
-  git clone --branch "$BRANCH" "https://github.com/$REPO.git" "$DEST" || die "Couldn't download the code. If the repo is private, sign in with 'gh auth login' first, or download the ZIP from GitHub and run Setup.command inside it."
+  git clone --branch "$BRANCH" "https://github.com/$REPO.git" "$DEST" || die "Couldn't download the code. Check your connection, or download the ZIP from GitHub and run Setup.command inside it."
 fi
 
 exec bash "$DEST/scripts/setup.sh"

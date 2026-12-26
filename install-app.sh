@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Zeiko Studio: install the ready-made app on macOS (no build tools needed).
 #
-#   gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/zeiko/contents/install-app.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/zainalshanan/zeiko/master/install-app.sh | bash
 #
 # Downloads the latest .dmg for this Mac (Apple Silicon or Intel) from GitHub
 # Releases, copies Zeiko Studio into Applications and opens it. Files
@@ -53,7 +53,7 @@ else
       || die "Could not download the installer. Check that a release has been published and that you have access to the repo."
   else
     API_JSON="$(curl -fsSL -H 'User-Agent: zeiko-installer' "https://api.github.com/repos/$REPO/releases/latest")" \
-      || die "Could not reach the release. If the repo is private, install the GitHub CLI and sign in first: brew install gh && gh auth login"
+      || die "Could not reach the release. Check your connection, or download the installer from https://github.com/zainalshanan/zeiko/releases/latest"
     SUFFIX="${PATTERN#\*}"
     URL="$(printf '%s' "$API_JSON" | grep -o '"browser_download_url": *"[^"]*"' | sed 's/.*"\(http[^"]*\)"/\1/' | grep -- "$SUFFIX\$" | head -n1)"
     [ -n "$URL" ] || die "The latest release has no $CHIP installer."

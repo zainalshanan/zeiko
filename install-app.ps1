@@ -1,6 +1,6 @@
 # Zeiko Studio: install the ready-made app on Windows (no build tools needed).
 #
-#   gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/zeiko/contents/install-app.ps1 | Out-String | iex
+#   irm https://raw.githubusercontent.com/zainalshanan/zeiko/master/install-app.ps1 | iex
 #
 # Downloads the latest Windows installer from GitHub Releases, installs it for
 # the current user (no admin prompt) and opens Zeiko. Downloading it this way
@@ -57,7 +57,7 @@
           try {
             $rel = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ 'User-Agent' = 'zeiko-installer' }
           } catch {
-            Fail "Could not reach the release. If the repo is private, install the GitHub CLI and sign in first: winget install GitHub.cli; gh auth login"
+            Fail "Could not reach the release. Check your connection, or download the installer from https://github.com/zainalshanan/zeiko/releases/latest"
           }
           $asset = $rel.assets | Where-Object { $_.name -like $Pattern } | Select-Object -First 1
           if (-not $asset) { Fail 'The latest release has no Windows installer.' }

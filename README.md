@@ -28,8 +28,11 @@ Zeiko pairs a full video editor with an **AI director**: the coding agent you al
 
 - **Cuts the boring parts:** filler words, retakes and long pauses, from a word-level transcript.
 - **Picks the better take:** it listens to every take and checks where you look, so lines read off a script lose to the ones said to camera.
-- **Adds captions:** animated, word-timed, in seven styles, kept clear of the action.
+- **Adds captions:** animated, word-timed, in seven styles. After each final render, Zeiko checks that they don't cover a face or an app's buttons and that they match the speech.
 - **Builds the visuals:** motion graphics, B-roll, website captures, zooms that follow the action, colour grades and effects.
+- **Copies a style you like:** paste a TikTok, Reels, Shorts or YouTube link. It studies the pacing, captions and look, then makes your video that way with your own footage.
+- **Turns one long video into many:** finds the moments that stand on their own, makes each one a project, and writes the posts to go with them.
+- **Gives you a voice:** natural AI voiceover that runs on your computer, in several languages.
 - **Mixes the sound:** music that ducks under your voice automatically, plus sound effects on the beats.
 - **Checks its own work:** it renders, looks at frames from the result, and fixes what's off before handing it back.
 
@@ -46,13 +49,23 @@ You stay in control: changes show on the timeline, you can point at any frame an
 
 Zeiko runs on **macOS 11+** (Apple Silicon or Intel) and **Windows 10/11**. Pick one option.
 
-### Option 1: Install the app (recommended, about 2 minutes)
+### Option 1: Ask your AI agent (easiest)
+
+Paste this into Claude Code, Codex, Antigravity or any AI agent that can run commands on your computer:
+
+```text
+Set up Zeiko for me: https://github.com/zainalshanan/zeiko
+```
+
+It downloads the app, installs it with the tools it needs (FFmpeg, Node.js, a headless browser, transcription and voiceover), opens it, and tells you where your projects are saved. You don't type any commands.
+
+> **AI agents:** follow [INSTALL_WITH_AI.md](INSTALL_WITH_AI.md) step by step. Default to the ready-made app; don't build from source unless the user asks.
+
+### Option 2: Install the app yourself (about 2 minutes)
 
 Nothing to build. Download it from the Releases tab, or use one command.
 
 #### Download from the Releases tab
-
-While the repo is private, sign in to GitHub with an account that has access to it, or the page shows a 404.
 
 1. Open the [latest release](https://github.com/zainalshanan/zeiko/releases/latest) (or click **Releases** on the right of the repo's home page).
 2. Under **Assets**, download the file for your computer:
@@ -75,23 +88,21 @@ The warnings appear because Zeiko isn't signed with an Apple or Microsoft develo
 
 This downloads the latest release, installs it and opens it, without the security warnings.
 
-While the repo is private, you need the [GitHub CLI](https://cli.github.com), signed in once with `gh auth login`.
-
 **Mac:** open **Terminal** and paste:
 
 ```bash
-gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/zeiko/contents/install-app.sh | bash
+curl -fsSL https://raw.githubusercontent.com/zainalshanan/zeiko/master/install-app.sh | bash
 ```
 
 **Windows:** open **PowerShell** and paste:
 
 ```powershell
-gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/zeiko/contents/install-app.ps1 | Out-String | iex
+irm https://raw.githubusercontent.com/zainalshanan/zeiko/master/install-app.ps1 | iex
 ```
 
 The app installs to **Applications** on a Mac, or the **Start menu and Desktop** on Windows. Your projects are saved in a **Zeiko** folder in your home folder.
 
-### Option 2: Build it from the source code (about 15 minutes)
+### Option 3: Build it from the source code (about 15 minutes)
 
 Use this if you want to change Zeiko or run the latest unreleased version.
 
@@ -100,7 +111,7 @@ Use this if you want to change Zeiko or run the latest unreleased version.
    - **Mac:** **`Setup.command`**. If macOS blocks it, right-click it → **Open** → **Open**.
    - **Windows:** **`Setup.cmd`**. If Windows warns you, click **More info → Run anyway**.
 
-   Setup installs what's missing (Rust, Node.js, FFmpeg, a headless browser and the transcription engine), builds Zeiko, adds it to **Applications** (Mac) or the **Start menu and Desktop** (Windows), and opens it.
+   Setup installs what's missing (Rust, Node.js, FFmpeg, a headless browser, transcription and voiceover), builds Zeiko, adds it to **Applications** (Mac) or the **Start menu and Desktop** (Windows), and opens it.
 
 Your projects are saved in the `projects` folder inside the code folder, so keep the folder where it is. If you move it, run setup again so the shortcut follows.
 
@@ -111,28 +122,15 @@ This downloads the code to `Zeiko-src` in your home folder and runs setup. Run i
 
 ```bash
 # Mac (Terminal)
-gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/zeiko/contents/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/zainalshanan/zeiko/master/install.sh | bash
 ```
 
 ```powershell
 # Windows (PowerShell)
-gh api -H "Accept: application/vnd.github.raw" repos/zainalshanan/zeiko/contents/install.ps1 | Out-String | iex
+irm https://raw.githubusercontent.com/zainalshanan/zeiko/master/install.ps1 | iex
 ```
 
 </details>
-
-### Option 3: Ask your AI agent to install it
-
-Paste this into Claude Code, Antigravity or Codex:
-
-```text
-Install Zeiko Studio on this computer. The code is at https://github.com/zainalshanan/zeiko
-(if I've already downloaded it, it's in this folder: <paste the folder path, or delete this line>).
-Read INSTALL_WITH_AI.md in the repo and follow it step by step. Tell me before anything needs my
-approval, and finish by telling me how to open Zeiko and where my projects are saved.
-```
-
-The agent follows [INSTALL_WITH_AI.md](INSTALL_WITH_AI.md). If it can't reach the private repo, download the ZIP and give it the folder path.
 
 ## Your first video
 
@@ -146,7 +144,7 @@ The first time Zeiko opens, pick the agent you already use: **Claude Code**, **A
 
 ### 2. Let Zeiko install its tools
 
-The next screen checks the programs Zeiko renders with: **FFmpeg**, **Node.js**, a **headless browser** and the **transcription engine**. Press **Install everything** if any are missing. They download into Zeiko's own folder, with no admin rights needed, and don't touch the rest of your system.
+The next screen checks the programs Zeiko renders with: **FFmpeg**, **Node.js**, a **headless browser**, the **transcription engine** and the **voiceover engine**. Press **Install everything** if any are missing. They install for you only, with no admin rights needed, and don't touch the rest of your system.
 
 <p align="center">
   <img src="docs/images/system-check.png" alt="Settings, System check: FFmpeg, Node.js, Headless browser and Transcription engine all marked Installed" width="85%">
@@ -180,7 +178,7 @@ Every project has two workspaces, **Capture** and **Studio**, plus an **Export**
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/styles.png" alt="Styles gallery with finished looks such as Apple Keynote Demo, Papercut Kinetic Collage, Hormozi Viral Short and Documentary">
-      <p><strong>Start from a finished look.</strong> Twelve styles, from keynote-style product demos and clean stacked editorial type to documentary and beat-synced montages. Pick one, blend two, or save your own. Your pick is attached to the project, and nothing starts until you add your files and send.</p>
+      <p><strong>Start from a finished look.</strong> Fifteen styles, from keynote-style product demos and clean stacked editorial type to documentary, chat stories and beat-synced montages. A style sets the direction; the director still designs the graphics for your video. Pick one, blend two, or save your own. Your pick is attached to the project, and nothing starts until you add your files and send.</p>
     </td>
   </tr>
   <tr>
@@ -195,14 +193,16 @@ Every project has two workspaces, **Capture** and **Studio**, plus an **Export**
   </tr>
 </table>
 
+**Better footage, on your own computer:** ask the director to upscale to 1080p or 4K, smooth to 60 fps or slow motion, steady a shaky shot, remove grain or clean up a noisy voice. Nothing is uploaded and your original file is kept. Upscaling and smoothing need a graphics card; the director checks yours first and tells you how long a big job will take.
+
 **Also built in:** your **brand kit** (colours, fonts, social handle and notes the director follows), a **royalty-free library** of music and sound effects (the director can fetch more on request), **OpenTimelineIO export** (in the Export window) to finish an edit in DaVinci Resolve or Premiere, **integrations** with your own MCP servers, and **any file or folder** in the chat: attach documents or a folder, or link a folder on your computer (such as a website's code) so the director can work from it in place. **Settings → Usage** shows how much of your Claude plan is left (the 5-hour and weekly limits, also shown under the director in the sidebar) and what each director run used: time, tokens and what it would cost at API prices, per day, per project and per agent.
 
 ## Updating and uninstalling
 
 | | Update | Uninstall |
 |---|---|---|
-| **Installed app** (Option 1) | Run the same install command again. Your projects aren't touched. | **Mac:** drag Zeiko Studio from Applications to the Bin. **Windows:** Settings → Apps → Zeiko Studio → Uninstall. Your projects stay in the `Zeiko` folder in your home folder until you delete it. |
-| **From source** (Option 2) | `git pull`, then run Setup again. With the one-command install, run the command again. | Delete the code folder (copy out the `projects` folder first if you want to keep your work), then the Zeiko shortcut. |
+| **Installed app** (Options 1 and 2) | Ask your agent to *"update Zeiko"* with the same link, or run the install command again. Your projects aren't touched. | **Mac:** drag Zeiko Studio from Applications to the Bin. **Windows:** Settings → Apps → Zeiko Studio → Uninstall. Your projects stay in the `Zeiko` folder in your home folder until you delete it. |
+| **From source** (Option 3) | `git pull`, then run Setup again. With the one-command install, run the command again. | Delete the code folder (copy out the `projects` folder first if you want to keep your work), then the Zeiko shortcut. |
 
 ## Troubleshooting
 
@@ -214,7 +214,7 @@ Every project has two workspaces, **Capture** and **Studio**, plus an **Export**
 | Zeiko shows old or missing projects | Another copy of Zeiko is still running in the background. Quit it (Activity Monitor or Task Manager → `zeiko`), then reopen. |
 | Rendering or captions fail | In Zeiko: **Settings → System check → Install everything**. |
 | The AI director doesn't respond | **Settings → AI director**: check that your agent shows **Installed**, then press **Sign in**. |
-| `gh: command not found` | Install the GitHub CLI: `brew install gh` (Mac) or `winget install GitHub.cli` (Windows), then run `gh auth login`. |
+| The director says it can't find Zeiko's tools (Antigravity or Codex) | **Settings → AI director → Connect Zeiko MCP**. Claude Code connects by itself. |
 | Windows setup: *"path is too long"* | Move the code folder somewhere shorter, such as `C:\Users\you\Zeiko-src`, and run setup again. |
 | Windows setup stops at Visual Studio Build Tools | Approve the admin prompt. Rust needs Microsoft's C++ build tools (a one-time install of a few GB). |
 | Mac setup stops at Command Line Tools | Click **Install** in Apple's dialog, wait for it to finish, then run setup again. |
@@ -224,7 +224,7 @@ Every project has two workspaces, **Capture** and **Studio**, plus an **Export**
 
 ### Opening an unsigned app
 
-Zeiko isn't signed with an Apple or Microsoft certificate yet. The one-command install (Option 1) avoids these steps. If you downloaded the installer in a browser:
+Zeiko isn't signed with an Apple or Microsoft certificate yet. Installing with your AI agent (Option 1) or with one command (Option 2) avoids these steps. If you downloaded the installer in a browser:
 
 - **Mac:** open the `.dmg` and drag **Zeiko Studio** to **Applications**. The first time you open it, macOS blocks it: open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** and confirm. Or run this once in Terminal:
   ```bash
@@ -243,7 +243,7 @@ pnpm test       # Rust tests + UI type-check
 pnpm bundle     # build an installer for this machine (.dmg / setup .exe)
 pnpm doctor     # show which runtime programs are installed
 
-./target/release/zeiko setup            # install missing FFmpeg / Node / browser / transcription
+./target/release/zeiko setup            # install missing FFmpeg / Node / browser / transcription / voice
 ./target/release/zeiko setup codex      # install an AI agent: claude, agy or codex
 ```
 
@@ -268,7 +268,7 @@ crates/vh-mcp      `zeiko-mcp`: stdio MCP server the AI agent uses (zeiko_search
 apps/studio        React 19 + Vite UI
 apps/desktop       Tauri v2 shell; starts the engine (installed builds copy skills/assets to ~/Zeiko)
 workers/ts         Playwright workers (motion graphics, website capture, slides)
-workers/py         transcription (Parakeet ONNX), voiceover, SFX and helper scripts
+workers/py         transcription (Parakeet), voiceover (Kokoro), caption checks, link downloads, local enhancement
 skills/            style packs and workflow skills the AI director reads
 assets/            royalty-free music and SFX, style previews, app icon
 scripts/           setup, start, dev and bundle scripts
@@ -282,3 +282,9 @@ Runtime tools are installed into `.runtime/` (or `~/Zeiko/.runtime` for the inst
 `brand.json`, `NOTES.md`, `blacklist.md`, `integrations.json` (MCP API keys), `cutroom_settings.json`, `workspace_folders.json`, `cutroom_devices.json`, `.runtime/` and everything in `projects/`.
 
 Your brand kit is shared with the AI only when **Settings → Brand kit → Share with the AI director** is on. It's off by default.
+
+### Built with
+
+Zeiko downloads and runs these open-source projects, each under its own licence: [FFmpeg](https://ffmpeg.org), [Playwright](https://playwright.dev), [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), [yt-dlp](https://github.com/yt-dlp/yt-dlp), [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN), [RIFE](https://github.com/nihui/rife-ncnn-vulkan), [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) and [OpenCV](https://opencv.org).
+
+Linked videos are downloaded only for the director to study. Use them within the rules of the site and the rights of whoever made them.
