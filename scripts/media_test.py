@@ -60,12 +60,13 @@ def test_scene():
     <div class=p id=p><div class=b></div><div class=m></div><div style="position:absolute;top:60px;left:60px">Booked</div></div>
     <script>window.__VH_SEEK__=f=>{document.getElementById('p').style.transform=`rotateY(${-20+f/2}deg) translateY(${f}px)`}</script>""")
     out, secs = {}, {}
-    for name, env in (("cpu", {"ZEIKO_NO_GPU": "1"}), ("gpu", {})):
-        req = {"job_id": "t", "stage": "render_scene_video", "provider": "playwright", "project_dir": str(TMP / "scene"), "cache_key": name,
+    # Best of two, taken in turns: one slow moment on a shared machine must not decide the timing.
+    for n, (name, env) in enumerate((("cpu", {"ZEIKO_NO_GPU": "1"}), ("gpu", {})) * 2):
+        req = {"job_id": "t", "stage": "render_scene_video", "provider": "playwright", "project_dir": str(TMP / "scene"), "cache_key": f"{name}{n}",
                "payload": {"html_path": str(scene / "index.html"), "scene_id": "s", "duration_ms": 2000, "transparent": True}}
         t = time.time()
         p = run(["node", ROOT / "workers" / "ts" / "dist" / "index.js"], json.dumps(req), env)
-        secs[name] = time.time() - t
+        secs[name] = min(time.time() - t, secs.get(name, 1e9))
         res = json.loads(p.stdout.strip().splitlines()[-1])
         if not res["ok"]:
             return check(f"scene render ({name})", False, str(res.get("error"))[:600])
