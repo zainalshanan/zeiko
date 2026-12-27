@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { chromium, type Page } from "playwright";
+import type { Page } from "playwright";
+import { FrameGrabber, launchBrowser } from "../browser.js";
 import type { WorkerRequest, WorkerResponse } from "../types.js";
 
 const execFileAsync = promisify(execFile);
@@ -103,7 +104,7 @@ export async function runRenderSceneVideo(req: WorkerRequest): Promise<WorkerRes
       }
     };
 
-    const browser = await chromium.launch({ headless: true });
+    const browser = await launchBrowser();
     try {
       const context = await browser.newContext({
         viewport: { width, height },
@@ -265,7 +266,7 @@ export async function runRenderSceneVideo(req: WorkerRequest): Promise<WorkerRes
         .replaceAll("#", "%23")
         .replaceAll("?", "%3F");
 
-    const browser = await chromium.launch({ headless: true });
+    const browser = await launchBrowser();
     try {
       let nextPos = 0;
       const runWorker = async () => {
@@ -280,6 +281,7 @@ export async function runRenderSceneVideo(req: WorkerRequest): Promise<WorkerRes
           });
           await page.goto(fileUrl, { waitUntil: "load", timeout: 25_000 });
           await waitForPageAssets(page);
+          const grabber = await FrameGrabber.open(page, transparent);
 
           while (true) {
             const idx = nextPos++;
@@ -295,19 +297,7 @@ export async function runRenderSceneVideo(req: WorkerRequest): Promise<WorkerRes
 
             const finalPath = framePathFor(frameIdx);
             const tmpPath = `${finalPath}.tmp`;
-            if (losslessFrames) {
-              await page.screenshot({
-                path: tmpPath,
-                type: "png",
-                omitBackground: transparent,
-              });
-            } else {
-              await page.screenshot({
-                path: tmpPath,
-                type: "jpeg",
-                quality: 96,
-              });
-            }
+            fs.writeFileSync(tmpPath, await grabber.grab(losslessFrames ? "png" : "jpeg"));
             fs.renameSync(tmpPath, finalPath);
           }
         } finally {

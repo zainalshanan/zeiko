@@ -328,7 +328,8 @@ pub fn ripple_items(plan: &mut MasterRenderRequest, zooms: &mut Vec<ZoomKeyframe
 }
 
 /// Write `versions/edit_plan_vN.json` (the format `list_edit_versions` / `restore_edit_version`
-/// read). With `zooms`, the zoom keyframes are kept too so a restore brings both back.
+/// read). Captures the full edit checkpoint: `edit_plan.json`, `zoom_keyframes.json`, and cut word IDs
+/// from `words.json` so any restore brings back the exact complete state atomically.
 pub fn snapshot_version(project_dir: &Path, plan: &MasterRenderRequest, note: Option<&str>, zooms: Option<&ZoomPlan>) -> VhResult<String> {
     let ver_dir = project_dir.join("versions");
     fs::create_dir_all(&ver_dir)?;
@@ -347,21 +348,62 @@ pub fn snapshot_version(project_dir: &Path, plan: &MasterRenderRequest, note: Op
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    let loaded_zooms = if zooms.is_none() {
+        ZoomPlan::load(&project_dir.join("zoom_keyframes.json")).ok()
+    } else {
+        None
+    };
+    let effective_zooms = zooms.or(loaded_zooms.as_ref());
+    let cut_word_ids: Option<Vec<String>> = fs::read_to_string(project_dir.join("words.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Transcript>(&raw).ok())
+        .map(|t| t.words.into_iter().filter(|w| w.cut).map(|w| w.id).collect());
+
     let mut payload = json!({
         "version": ver_id,
         "saved_at_unix": saved_at,
         "note": note.unwrap_or(""),
         "edit_plan": plan
     });
-    if let Some(z) = zooms {
+    if let Some(z) = effective_zooms {
         payload["zoom_keyframes"] = serde_json::to_value(z)?;
+    }
+    if let Some(cuts) = cut_word_ids {
+        payload["cut_word_ids"] = serde_json::to_value(cuts)?;
     }
     fs::write(ver_dir.join(format!("edit_plan_{ver_id}.json")), serde_json::to_string_pretty(&payload)?)?;
     Ok(ver_id)
 }
 
-/// Restore `versions/edit_plan_<ver>.json` (and its zoom keyframes, when it kept them). The
-/// current plan is snapshotted first so a restore can itself be undone.
+/// Tag the newest version snapshot with the rendered MP4 filename it produced (for A/B compare & history).
+pub fn attach_render_to_latest_version(project_dir: &Path, render_filename: &str) {
+    let ver_dir = project_dir.join("versions");
+    let Some((_n, latest_path)) = fs::read_dir(&ver_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let name = p.file_name()?.to_str()?.to_string();
+            let n = name.strip_prefix("edit_plan_v")?.strip_suffix(".json")?.parse::<u64>().ok()?;
+            Some((n, p))
+        })
+        .max_by_key(|(n, _)| *n)
+    else {
+        return;
+    };
+    if let Ok(raw) = fs::read_to_string(&latest_path) {
+        if let Ok(mut val) = serde_json::from_str::<Value>(&raw) {
+            val["render_file"] = json!(render_filename);
+            if let Ok(out) = serde_json::to_string_pretty(&val) {
+                let _ = fs::write(&latest_path, out);
+            }
+        }
+    }
+}
+
+/// Restore `versions/edit_plan_<ver>.json` (plan, zoom keyframes, and cut word flags). The
+/// current state is snapshotted first so a restore can itself be undone.
 pub fn restore_version(project_dir: &Path, ver: &str) -> VhResult<MasterRenderRequest> {
     let safe: String = ver.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
     let path = project_dir.join("versions").join(format!("edit_plan_{safe}.json"));
@@ -379,6 +421,19 @@ pub fn restore_version(project_dir: &Path, ver: &str) -> VhResult<MasterRenderRe
     if let Some(z) = parsed.get("zoom_keyframes").filter(|z| !z.is_null()) {
         let z: ZoomPlan = serde_json::from_value(z.clone())?;
         z.save(&zoom_path)?;
+    }
+    if let Some(cut_arr) = parsed.get("cut_word_ids").and_then(|v| v.as_array()) {
+        let cut_set: std::collections::HashSet<&str> =
+            cut_arr.iter().filter_map(|v| v.as_str()).collect();
+        let words_path = project_dir.join("words.json");
+        if let Ok(raw) = fs::read_to_string(&words_path) {
+            if let Ok(mut t) = serde_json::from_str::<Transcript>(&raw) {
+                for w in &mut t.words {
+                    w.cut = cut_set.contains(w.id.as_str());
+                }
+                let _ = fs::write(&words_path, serde_json::to_string_pretty(&t)?);
+            }
+        }
     }
     Ok(plan)
 }

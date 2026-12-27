@@ -55,7 +55,7 @@ def run_parakeet(wav_path: Path, model_name: str):
         import onnx_asr
     except ImportError as exc:
         raise RuntimeError(
-            "onnx-asr is not installed. Run: pip install 'onnx-asr[cpu,hub]' soundfile"
+            "onnx-asr is not installed. Rerun Zeiko setup"
         ) from exc
 
     model = onnx_asr.load_model(model_name or "nemo-parakeet-tdt-0.6b-v3")

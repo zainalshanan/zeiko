@@ -713,6 +713,7 @@ pub async fn run_server(projects_dir: PathBuf, port: u16) -> Result<()> {
         )
         .route("/api/agent/runs", get(list_agent_runs_api))
         .route("/api/projects/{name}/files", get(list_project_files))
+        .route("/api/projects/{name}/mtime", get(get_project_mtime_api))
         .route("/api/projects/{name}/files/{filename}", delete(delete_project_file))
         .route("/api/projects/{name}/open-folder", post(open_project_folder_api))
         .route("/api/projects/{name}/open-path", post(open_project_path_api))
@@ -2216,6 +2217,39 @@ async fn list_project_files(
         "qa_sheets": media.qa_sheets,
         "slides": media.slides
     }))
+}
+
+/// Lightweight change-detection token for passive UI sync while the AI Director is working.
+/// Stats key project files and directory mtimes in <1ms so the UI avoids reloading 6 endpoints when nothing changed.
+async fn get_project_mtime_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Json<serde_json::Value> {
+    let dir = state.projects_dir.join(&name);
+    let mut parts: Vec<String> = Vec::with_capacity(10);
+    let stat_entry = |p: &Path| -> String {
+        match fs::metadata(p) {
+            Ok(m) => {
+                let mt = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                format!("{}:{}", m.len(), mt)
+            }
+            Err(_) => "0".into(),
+        }
+    };
+    for rel in ["edit_plan.json", "words.json", "zoom_keyframes.json", "media_roles.json"] {
+        parts.push(stat_entry(&dir.join(rel)));
+    }
+    for sub in ["raw", "renders", "scenes", "qa"] {
+        let p = dir.join(sub);
+        let count = fs::read_dir(&p).map(|rd| rd.count()).unwrap_or(0);
+        parts.push(format!("{count}@{}", stat_entry(&p)));
+    }
+    Json(serde_json::json!({ "token": parts.join("|") }))
 }
 
 #[derive(Deserialize, Default)]
@@ -4192,7 +4226,11 @@ async fn list_edit_versions_api(
                             "saved_at_unix": val.get("saved_at_unix").and_then(|v| v.as_u64()).unwrap_or(0),
                             "note": val.get("note").and_then(|v| v.as_str()).unwrap_or(""),
                             "broll_clips": ep.get("broll_clips").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+                            "overlays": ep.get("motion_overlays").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
                             "sfx_cues": ep.get("sfx_cues").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+                            "zooms": val.get("zoom_keyframes").and_then(|z| z.get("keyframes")).and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+                            "cut_words": val.get("cut_word_ids").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+                            "render_file": val.get("render_file").and_then(|v| v.as_str()),
                             "music_volume": ep.get("music_volume")
                         }),
                     ));

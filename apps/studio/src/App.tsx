@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   Bot,
@@ -24,6 +24,7 @@ import { AiDirectorRail, PLAN_PROMPT, STYLE_START_TEXT } from "./AiDirectorRail"
 import { BrandMemoryModal } from "./BrandMemoryModal";
 import { ExportView } from "./ExportView";
 import { FilePreviewModal } from "./FilePreviewModal";
+import { setPlayheadMs as setStorePlayheadMs } from "./playheadStore";
 import { HomeView } from "./HomeView";
 import { LoomRecorder, type RecMode } from "./LoomRecorder";
 import { MediaBin } from "./MediaBin";
@@ -278,7 +279,6 @@ export const App: React.FC = () => {
   const [zoomKeyframes, setZoomKeyframes] = useState<ZoomKeyframe[]>([]);
   const [selectedZoomIndex, setSelectedZoomIndex] = useState<number | null>(null);
   const [selectedItem, setSelectedItem] = useState<SelectedTimelineItem>(null);
-  const [playheadMs, setPlayheadMs] = useState<number>(0);
   const [seekTarget, setSeekTarget] = useState<SeekTarget | null>(null);
   const [videoDurationMs, setVideoDurationMs] = useState<number>(0);
 
@@ -618,13 +618,27 @@ export const App: React.FC = () => {
     };
   }, [activeName, selectedSourceFile]);
 
-  // Passive Live Timeline Sync while AI Director is working (0 AI tokens — watches files on disk every 2.5s)
+  // Passive Live Timeline Sync while AI Director is working (0 AI tokens — stats mtimes in <1ms,
+  // only reloads project files when something on disk actually changed)
   useEffect(() => {
     if (!chatBusy || !activeName) return;
     const proj = activeName;
+    let lastToken: string | null = null;
     const id = window.setInterval(() => {
       if (activeNameRef.current !== proj) return;
-      void loadProject(proj, { forceRefreshMaster: false, resetDirty: false }).catch(() => {});
+      void fetch(`${API}/api/projects/${encodeURIComponent(proj)}/mtime`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { token?: string } | null) => {
+          const tok = d?.token ?? null;
+          if (!tok) return;
+          if (lastToken !== null && tok === lastToken) return;
+          const isInitial = lastToken === null;
+          lastToken = tok;
+          if (!isInitial && activeNameRef.current === proj) {
+            void loadProject(proj, { forceRefreshMaster: false, resetDirty: false }).catch(() => {});
+          }
+        })
+        .catch(() => {});
     }, 2500);
     return () => window.clearInterval(id);
   }, [chatBusy, activeName]);
@@ -731,9 +745,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     selectedItemRef.current = selectedItem;
   }, [selectedItem]);
-  useEffect(() => {
-    playheadRef.current = playheadMs;
-  }, [playheadMs]);
+  const updatePlayheadMs = useCallback((ms: number) => {
+    playheadRef.current = ms;
+    setStorePlayheadMs(ms);
+  }, []);
   useEffect(() => {
     videoDurationRef.current = videoDurationMs;
   }, [videoDurationMs]);
@@ -768,7 +783,7 @@ export const App: React.FC = () => {
     const clamped =
       dur > 0 ? Math.max(0, Math.min(dur, Math.round(ms))) : Math.max(0, Math.round(ms));
     playheadRef.current = clamped;
-    setPlayheadMs(clamped);
+    setStorePlayheadMs(clamped);
     setSeekTarget((prev) => ({ ms: clamped, seq: (prev?.seq ?? 0) + 1 }));
   };
 
@@ -1012,7 +1027,7 @@ export const App: React.FC = () => {
       setSelectedSourceFile("");
       setSelectedVideoUrl("");
       handleSelectItem(null);
-      setPlayheadMs(0);
+      updatePlayheadMs(0);
       setSeekTarget(null);
       setVideoDurationMs(0);
       masterBaseUrlRef.current = "";
@@ -1422,7 +1437,7 @@ export const App: React.FC = () => {
         return false;
       }
       await loadProject(activeName, { resetDirty: true });
-      setPlayheadMs(Math.round(startMs));
+      updatePlayheadMs(Math.round(startMs));
       const secs = (edit.removed.ms / 1000).toFixed(1);
       const moved = edit.moved_items ?? 0;
       const dropped = edit.removed_items?.length ?? 0;
@@ -3069,7 +3084,6 @@ export const App: React.FC = () => {
                   editPlan={editPlan}
                   zooms={zoomKeyframes}
                   words={project?.transcript?.words ?? []}
-                  playheadMs={playheadMs}
                   seekTarget={seekTarget}
                   videoDurationMs={videoDurationMs}
                   planDirty={planDirty}
@@ -3080,7 +3094,7 @@ export const App: React.FC = () => {
                   selectedItem={selectedItem}
                   onSelectItem={handleSelectItem}
                   onUpdateEditPlan={handleUpdateEditPlan}
-                  onTimeUpdateMs={setPlayheadMs}
+                  onTimeUpdateMs={updatePlayheadMs}
                   onSeekMs={handleSeekMs}
                   onDurationMs={setVideoDurationMs}
                   onRenderMaster={handleRenderMaster}
@@ -3096,6 +3110,7 @@ export const App: React.FC = () => {
                   apiBase={API}
                   onOpenStyles={() => setShowStyleGallery(true)}
                   versions={editVersions}
+                  renderFiles={renderFiles}
                   onRestoreVersion={(v) => void handleRestoreEditVersion(v)}
                   onPinFrame={handlePinToDirector}
                   activePin={directorPin}
@@ -3109,7 +3124,6 @@ export const App: React.FC = () => {
                 motionOverlays={editPlan.motion_overlays}
                 sfxCues={editPlan.sfx_cues}
                 effects={editPlan.effects}
-                playheadMs={playheadMs}
                 videoDurationMs={videoDurationMs}
                 selectedZoomIndex={selectedZoomIndex}
                 selectedItem={selectedItem}

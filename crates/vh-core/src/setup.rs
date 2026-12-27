@@ -691,12 +691,20 @@ fn install_python(root: &Path, log: Log) -> Result<(), String> {
         cmd.args(["venv", "--python", "3.12"]).arg(&venv);
         run_logged(&mut cmd, log)?;
     }
+    if cfg!(windows) {
+        // The plain and DirectML builds share one folder: clear both, or the old one keeps winning.
+        let mut cmd = Command::new(&uv);
+        cmd.args(["pip", "uninstall", "--python"]).arg(venv_python(root)).args(["onnxruntime", "onnxruntime-directml"]);
+        run_logged(&mut cmd, log)?;
+    }
     log("Installing transcription and voice packages…".into());
     let mut cmd = Command::new(&uv);
     cmd.args(["pip", "install", "--python"])
         .arg(venv_python(root))
         .arg("-r")
-        .arg(py_dir.join("requirements.txt"));
+        .arg(py_dir.join("requirements.txt"))
+        .arg("--override")
+        .arg(py_dir.join("overrides.txt"));
     run_logged(&mut cmd, log)?;
     let _ = std::fs::remove_file(python_marker(root));
     if python_ready(root) { Ok(()) } else { Err("packages installed but failed to import".into()) }

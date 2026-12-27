@@ -113,7 +113,11 @@ export interface EditPlanVersion {
   saved_at_unix: number;
   note: string;
   broll_clips: number;
+  overlays?: number;
   sfx_cues: number;
+  zooms?: number;
+  cut_words?: number;
+  render_file?: string | null;
   music_volume?: number | null;
 }
 

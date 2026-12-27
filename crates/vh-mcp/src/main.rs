@@ -175,7 +175,7 @@ fn code_mode_tools() -> Value {
         },
         {
             "name": "zeiko_execute",
-            "description": "Optional shortcuts: run a batch of Zeiko editing ops in ONE round-trip. Mix freely with direct ffmpeg/scripts/file edits whenever those give a better result. Ops: (list_project_state, set_media_role, list_skills, read_skill, read_brand_memory, save_brand_memory, render_slides, tts_kokoro, beat_detect, audio_envelope, shot_sheets, review_takes (every take's words with times plus where the speaker looks away: use it to choose takes), check_eyeline, transcribe, subject_matte, fetch_wikimedia, fetch_stock, fetch_icon, analyze_reference, fetch_reference (download a video from a TikTok/Reels/Shorts/YouTube link to study its style), make_clips (cut moments of a long recording into their own projects), graphic (ready-made chat, notification, lower-third, terminal, counter, checklist, compare, bars, quote, steps, end-card, for plain working parts only; design hero moments yourself with write_overlay_scene), enhance_video (on this computer: upscale, 60fps/slow motion, stabilize, denoise, clean_audio; task check first), check_captions (faces, app buttons, contrast, timing; runs by itself after a final render), check_timeline, qa_guardrails, fetch_sfx, synth_sfx, capture_url, preview_scene, write_overlay_scene, render_scene_video, stack_type, join_takes, set_zooms, add_zoom, apply_zooms, cut_fillers, fix_subtitles, save_storyboard, save_edit_plan, ripple_cut (remove an output-time range and pull everything after it earlier; any video, with or without a transcript), list_edit_versions, restore_edit_version, preview_frames (cheap stills of the real composite at times_ms, no audio/MP4: check before rendering), render_composite (draft:true = fast 540p preview render), add_scene, set_scene_animator, switch_provider, qa, export_otio, doctor).",
+            "description": "Batch Zeiko video-editing ops in one call (mix freely with direct ffmpeg/scripts/file edits). Call zeiko_search to list all ops & presets. Key ops: list_project_state, review_takes, transcribe, cut_fillers, fix_subtitles, stack_type, graphic, write_overlay_scene, render_scene_video, set_zooms, save_edit_plan, ripple_cut, preview_frames, render_composite, check_captions, fetch_reference, enhance_video, make_clips, export_otio.",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_dir", "actions"],
@@ -277,9 +277,11 @@ async fn dispatch_code_mode(name: &str, args: Value) -> Result<Value> {
                     "edit_energy": ["calm", "standard", "high", "max"],
                     "pacing": ["natural", "tight", "off"],
                     "visual_effects": ["flash", "bw-punch", "shake", "whip-zoom", "vignette", "film-grain", "rgb-split", "blur-focus", "letterbox", "punch-cut", "glitch", "vhs", "glow", "light-leak"],
+                    "graphic_kinds": GRAPHIC_KINDS,
+                    "graphic_themes": ["clean", "dark", "glass", "paper", "neon", "brutal", "minimal", "editorial", "gradient"],
+                    "graphic_fonts": ["sans", "poppins", "serif", "mono", "editorial-mix"],
+                    "graphic_motions": ["rise", "pop", "slide-left", "slide-right", "drop", "blur-in", "flip", "none"],
                     "color_grades": ["none", "cinematic", "moody", "vibrant", "warm", "teal-orange", "film", "faded", "noir"],
-                    "graphics": GRAPHIC_KINDS,
-                    "graphic_themes": ["clean", "dark", "glass", "paper", "neon"],
                     "enhance_tasks": ["check", "upscale", "smooth", "stabilize", "denoise", "clean_audio"],
                     "broll_layouts": ["fullscreen", "split-top", "pip-corner", "card-top"],
                     "broll_transitions": ["fade", "slide-left", "slide-right", "slide-up"],
@@ -787,7 +789,7 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                             .collect();
 
                         let use_phrases = words_mode == "phrases"
-                            || (words_mode == "auto" && remapped.words.len() > 100);
+                            || (words_mode == "auto" && remapped.words.len() > 40);
                         let use_summary_only = words_mode == "summary";
 
                         if use_summary_only {
@@ -902,43 +904,63 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                     }),
                 );
             }
+            let explicit = include_set.is_some();
+            let push_vals = |map: &mut serde_json::Map<String, Value>, k: &str, v: Vec<Value>| {
+                if explicit || !v.is_empty() {
+                    map.insert(k.into(), json!(v));
+                }
+            };
             out.insert("harness_root".into(), json!(strip_win_prefix(&harness_root)));
             if want("raw") || want("files") {
-                out.insert("raw".into(), json!(list_dir_files(&dir.join("raw"))));
-                // What the user tagged each file as: a-roll | b-roll | reference (study only) | auto.
+                push_vals(&mut out, "raw", list_dir_files(&dir.join("raw")));
+                // Only include non-default media roles unless explicitly requested, avoiding duplicate raw file lists.
                 let media: Vec<Value> = vh_core::media_roles::list_with_roles(&abs_dir)
                     .into_iter()
+                    .filter(|(_, role)| explicit || *role != "auto")
                     .map(|(file, role)| json!({ "file": format!("raw/{file}"), "role": role }))
                     .collect();
-                out.insert("media_roles".into(), json!(media));
+                if explicit || !media.is_empty() {
+                    out.insert("media_roles".into(), json!(media));
+                }
             }
             if want("renders") || want("files") {
-                out.insert("renders".into(), json!(list_dir_files(&dir.join("renders"))));
+                push_vals(&mut out, "renders", list_dir_files(&dir.join("renders")));
             }
             if want("scenes") || want("files") {
-                out.insert("scenes".into(), json!(list_scene_names(&dir.join("scenes"))));
+                let scenes = list_scene_names(&dir.join("scenes"));
+                if explicit || !scenes.is_empty() {
+                    out.insert("scenes".into(), json!(scenes));
+                }
             }
             if want("slides") || want("files") {
-                out.insert("slides".into(), json!(list_dir_files(&dir.join("slides"))));
+                push_vals(&mut out, "slides", list_dir_files(&dir.join("slides")));
             }
             if want("covers") || want("files") {
-                out.insert("covers".into(), json!(list_dir_files(&dir.join("covers"))));
+                push_vals(&mut out, "covers", list_dir_files(&dir.join("covers")));
             }
             if want("qa") || want("files") {
-                out.insert("qa".into(), json!(list_dir_files(&dir.join("qa"))));
+                push_vals(&mut out, "qa", list_dir_files(&dir.join("qa")));
             }
-            if want("audio") || want("sfx") {
+            // Audio library stems are only included when explicitly asked (`include: ["audio"]` or `["sfx"]`),
+            // saving tokens on every routine state check.
+            if include_set.as_ref().is_some_and(|s| s.contains("audio") || s.contains("sfx")) {
                 out.insert("assets_sfx".into(), json!(list_audio_stems(&harness_root.join("assets").join("sfx"))));
                 out.insert("assets_music".into(), json!(list_audio_stems(&harness_root.join("assets").join("music"))));
             }
             if want("plan") || want("edit_plan") {
-                out.insert("edit_plan".into(), json!(edit_plan));
+                if explicit || edit_plan.is_some() {
+                    out.insert("edit_plan".into(), json!(edit_plan));
+                }
             }
             if let Some(zp) = zoom_plan {
-                out.insert("zoom_keyframes".into(), json!(zp));
+                if explicit || !zp.keyframes.is_empty() {
+                    out.insert("zoom_keyframes".into(), json!(zp));
+                }
             }
             if want("transcript") || want("words") {
-                out.insert("transcript_remapped".into(), transcript_summary);
+                if explicit || !transcript_summary.is_null() {
+                    out.insert("transcript_remapped".into(), transcript_summary);
+                }
             }
             Ok(Value::Object(out))
         }
@@ -2367,183 +2389,216 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             let mut cards_out: Vec<Value> = Vec::new();
             let mut notes: Vec<String> = Vec::new();
 
-            for (i, card) in cards.iter().enumerate() {
+            let total_cards = cards.len();
+            let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(3));
+            let mut join_set: tokio::task::JoinSet<Result<(usize, Vec<Value>, Option<Value>, Option<Value>, Vec<String>)>> =
+                tokio::task::JoinSet::new();
+
+            for (i, card) in cards.into_iter().enumerate() {
                 let start_ms = card["start_ms"].as_u64().unwrap_or(0);
                 let end_ms = card["end_ms"].as_u64().unwrap_or(start_ms + 2000);
                 if end_ms <= start_ms + 100 {
                     notes.push(format!("card {} skipped: end_ms must be > start_ms", i + 1));
                     continue;
                 }
-                let dur = end_ms - start_ms;
-                let scene_id = format!("{prefix}_{}", i + 1);
-                let scene_dir = abs_dir.join("scenes").join(&scene_id);
-                let fonts_dst = scene_dir.join("fonts");
-                fs::create_dir_all(&fonts_dst)?;
-                if let Ok(rd) = fs::read_dir(&fonts_src) {
-                    for ent in rd.flatten() {
-                        let src = ent.path();
-                        if src.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("ttf")) == Some(true) {
-                            let dst = fonts_dst.join(ent.file_name());
-                            if !dst.exists() {
-                                let _ = fs::copy(&src, &dst);
+                let cut = cut_path(&card);
+                let sem = sem.clone();
+                let dir_buf = dir.to_path_buf();
+                let abs_dir_c = abs_dir.clone();
+                let harness_root_c = harness_root.clone();
+                let prefix_c = prefix.clone();
+                let template_c = template.clone();
+                let fonts_src_c = fonts_src.clone();
+                let matte_dir_c = matte_dir.clone();
+                let matte_source_c = matte_source.clone();
+                let matte_model_c = matte_model.clone();
+
+                join_set.spawn(async move {
+                    let _permit = sem.acquire_owned().await?;
+                    let mut c_overlays: Vec<Value> = Vec::new();
+                    let mut c_notes: Vec<String> = Vec::new();
+                    let dur = end_ms - start_ms;
+                    let scene_id = format!("{prefix_c}_{}", i + 1);
+                    let scene_dir = abs_dir_c.join("scenes").join(&scene_id);
+                    let fonts_dst = scene_dir.join("fonts");
+                    fs::create_dir_all(&fonts_dst)?;
+                    if let Ok(rd) = fs::read_dir(&fonts_src_c) {
+                        for ent in rd.flatten() {
+                            let src = ent.path();
+                            if src.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("ttf")) == Some(true) {
+                                let dst = fonts_dst.join(ent.file_name());
+                                if !dst.exists() {
+                                    let _ = fs::copy(&src, &dst);
+                                }
                             }
                         }
                     }
-                }
 
-                // Escape `</` so card text can never close the <script> tag
-                let card_html = |card: &Value| -> Result<String> {
-                    let spec = json!({ "width": width, "height": height, "fps": fps, "duration_ms": dur, "card": card });
-                    let spec_js = serde_json::to_string(&spec)?.replace("</", "<\\/");
-                    Ok(template.replace("/*__STACK_SPEC__*/null", &spec_js))
-                };
-                // Where this card ended up last time, if nothing about it or the picture changed.
-                let cut = cut_path(card);
-                let fit_path = cut.as_ref().map(|c| {
-                    let key = json!({ "card": card, "cut": c.file_name().and_then(|n| n.to_str()), "width": width, "height": height });
-                    matte_dir.join(format!("fit_{}.json", &ContentCache::compute_key("card_fit", "1", &key)[..24]))
-                });
-                let auto_place = card["auto_place"].as_bool().unwrap_or(true);
-                let mut known_fit: Option<Value> = fit_path
-                    .as_ref()
-                    .filter(|_| auto_place && !force && cut.as_ref().is_some_and(|c| c.exists()))
-                    .and_then(|p| fs::read_to_string(p).ok())
-                    .and_then(|s| serde_json::from_str(&s).ok());
-                let moved_card = |fit: &Value| -> Option<Value> {
-                    let shift = fit["shift"].as_f64().filter(|s| *s < 0.0)?;
-                    let mut moved = card.clone();
-                    let y = card["y"].as_f64().unwrap_or(DEFAULT_CARD_Y) + shift;
-                    moved["y"] = json!((y * 1000.0).round() / 1000.0);
-                    Some(moved)
-                };
-                let first = known_fit.as_ref().and_then(&moved_card);
-                let html = card_html(first.as_ref().unwrap_or(card))?;
-                let html_abs = scene_dir.join("index.html");
-                fs::write(&html_abs, &html)?;
-
-                vh_core::progress::report(dir, "stack_type", "Rendering type card", (i + 1) as u32, cards.len() as u32);
-                let render = render_scene_video_cached(
-                    &abs_dir, &harness_root, &scene_id, &html_abs, &html, width, height, fps, dur, true, force,
-                )
-                .await?;
-                let text_rel = render["artifact_path"]
-                    .as_str()
-                    .map(String::from)
-                    .unwrap_or_else(|| format!("scenes/{scene_id}_rendered.mov"));
-                overlays.push(json!({ "clip_path": &text_rel, "start_ms": start_ms, "end_ms": end_ms }));
-                suppress.push(json!({ "start_ms": start_ms, "end_ms": end_ms }));
-
-                let mut matte_rel: Option<String> = None;
-                let mut placed_y: Option<f64> = None;
-                if let Some(cut) = &cut {
-                    let have_cut = if cut.exists() && !force {
-                        Ok(())
-                    } else {
-                        match &matte_source {
-                            Some(src) if src.exists() => {
-                                vh_core::progress::report(dir, "stack_type", "Cutting the speaker out for card", (i + 1) as u32, cards.len() as u32);
-                                fs::create_dir_all(&matte_dir)?;
-                                // Written under another name first, so a stopped run never leaves half a cut behind.
-                                let partial = cut.with_extension("part.mov");
-                                let mut py_args = vec![
-                                    "--input".to_string(),
-                                    strip_win_prefix(src),
-                                    "--out".to_string(),
-                                    strip_win_prefix(&partial),
-                                    "--mode".to_string(),
-                                    "video".to_string(),
-                                    "--fps".to_string(),
-                                    fps.to_string(),
-                                    "--start".to_string(),
-                                    format!("{:.3}", start_ms.saturating_sub(matte_offset_ms) as f64 / 1000.0),
-                                    "--max-sec".to_string(),
-                                    format!("{:.3}", dur as f64 / 1000.0),
-                                ];
-                                if let Some(m) = &matte_model {
-                                    py_args.push("--model".into());
-                                    py_args.push(m.clone());
-                                }
-                                let res = run_python_json_script(&harness_root, "subject_matte.py", &py_args, Some(&abs_dir)).await?;
-                                if res["ok"].as_bool().unwrap_or(false) {
-                                    if cut.exists() {
-                                        fs::remove_file(cut)?;
-                                    }
-                                    fs::rename(&partial, cut)?;
-                                    Ok(())
-                                } else {
-                                    Err(format!(
-                                        "matte failed ({}); text will sit in front of the speaker",
-                                        res["message"].as_str().unwrap_or("unknown error")
-                                    ))
-                                }
-                            }
-                            _ => Err("behind_subject needs edit_plan.json saved first (or pass `matte_source`, a caption-free render of the same edit)".to_string()),
-                        }
+                    // Escape `</` so card text can never close the <script> tag
+                    let card_html = |c: &Value| -> Result<String> {
+                        let spec = json!({ "width": width, "height": height, "fps": fps, "duration_ms": dur, "card": c });
+                        let spec_js = serde_json::to_string(&spec)?.replace("</", "<\\/");
+                        Ok(template_c.replace("/*__STACK_SPEC__*/null", &spec_js))
                     };
-                    match have_cut {
-                        Ok(()) => {
-                            let rel = format!("scenes/{scene_id}_matte.mov");
-                            place_file(cut, &abs_dir.join(&rel))?;
-                            overlays.push(json!({ "clip_path": rel, "start_ms": start_ms, "end_ms": end_ms }));
-                            matte_rel = Some(rel);
-                            // The word must stay readable: move it up until the head only tucks over its bottom edge.
-                            if auto_place && known_fit.is_none() {
-                                let (hero, from_ms, to_ms) = card_timing(card, dur);
-                                let fit_args = vec![
-                                    "--text".to_string(),
-                                    strip_win_prefix(&abs_dir.join(&text_rel)),
-                                    "--matte".to_string(),
-                                    strip_win_prefix(cut),
-                                    "--hero-size".to_string(),
-                                    format!("{hero}"),
-                                    "--from-sec".to_string(),
-                                    format!("{:.3}", from_ms as f64 / 1000.0),
-                                    "--to-sec".to_string(),
-                                    format!("{:.3}", to_ms as f64 / 1000.0),
-                                ];
-                                match run_python_json_script(&harness_root, "card_fit.py", &fit_args, Some(&abs_dir)).await {
-                                    Ok(fit) => {
-                                        if let Some(moved) = moved_card(&fit) {
-                                            let html = card_html(&moved)?;
-                                            fs::write(&html_abs, &html)?;
-                                            render_scene_video_cached(
-                                                &abs_dir, &harness_root, &scene_id, &html_abs, &html, width, height, fps, dur, true, force,
-                                            )
-                                            .await?;
-                                        }
-                                        if let Some(p) = &fit_path {
-                                            let _ = fs::write(p, fit.to_string());
-                                        }
-                                        known_fit = Some(fit);
+                    let fit_path = cut.as_ref().map(|c| {
+                        let key = json!({ "card": &card, "cut": c.file_name().and_then(|n| n.to_str()), "width": width, "height": height });
+                        matte_dir_c.join(format!("fit_{}.json", &ContentCache::compute_key("card_fit", "1", &key)[..24]))
+                    });
+                    let auto_place = card["auto_place"].as_bool().unwrap_or(true);
+                    let mut known_fit: Option<Value> = fit_path
+                        .as_ref()
+                        .filter(|_| auto_place && !force && cut.as_ref().is_some_and(|c| c.exists()))
+                        .and_then(|p| fs::read_to_string(p).ok())
+                        .and_then(|s| serde_json::from_str(&s).ok());
+                    let moved_card = |fit: &Value| -> Option<Value> {
+                        let shift = fit["shift"].as_f64().filter(|s| *s < 0.0)?;
+                        let mut moved = card.clone();
+                        let y = card["y"].as_f64().unwrap_or(DEFAULT_CARD_Y) + shift;
+                        moved["y"] = json!((y * 1000.0).round() / 1000.0);
+                        Some(moved)
+                    };
+                    let first = known_fit.as_ref().and_then(&moved_card);
+                    let html = card_html(first.as_ref().unwrap_or(&card))?;
+                    let html_abs = scene_dir.join("index.html");
+                    fs::write(&html_abs, &html)?;
+
+                    vh_core::progress::report(&dir_buf, "stack_type", "Rendering type card", (i + 1) as u32, total_cards as u32);
+                    let render = render_scene_video_cached(
+                        &abs_dir_c, &harness_root_c, &scene_id, &html_abs, &html, width, height, fps, dur, true, force,
+                    )
+                    .await?;
+                    let text_rel = render["artifact_path"]
+                        .as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| format!("scenes/{scene_id}_rendered.mov"));
+                    c_overlays.push(json!({ "clip_path": &text_rel, "start_ms": start_ms, "end_ms": end_ms }));
+                    let c_suppress = Some(json!({ "start_ms": start_ms, "end_ms": end_ms }));
+
+                    let mut matte_rel: Option<String> = None;
+                    let mut placed_y: Option<f64> = None;
+                    if let Some(cut) = &cut {
+                        let have_cut = if cut.exists() && !force {
+                            Ok(())
+                        } else {
+                            match &matte_source_c {
+                                Some(src) if src.exists() => {
+                                    vh_core::progress::report(&dir_buf, "stack_type", "Cutting the speaker out for card", (i + 1) as u32, total_cards as u32);
+                                    fs::create_dir_all(&matte_dir_c)?;
+                                    let partial = cut.with_extension(format!("part_{i}.mov"));
+                                    let mut py_args = vec![
+                                        "--input".to_string(),
+                                        strip_win_prefix(src),
+                                        "--out".to_string(),
+                                        strip_win_prefix(&partial),
+                                        "--mode".to_string(),
+                                        "video".to_string(),
+                                        "--fps".to_string(),
+                                        fps.to_string(),
+                                        "--start".to_string(),
+                                        format!("{:.3}", start_ms.saturating_sub(matte_offset_ms) as f64 / 1000.0),
+                                        "--max-sec".to_string(),
+                                        format!("{:.3}", dur as f64 / 1000.0),
+                                    ];
+                                    if let Some(m) = &matte_model_c {
+                                        py_args.push("--model".into());
+                                        py_args.push(m.clone());
                                     }
-                                    Err(e) => notes.push(format!("card {}: could not check how much the head hides ({e}); look at it in preview_frames", i + 1)),
+                                    let res = run_python_json_script(&harness_root_c, "subject_matte.py", &py_args, Some(&abs_dir_c)).await?;
+                                    if res["ok"].as_bool().unwrap_or(false) {
+                                        if cut.exists() {
+                                            let _ = fs::remove_file(cut);
+                                        }
+                                        fs::rename(&partial, cut)?;
+                                        Ok(())
+                                    } else {
+                                        Err(format!(
+                                            "matte failed ({}); text will sit in front of the speaker",
+                                            res["message"].as_str().unwrap_or("unknown error")
+                                        ))
+                                    }
+                                }
+                                _ => Err("behind_subject needs edit_plan.json saved first (or pass `matte_source`, a caption-free render of the same edit)".to_string()),
+                            }
+                        };
+                        match have_cut {
+                            Ok(()) => {
+                                let rel = format!("scenes/{scene_id}_matte.mov");
+                                place_file(cut, &abs_dir_c.join(&rel))?;
+                                c_overlays.push(json!({ "clip_path": rel, "start_ms": start_ms, "end_ms": end_ms }));
+                                matte_rel = Some(rel);
+                                if auto_place && known_fit.is_none() {
+                                    let (hero, from_ms, to_ms) = card_timing(&card, dur);
+                                    let fit_args = vec![
+                                        "--text".to_string(),
+                                        strip_win_prefix(&abs_dir_c.join(&text_rel)),
+                                        "--matte".to_string(),
+                                        strip_win_prefix(cut),
+                                        "--hero-size".to_string(),
+                                        format!("{hero}"),
+                                        "--from-sec".to_string(),
+                                        format!("{:.3}", from_ms as f64 / 1000.0),
+                                        "--to-sec".to_string(),
+                                        format!("{:.3}", to_ms as f64 / 1000.0),
+                                    ];
+                                    match run_python_json_script(&harness_root_c, "card_fit.py", &fit_args, Some(&abs_dir_c)).await {
+                                        Ok(fit) => {
+                                            if let Some(moved) = moved_card(&fit) {
+                                                let html = card_html(&moved)?;
+                                                fs::write(&html_abs, &html)?;
+                                                render_scene_video_cached(
+                                                    &abs_dir_c, &harness_root_c, &scene_id, &html_abs, &html, width, height, fps, dur, true, force,
+                                                )
+                                                .await?;
+                                            }
+                                            if let Some(p) = &fit_path {
+                                                let _ = fs::write(p, fit.to_string());
+                                            }
+                                            known_fit = Some(fit);
+                                        }
+                                        Err(e) => c_notes.push(format!("card {}: could not check how much the head hides ({e}); look at it in preview_frames", i + 1)),
+                                    }
+                                }
+                                if let Some(fit) = &known_fit {
+                                    placed_y = moved_card(fit).and_then(|m| m["y"].as_f64());
+                                    if !fit["fits"].as_bool().unwrap_or(true) {
+                                        c_notes.push(format!(
+                                            "card {}: the head still hides {:.0}% of the text and there is no room above it. Use a smaller size, a shorter word, or behind_subject: false.",
+                                            i + 1,
+                                            fit["covered_after"].as_f64().unwrap_or(0.0) * 100.0
+                                        ));
+                                    }
                                 }
                             }
-                            if let Some(fit) = &known_fit {
-                                placed_y = moved_card(fit).and_then(|m| m["y"].as_f64());
-                                if !fit["fits"].as_bool().unwrap_or(true) {
-                                    notes.push(format!(
-                                        "card {}: the head still hides {:.0}% of the text and there is no room above it. Use a smaller size, a shorter word, or behind_subject: false.",
-                                        i + 1,
-                                        fit["covered_after"].as_f64().unwrap_or(0.0) * 100.0
-                                    ));
-                                }
-                            }
+                            Err(why) => c_notes.push(format!("card {}: {why}", i + 1)),
                         }
-                        Err(why) => notes.push(format!("card {}: {why}", i + 1)),
                     }
-                }
-                let _ = render;
-                let mut out = json!({
-                    "scene_id": scene_id,
-                    "start_ms": start_ms,
-                    "end_ms": end_ms,
-                    "matte": matte_rel.is_some()
+                    let mut out = json!({
+                        "scene_id": scene_id,
+                        "start_ms": start_ms,
+                        "end_ms": end_ms,
+                        "matte": matte_rel.is_some()
+                    });
+                    if let Some(y) = placed_y {
+                        out["moved_up_to_y"] = json!(y);
+                    }
+                    Ok((i, c_overlays, c_suppress, Some(out), c_notes))
                 });
-                if let Some(y) = placed_y {
-                    out["moved_up_to_y"] = json!(y);
+            }
+
+            let mut results: Vec<(usize, Vec<Value>, Option<Value>, Option<Value>, Vec<String>)> = Vec::new();
+            while let Some(joined) = join_set.join_next().await {
+                results.push(joined??);
+            }
+            results.sort_by_key(|(i, _, _, _, _)| *i);
+            for (_, c_ov, c_sup, c_out, c_n) in results {
+                overlays.extend(c_ov);
+                if let Some(s) = c_sup {
+                    suppress.push(s);
                 }
-                cards_out.push(out);
+                if let Some(o) = c_out {
+                    cards_out.push(o);
+                }
+                notes.extend(c_n);
             }
 
             // By default write the cards straight into edit_plan.json (replacing this prefix's earlier
@@ -2654,7 +2709,7 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
                 .get("version_note")
                 .and_then(|v| v.as_str())
                 .map(String::from);
-            let plan_val = args.get("edit_plan").cloned().unwrap_or(args);
+            let plan_val = args.get("edit_plan").or_else(|| args.get("plan")).cloned().unwrap_or(args);
             let mut plan: MasterRenderRequest = serde_json::from_value(plan_val)?;
             plan.draft = false; // draft is a per-render switch, never part of the saved plan
             let prev_plan = MasterRenderRequest::load_edit_plan(dir);
@@ -2779,6 +2834,9 @@ async fn run_action(dir: &PathBuf, op: &str, args: Value) -> Result<Value> {
             let snap = load_project(dir)?;
             let plan = merge_plan_with_saved(dir, &args)?;
             let res = render_master_mp4(dir, &snap.config, &snap.brand, snap.transcript.as_ref(), &plan).await?;
+            if !plan.draft {
+                vh_core::ripple::attach_render_to_latest_version(dir, &res.filename);
+            }
             let mut out = serde_json::to_value(res)?;
             out["draft"] = json!(plan.draft);
             add_render_warnings(&mut out, dir, snap.transcript.as_ref(), &plan);
@@ -2939,9 +2997,10 @@ fn copy_scene_fonts(harness_root: &Path, scene_dir: &Path) -> Result<()> {
 
 const GRAPHIC_KINDS: &[&str] = &[
     "counter", "chat", "notification", "checklist", "compare", "bars", "quote", "lower-third", "terminal", "steps", "end-card",
+    "comment-reply", "tweet-card", "reddit-post", "search-bar", "stat-pill", "poll-card", "chapter-tag", "callout-badge",
 ];
 
-/// `graphic`: ready-made animated graphics (chats, name tags and other plain parts) from `assets/kinetic/graphics.html`, rendered to alpha
+/// `graphic`: configurable animated graphics templates from `assets/kinetic/graphics.html`, rendered in parallel to alpha
 /// clips and placed in the edit plan.
 async fn render_graphics(abs_dir: &Path, harness_root: &Path, args: &Value) -> Result<Value> {
     let items = args["graphics"].as_array().cloned().unwrap_or_else(|| vec![args.clone()]);
@@ -2969,31 +3028,54 @@ async fn render_graphics(abs_dir: &Path, harness_root: &Path, args: &Value) -> R
     };
     let (width, height) = (args["width"].as_u64().unwrap_or(w), args["height"].as_u64().unwrap_or(h));
     let fps = args["fps"].as_u64().unwrap_or(30);
+    let force = args["force"].as_bool().unwrap_or(false);
     let template = fs::read_to_string(harness_root.join("assets").join("kinetic").join("graphics.html"))?;
 
-    let mut overlays = Vec::new();
+    let total_items = items.len();
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(3));
+    let mut join_set: tokio::task::JoinSet<Result<(usize, Value, Option<Value>, Value)>> = tokio::task::JoinSet::new();
+
+    for (i, g) in items.into_iter().enumerate() {
+        let sem = sem.clone();
+        let abs_dir_c = abs_dir.to_path_buf();
+        let harness_root_c = harness_root.to_path_buf();
+        let template_c = template.clone();
+        join_set.spawn(async move {
+            let _permit = sem.acquire_owned().await?;
+            vh_core::progress::report(&abs_dir_c, "graphic", "Rendering graphic", (i + 1) as u32, total_items as u32);
+            let id = graphic_id(&g, i);
+            let (start, end) = (g["start_ms"].as_u64().unwrap_or(0), g["end_ms"].as_u64().unwrap_or(0));
+            let scene_id = format!("gfx_{id}");
+            let scene_dir = abs_dir_c.join("scenes").join(&scene_id);
+            copy_scene_fonts(&harness_root_c, &scene_dir)?;
+            let spec = json!({ "width": width, "height": height, "fps": fps, "duration_ms": end - start, "graphic": &g });
+            let html = template_c.replace("/*__GRAPHIC_SPEC__*/null", &serde_json::to_string(&spec)?.replace("</", "<\\/"));
+            let html_abs = scene_dir.join("index.html");
+            fs::write(&html_abs, &html)?;
+            let res = render_scene_video_cached(&abs_dir_c, &harness_root_c, &scene_id, &html_abs, &html, width, height, fps, end - start, true, force).await?;
+            let clip = res["artifact_path"].as_str().map(String::from).unwrap_or_else(|| format!("scenes/{scene_id}_rendered.mov"));
+            let ov = json!({ "clip_path": clip, "start_ms": start, "end_ms": end });
+            let mu = g["mute_captions"].as_bool().unwrap_or(false).then(|| json!({ "start_ms": start, "end_ms": end }));
+            let mk = json!({ "id": id, "clip_path": clip, "start_ms": start, "end_ms": end });
+            Ok((i, ov, mu, mk))
+        });
+    }
+
+    let mut results: Vec<(usize, Value, Option<Value>, Value)> = Vec::new();
+    while let Some(joined) = join_set.join_next().await {
+        results.push(joined??);
+    }
+    results.sort_by_key(|(i, _, _, _)| *i);
+
+    let mut overlays = Vec::with_capacity(results.len());
     let mut muted = Vec::new();
-    let mut made = Vec::new();
-    for (i, g) in items.iter().enumerate() {
-        vh_core::progress::report(abs_dir, "graphic", "Rendering graphic", (i + 1) as u32, items.len() as u32);
-        let id = graphic_id(g, i);
-        let (start, end) = (g["start_ms"].as_u64().unwrap_or(0), g["end_ms"].as_u64().unwrap_or(0));
-        let scene_id = format!("gfx_{id}");
-        let scene_dir = abs_dir.join("scenes").join(&scene_id);
-        copy_scene_fonts(harness_root, &scene_dir)?;
-        let spec = json!({ "width": width, "height": height, "fps": fps, "duration_ms": end - start, "graphic": g });
-        // Escape `</` so text can never close the <script> tag.
-        let html = template.replace("/*__GRAPHIC_SPEC__*/null", &serde_json::to_string(&spec)?.replace("</", "<\\/"));
-        let html_abs = scene_dir.join("index.html");
-        fs::write(&html_abs, &html)?;
-        let force = args["force"].as_bool().unwrap_or(false);
-        let res = render_scene_video_cached(abs_dir, harness_root, &scene_id, &html_abs, &html, width, height, fps, end - start, true, force).await?;
-        let clip = res["artifact_path"].as_str().map(String::from).unwrap_or_else(|| format!("scenes/{scene_id}_rendered.mov"));
-        overlays.push(json!({ "clip_path": clip, "start_ms": start, "end_ms": end }));
-        if g["mute_captions"].as_bool().unwrap_or(false) {
-            muted.push(json!({ "start_ms": start, "end_ms": end }));
+    let mut made = Vec::with_capacity(results.len());
+    for (_, ov, mu, mk) in results {
+        overlays.push(ov);
+        if let Some(m) = mu {
+            muted.push(m);
         }
-        made.push(json!({ "id": id, "clip_path": clip, "start_ms": start, "end_ms": end }));
+        made.push(mk);
     }
 
     let Some(mut plan) = plan.filter(|_| args["apply"].as_bool().unwrap_or(true)) else {
@@ -3503,7 +3585,11 @@ fn list_edit_plan_versions(project_dir: &Path) -> Vec<Value> {
                         "saved_at_unix": val.get("saved_at_unix").and_then(|v| v.as_u64()).unwrap_or(0),
                         "note": val.get("note").and_then(|v| v.as_str()).unwrap_or(""),
                         "broll_clips": ep.get("broll_clips").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+                        "overlays": ep.get("motion_overlays").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
                         "sfx_cues": ep.get("sfx_cues").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+                        "zooms": val.get("zoom_keyframes").and_then(|z| z.get("keyframes")).and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+                        "cut_words": val.get("cut_word_ids").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+                        "render_file": val.get("render_file").and_then(|v| v.as_str()),
                         "music_volume": ep.get("music_volume")
                     }),
                 ));

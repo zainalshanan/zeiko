@@ -1,0 +1,65 @@
+name: Media test
+
+# The real media features (graphics, cut-outs, voice, transcription, zooms, final render) on a real Mac and
+# Windows machine. Unit tests can't show that a graphics card path or a package works on the other system.
+
+on:
+  pull_request:
+    paths: &paths
+      - workers/**
+      - assets/kinetic/**
+      - crates/vh-core/src/compositor.rs
+      - crates/vh-core/src/zoom.rs
+      - crates/vh-core/src/setup.rs
+      - scripts/media_test.py
+      - .github/workflows/media-test.yml
+  push:
+    branches: [master, "test/**"]
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: media-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  media:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @video-harness/ts-workers build
+      - run: cargo build --release -p vh-cli -p vh-mcp
+      - name: Zeiko's own setup
+        run: ./target/release/zeiko setup ffmpeg browser voice
+      - name: Test portrait (NASA, public domain)
+        run: curl -fsSL -o portrait.png https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/astronaut.png
+      - name: Media test
+        run: |
+          export PATH="$PATH:/opt/homebrew/bin"
+          PY=workers/py/.venv/bin/python; [ -x "$PY" ] || PY=workers/py/.venv/Scripts/python.exe
+          "$PY" scripts/media_test.py portrait.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: media-${{ matrix.os }}
+          path: media_test_out
+          if-no-files-found: ignore

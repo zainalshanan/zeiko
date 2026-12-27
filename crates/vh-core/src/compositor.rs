@@ -5,7 +5,7 @@ use tokio::process::Command;
 
 use crate::config::{BrandConfig, HarnessConfig};
 use crate::transcript::{Transcript, WordToken};
-use crate::zoom::{build_smooth_zoom_filter, ZoomPlan};
+use crate::zoom::{build_smooth_zoom_filter_with_mode, camera_filter, ZoomClock, ZoomPlan};
 use crate::{VhError, VhResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -652,7 +652,21 @@ pub fn build_v1_base_filters(
     out_h: u32,
     fps: u32,
 ) -> Vec<String> {
+    build_v1_base_filters_with_mode(v_after_trim, req, active_zooms, out_w, out_h, fps, false, ZoomClock::Frames { fps, first_s: 0.0 })
+}
+
+pub fn build_v1_base_filters_with_mode(
+    v_after_trim: &str,
+    req: &MasterRenderRequest,
+    active_zooms: &[crate::zoom::ZoomKeyframe],
+    out_w: u32,
+    out_h: u32,
+    fps: u32,
+    fast: bool,
+    clock: ZoomClock,
+) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
+    let sflags = if fast { "bilinear" } else { "bicubic" };
 
     // Apply hflip BEFORE framing/cropping so focus_x is 100% WYSIWYG with the mirrored preview!
     let v_in = if req.flip_horizontal {
@@ -676,28 +690,30 @@ pub fn build_v1_base_filters(
         "[vframed]"
     };
 
+    // Keep the base canvas in yuv420p (instead of 32-bit rgba) so scaling, zooming, grading, and
+    // FFmpeg overlay compositing run 2-4x faster with no redundant rgba <-> yuv420p conversions.
     match fit_mode.as_str() {
         "fit-blur" => {
             parts.push(format!("{v_in}split=2[vbg_src][vfg_src]"));
             parts.push(format!(
-                "[vbg_src]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h},format=yuv420p,boxblur=24:2,eq=brightness=-0.12,format=rgba[vbg]"
+                "[vbg_src]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags={sflags},crop={out_w}:{out_h},format=yuv420p,boxblur=24:2,eq=brightness=-0.12[vbg]"
             ));
             parts.push(format!(
-                "[vfg_src]scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba[vfg]"
+                "[vfg_src]scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease:flags={sflags},format=yuv420p[vfg]"
             ));
             parts.push(format!(
-                "[vbg][vfg]overlay=x='(W-w)*{fx:.3}':y='(H-h)*{fy:.3}',format=rgba{framed_lbl}"
+                "[vbg][vfg]overlay=x='(W-w)*{fx:.3}':y='(H-h)*{fy:.3}',format=yuv420p{framed_lbl}"
             ));
         }
         "fit-dark" => {
             parts.push(format!(
-                "color=c=#0B0E14:s={out_w}x{out_h}:r={fps},format=rgba[vbg]"
+                "color=c=#0B0E14:s={out_w}x{out_h}:r={fps},format=yuv420p[vbg]"
             ));
             parts.push(format!(
-                "{v_in}scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba[vfg]"
+                "{v_in}scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease:flags={sflags},format=yuv420p[vfg]"
             ));
             parts.push(format!(
-                "[vbg][vfg]overlay=x='(W-w)*{fx:.3}':y='(H-h)*{fy:.3}':shortest=1,format=rgba{framed_lbl}"
+                "[vbg][vfg]overlay=x='(W-w)*{fx:.3}':y='(H-h)*{fy:.3}':shortest=1,format=yuv420p{framed_lbl}"
             ));
         }
         _ => {
@@ -706,17 +722,17 @@ pub fn build_v1_base_filters(
                 let fill_w = fg_w.max(out_w);
                 let fill_h = fg_h.max(out_h);
                 parts.push(format!(
-                    "{v_in}scale={fill_w}:{fill_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h}:x='clip(iw*{fx:.3}-ow/2,0,iw-ow)':y='clip(ih*{fy:.3}-oh/2,0,ih-oh)',format=rgba{framed_lbl}"
+                    "{v_in}scale={fill_w}:{fill_h}:force_original_aspect_ratio=increase:flags={sflags},crop={out_w}:{out_h}:x='clip(iw*{fx:.3}-ow/2,0,iw-ow)':y='clip(ih*{fy:.3}-oh/2,0,ih-oh)',format=yuv420p{framed_lbl}"
                 ));
             } else {
                 parts.push(format!(
-                    "color=c=#0B0E14:s={out_w}x{out_h}:r={fps},format=rgba[vbg]"
+                    "color=c=#0B0E14:s={out_w}x{out_h}:r={fps},format=yuv420p[vbg]"
                 ));
                 parts.push(format!(
-                    "{v_in}scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba[vfg]"
+                    "{v_in}scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease:flags={sflags},format=yuv420p[vfg]"
                 ));
                 parts.push(format!(
-                    "[vbg][vfg]overlay=x='(W-w)*{fx:.3}':y='(H-h)*{fy:.3}':shortest=1,format=rgba{framed_lbl}"
+                    "[vbg][vfg]overlay=x='(W-w)*{fx:.3}':y='(H-h)*{fy:.3}':shortest=1,format=yuv420p{framed_lbl}"
                 ));
             }
         }
@@ -724,8 +740,8 @@ pub fn build_v1_base_filters(
 
     if !active_zooms.is_empty() {
         parts.push(format!(
-            "[vframed]{},format=rgba[vbase]",
-            build_smooth_zoom_filter(active_zooms, out_w, out_h, 0.5)
+            "[vframed]{},format=yuv420p[vbase]",
+            build_smooth_zoom_filter_with_mode(active_zooms, out_w, out_h, 0.5, fast, clock)
         ));
     }
 
@@ -1396,14 +1412,23 @@ pub async fn render_master_with(
     };
 
     // V1 Base: Either real A-roll video (hflip/reframe/zooms) OR a clean synthetic canvas for audio-only faceless voiceovers!
+    let fast_render = req.draft || is_preview || opts.intermediate;
+    let clock = if is_preview {
+        ZoomClock::Timestamps
+    } else {
+        let fps = cfg.project.fps.max(1);
+        ZoomClock::Frames { fps, first_s: (window_start_s.unwrap_or(0.0) * fps as f64 - 0.01).ceil().max(0.0) / fps as f64 }
+    };
     if has_video {
-        filter_parts.extend(build_v1_base_filters(
+        filter_parts.extend(build_v1_base_filters_with_mode(
             &v_after_trim,
             req,
             &active_zooms,
             out_w,
             out_h,
             cfg.project.fps,
+            fast_render,
+            clock,
         ));
     } else {
         let dur_sec = if !segments.is_empty() {
@@ -1414,7 +1439,7 @@ pub async fn render_master_with(
         };
         let fps = cfg.project.fps.max(1);
         filter_parts.push(format!(
-            "color=c=#0B0E14:s={out_w}x{out_h}:r={fps}:d={dur_sec:.3},format=rgba[vbase]"
+            "color=c=#0B0E14:s={out_w}x{out_h}:r={fps}:d={dur_sec:.3},format=yuv420p[vbase]"
         ));
     }
     let mut cur_v = "[vbase]".to_string();
@@ -1423,16 +1448,16 @@ pub async fn render_master_with(
     // "cinematic" must keep neutral walls neutral: phone footage is already contrasty and saturated.
     if let Some(grade) = req.color_grade.as_deref() {
         let g_expr = match grade.trim().to_lowercase().as_str() {
-            "cinematic" => Some("format=yuv420p,eq=contrast=1.06:saturation=1.03,colorbalance=rs=-0.01:bs=0.015,format=rgba"),
-            "moody" => Some("format=yuv420p,eq=contrast=1.18:saturation=0.82:brightness=-0.05,vignette=angle=PI/5,format=rgba"),
-            "vibrant" => Some("format=yuv420p,eq=contrast=1.08:saturation=1.22:brightness=0.03,format=rgba"),
-            "warm" => Some("format=yuv420p,eq=contrast=1.06:saturation=1.10,colorbalance=rs=0.04:gs=0.01:bs=-0.04,format=rgba"),
+            "cinematic" => Some("eq=contrast=1.06:saturation=1.03,colorbalance=rs=-0.01:bs=0.015"),
+            "moody" => Some("eq=contrast=1.18:saturation=0.82:brightness=-0.05,vignette=angle=PI/5"),
+            "vibrant" => Some("eq=contrast=1.08:saturation=1.22:brightness=0.03"),
+            "warm" => Some("eq=contrast=1.06:saturation=1.10,colorbalance=rs=0.04:gs=0.01:bs=-0.04"),
             // Cool shadows, warm highlights; the mid-tones (skin) are left where they are.
-            "teal-orange" => Some("format=yuv420p,eq=contrast=1.08:saturation=1.06,colorbalance=rs=-0.06:bs=0.07:rh=0.06:bh=-0.06,format=rgba"),
+            "teal-orange" => Some("eq=contrast=1.08:saturation=1.06,colorbalance=rs=-0.06:bs=0.07:rh=0.06:bh=-0.06"),
             // Print stock: lifted blacks, rolled-off whites, a little warmth.
-            "film" => Some("curves=all='0/0.03 0.25/0.23 0.75/0.79 1/0.97':r='0/0 0.5/0.515 1/1':b='0/0.01 0.5/0.49 1/0.96',eq=saturation=0.94,format=rgba"),
-            "faded" => Some("curves=all='0/0.10 0.5/0.52 1/0.93',eq=saturation=0.78,format=rgba"),
-            "noir" => Some("hue=s=0,curves=all='0/0 0.25/0.17 0.75/0.84 1/1',format=rgba"),
+            "film" => Some("curves=all='0/0.03 0.25/0.23 0.75/0.79 1/0.97':r='0/0 0.5/0.515 1/1':b='0/0.01 0.5/0.49 1/0.96',eq=saturation=0.94"),
+            "faded" => Some("curves=all='0/0.10 0.5/0.52 1/0.93',eq=saturation=0.78"),
+            "noir" => Some("hue=s=0,curves=all='0/0 0.25/0.17 0.75/0.84 1/1'"),
             _ => None,
         };
         if let Some(expr) = g_expr {
@@ -1463,12 +1488,13 @@ pub async fn render_master_with(
                 .replace('\\', "/")
                 .replace(':', "\\:")
                 .replace('\'', "\\'");
-            filter_parts.push(format!("{cur_v}format=rgb24,lut3d=file='{esc}',format=rgba[vlut]"));
+            filter_parts.push(format!("{cur_v}format=rgb24,lut3d=file='{esc}',format=yuv420p[vlut]"));
             cur_v = "[vlut]".to_string();
         }
     }
 
     // V1.5 Timed CapCut Visual FX (flash, bw-punch, camera shake, whip-zoom, vignette)
+    let scale_flags = if fast_render { "bilinear" } else { "bicubic" };
     for (i, fx_cue) in req.effects.iter().take(16).enumerate() {
         let s = fx_cue.at_ms as f64 / 1000.0;
         // These need time to be seen at all, so a short or missing duration is stretched.
@@ -1482,43 +1508,36 @@ pub async fn render_master_with(
         let next_v = format!("[vfx{i}]");
         let fx_expr = match fx_cue.kind.as_str() {
             "flash" => format!(
-                "{cur_v}format=yuv420p,eq=brightness=0.72:contrast=1.25:enable='between(t,{s:.3},{e:.3})',format=rgba{next_v}"
+                "{cur_v}eq=brightness=0.72:contrast=1.25:enable='between(t,{s:.3},{e:.3})'{next_v}"
             ),
             "bw-punch" | "bw" => format!(
-                "{cur_v}format=yuv420p,eq=saturation=0:contrast=1.18:brightness=-0.04:enable='between(t,{s:.3},{e:.3})',format=rgba{next_v}"
+                "{cur_v}eq=saturation=0:contrast=1.18:brightness=-0.04:enable='between(t,{s:.3},{e:.3})'{next_v}"
             ),
             "shake" => {
                 let sw = ((out_w as f64) * 1.07).round() as u32 & !1;
                 let sh = ((out_h as f64) * 1.07).round() as u32 & !1;
                 format!(
-                    "{cur_v}scale={sw}:{sh}:flags=lanczos,\
+                    "{cur_v}scale={sw}:{sh}:flags={scale_flags},\
                      crop={out_w}:{out_h}:\
                      x='clip((iw-ow)/2+if(between(t,{s:.3},{e:.3}),18*sin(t*62)*exp(-(t-{s:.3})*7),0),0,iw-ow)':\
                      y='clip((ih-oh)/2+if(between(t,{s:.3},{e:.3}),14*cos(t*74)*exp(-(t-{s:.3})*7),0),0,ih-oh)'{next_v}"
                 )
             }
             "whip-zoom" => {
-                let sw = ((out_w as f64) * 1.20).round() as u32 & !1;
-                let sh = ((out_h as f64) * 1.20).round() as u32 & !1;
-                format!(
-                    "{cur_v}scale={sw}:{sh}:flags=lanczos,\
-                     crop=w='iw/(1+if(between(t,{s:.3},{e:.3}),0.16*sin(PI*(t-{s:.3})/{dur:.3}),0))':\
-                     h='ih/(1+if(between(t,{s:.3},{e:.3}),0.16*sin(PI*(t-{s:.3})/{dur:.3}),0))':\
-                     x='(iw-ow)/2':y='(ih-oh)*0.38',\
-                     scale={out_w}:{out_h}:flags=lanczos{next_v}"
-                )
+                let z = format!("(1+if(between(t,{s:.3},{e:.3}),0.16*sin(PI*(t-{s:.3})/{dur:.3}),0))");
+                format!("{cur_v}{}{next_v}", camera_filter(&z, "0.5", "0.38", out_w, out_h, fast_render, clock))
             }
             "vignette" => format!(
                 "{cur_v}vignette=angle=PI/5:enable='between(t,{s:.3},{e:.3})'{next_v}"
             ),
             "film-grain" => format!(
-                "{cur_v}format=yuv420p,noise=alls=7:allf=t+u:enable='between(t,{s:.3},{e:.3})',format=rgba{next_v}"
+                "{cur_v}noise=alls=7:allf=t+u:enable='between(t,{s:.3},{e:.3})'{next_v}"
             ),
             "rgb-split" | "chromatic" => format!(
-                "{cur_v}rgbashift=rh=-8:bh=8:enable='between(t,{s:.3},{e:.3})'{next_v}"
+                "{cur_v}format=rgba,rgbashift=rh=-8:bh=8:enable='between(t,{s:.3},{e:.3})',format=yuv420p{next_v}"
             ),
             "blur-focus" => format!(
-                "{cur_v}format=yuv420p,boxblur=luma_radius=6:luma_power=1:enable='between(t,{s:.3},{e:.3})',format=rgba{next_v}"
+                "{cur_v}boxblur=luma_radius=6:luma_power=1:enable='between(t,{s:.3},{e:.3})'{next_v}"
             ),
             "letterbox" => {
                 let bar_h = ((out_h as f64) * 0.11).round() as u32;
@@ -1528,31 +1547,24 @@ pub async fn render_master_with(
                 )
             }
             "punch-cut" => {
-                let sw = ((out_w as f64) * 1.14).round() as u32 & !1;
-                let sh = ((out_h as f64) * 1.14).round() as u32 & !1;
-                format!(
-                    "{cur_v}scale={sw}:{sh}:flags=lanczos,\
-                     crop=w='if(between(t,{s:.3},{e:.3}),iw/1.14,iw)':\
-                     h='if(between(t,{s:.3},{e:.3}),ih/1.14,ih)':\
-                     x='(iw-ow)/2':y='(ih-oh)*0.36',\
-                     scale={out_w}:{out_h}:flags=lanczos{next_v}"
-                )
+                let z = format!("if(between(t,{s:.3},{e:.3}),1.14,1)");
+                format!("{cur_v}{}{next_v}", camera_filter(&z, "0.5", "0.36", out_w, out_h, fast_render, clock))
             }
             // A torn, colour-split copy jumps sideways ten times a second over the clean picture.
             "glitch" => format!(
                 "{cur_v}split=2[gla{i}][glb{i}];\
-                 [glb{i}]rgbashift=rh=-{px}:bh={px}:gv={half},noise=alls=12:allf=t,format=rgba,crop=iw:ih*0.42:0:'ih*0.58*mod(abs(sin(floor(t*10)*78.233))*4375.85,1)'[glc{i}];\
+                 [glb{i}]format=rgba,rgbashift=rh=-{px}:bh={px}:gv={half},noise=alls=12:allf=t,crop=iw:ih*0.42:0:'ih*0.58*mod(abs(sin(floor(t*10)*78.233))*4375.85,1)'[glc{i}];\
                  [gla{i}][glc{i}]overlay=x='W*0.05*(2*mod(abs(sin(floor(t*10)*12.9898))*4375.85,1)-1)':\
                  y='H*0.58*mod(abs(sin(floor(t*10)*78.233))*4375.85,1)':enable='between(t,{s:.3},{e:.3})'{next_v}",
                 px = (out_w.min(out_h) / 70).max(4),
                 half = (out_w.min(out_h) / 180).max(2),
             ),
             "vhs" => format!(
-                "{cur_v}format=yuv420p,eq=saturation=0.8:contrast=1.06:brightness=0.02:enable='between(t,{s:.3},{e:.3})',\
+                "{cur_v}eq=saturation=0.8:contrast=1.06:brightness=0.02:enable='between(t,{s:.3},{e:.3})',\
                  chromashift=cbh={px}:crh=-{px}:enable='between(t,{s:.3},{e:.3})',\
                  gblur=sigma={blur:.2}:sigmaV=0:enable='between(t,{s:.3},{e:.3})',\
                  noise=alls=16:allf=t+u:enable='between(t,{s:.3},{e:.3})',\
-                 drawgrid=w=iw+4:h={line}:t={thick}:c=black@0.22:enable='between(t,{s:.3},{e:.3})',format=rgba{next_v}",
+                 drawgrid=w=iw+4:h={line}:t={thick}:c=black@0.22:enable='between(t,{s:.3},{e:.3})'{next_v}",
                 px = (out_w.min(out_h) / 150).max(2),
                 blur = out_w.min(out_h) as f64 / 700.0,
                 line = (out_h / 240).max(3),
@@ -1561,7 +1573,7 @@ pub async fn render_master_with(
             // Highlights bloom softly over the sharp picture.
             "glow" => format!(
                 "{cur_v}format=gbrp,split=2[gwa{i}][gwb{i}];[gwb{i}]curves=all='0/0 0.45/0.06 1/1',gblur=sigma={sigma:.1}[gwc{i}];\
-                 [gwa{i}][gwc{i}]blend=all_mode=screen:all_opacity=0.65:enable='between(t,{s:.3},{e:.3})',format=rgba{next_v}",
+                 [gwa{i}][gwc{i}]blend=all_mode=screen:all_opacity=0.65:enable='between(t,{s:.3},{e:.3})',format=yuv420p{next_v}",
                 sigma = out_w.min(out_h) as f64 / 36.0,
             ),
             // A warm flare drifts across, drawn tiny and enlarged because it has no detail.
@@ -1572,7 +1584,7 @@ pub async fn render_master_with(
                  b='46*exp(-(pow(X/W-1.25+1.5*T/{dur:.3},2)*16+pow(Y/H-0.3,2)*4))*sin(PI*T/{dur:.3})',\
                  scale={out_w}:{out_h}:flags=bicubic,setsar=1,setpts=PTS+{s:.3}/TB[lk{i}];\
                  {cur_v}format=gbrp,setsar=1[lkb{i}];\
-                 [lkb{i}][lk{i}]blend=all_mode=screen:eof_action=pass:enable='between(t,{s:.3},{e:.3})',format=rgba{next_v}"
+                 [lkb{i}][lk{i}]blend=all_mode=screen:eof_action=pass:enable='between(t,{s:.3},{e:.3})',format=yuv420p{next_v}"
             ),
             _ => continue,
         };
@@ -1728,8 +1740,9 @@ pub async fn render_master_with(
                     String::new()
                 };
 
+                let b_fmt = if alpha_fades.is_empty() { "yuv420p" } else { "rgba" };
                 filter_parts.push(format!(
-                    "[{in_idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h}{eq_filter},format=rgba{alpha_fades},setpts=PTS-STARTPTS+{s:.3}/TB{b_lbl}"
+                    "[{in_idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags={scale_flags},crop={out_w}:{out_h}{eq_filter},format={b_fmt}{alpha_fades},setpts=PTS-STARTPTS+{s:.3}/TB{b_lbl}"
                 ));
 
                 let (ox, oy) = match tr_in.as_str() {
@@ -1763,7 +1776,7 @@ pub async fn render_master_with(
         let o_lbl = format!("[mov{i}]");
         let next_v = format!("[vov{i}]");
         filter_parts.push(format!(
-            "[{in_idx}:v]scale={out_w}:{out_h}:flags=lanczos,format=rgba,setpts=PTS-STARTPTS+{s:.3}/TB{o_lbl}"
+            "[{in_idx}:v]scale={out_w}:{out_h}:flags={scale_flags},format=rgba,setpts=PTS-STARTPTS+{s:.3}/TB{o_lbl}"
         ));
         filter_parts.push(format!(
             "{cur_v}{o_lbl}overlay=0:0:enable='between(t,{s:.3},{e:.3})':eof_action=pass{next_v}"
@@ -2358,7 +2371,7 @@ mod tests {
         let parts = build_v1_base_filters("[0:v]", &req, &[zoom], 1080, 1920, 30);
         assert!(parts[1].ends_with("[vframed]"));
         assert!(parts[2].starts_with("[vframed]"));
-        assert!(parts[2].ends_with(",format=rgba[vbase]"));
+        assert!(parts[2].ends_with(",format=yuv420p[vbase]"));
     }
 
     #[test]

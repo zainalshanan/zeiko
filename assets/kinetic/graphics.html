@@ -2,27 +2,24 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>Zeiko graphics</title>
+<title>Zeiko configurable graphics</title>
 <!--
-  Ready-made graphics for the `graphic` op. The op injects a JSON spec below and copies
-  assets/fonts/stack into ./fonts. Deterministic: every pixel is a function of the frame passed to
-  window.__VH_SEEK__(frame). Open the file on its own to see the demo.
+  Configurable motion-graphics template engine for Zeiko's `graphic` op.
+  Deterministic: every pixel is a function of the frame passed to window.__VH_SEEK__(frame).
 
   spec = { width, height, fps, duration_ms, graphic: {
-    kind, theme: "clean" | "dark" | "glass" | "paper" | "neon", accent: "#RRGGBB",
-    x, y (centre of the graphic, fractions of the frame), scale,
-    ...the kind's own fields:
-    counter       { from, to, decimals, prefix, suffix, label }
-    chat          { title, messages: [{ from: "me" | "them", text }] }
-    notification  { app, icon, title, text }
-    checklist     { title, items: ["text" | { text, ok: false }] }
-    compare       { left: { title, items }, right: { title, items } }
-    bars          { title, items: [{ label, value, highlight: true }], prefix, suffix }
-    quote         { text, by }
-    lower-third   { name, role }
-    terminal      { title, lines: ["$ command", "output"] }
-    steps         { title, items: ["text"] }
-    end-card      { title, text, button }
+    kind:
+      "counter" | "chat" | "notification" | "checklist" | "compare" | "bars" | "quote" |
+      "lower-third" | "terminal" | "steps" | "end-card" |
+      "comment-reply" | "tweet-card" | "reddit-post" | "search-bar" |
+      "stat-pill" | "poll-card" | "chapter-tag" | "callout-badge",
+
+    theme: "clean" | "dark" | "glass" | "paper" | "neon" | "brutal" | "minimal" | "editorial" | "gradient",
+    font: "sans" | "poppins" | "serif" | "mono" | "editorial-mix",
+    motion: "rise" | "pop" | "slide-left" | "slide-right" | "drop" | "blur-in" | "flip" | "none",
+    accent: "#RRGGBB", accent2: "#RRGGBB",
+    style: { bg, ink, soft, track, border, radius, shadow, blur, padding },
+    tilt: number (degrees), width: 0.3..0.95, x, y, scale, custom_css: string
   } }
 -->
 <style>
@@ -30,58 +27,145 @@
   @font-face { font-family: "Strong"; src: url("fonts/InterDisplay-SemiBold.ttf"); }
   @font-face { font-family: "Heavy"; src: url("fonts/InterDisplay-Black.ttf"); }
   @font-face { font-family: "Serif"; src: url("fonts/InstrumentSerif-Regular.ttf"); }
+  @font-face { font-family: "SerifItalic"; src: url("fonts/InstrumentSerif-Italic.ttf"); }
+  @font-face { font-family: "PopSemi"; src: url("fonts/Poppins-SemiBold.ttf"); }
+  @font-face { font-family: "PopHeavy"; src: url("fonts/Poppins-ExtraBold.ttf"); }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { background: transparent; overflow: hidden; }
-  #stage { position: relative; overflow: hidden; font-family: "Body", system-ui, sans-serif; }
-  #g { position: absolute; transform-origin: 50% 50%; color: var(--ink); font-size: calc(var(--base) * var(--u)); line-height: 1.3; }
-  .card { background: var(--card); border: var(--edge); border-radius: calc(var(--round) * var(--u)); box-shadow: var(--shadow); padding: calc(38px * var(--u)); }
-  .title { font-family: "Strong"; font-size: 1.18em; line-height: 1.2; margin-bottom: 0.8em; }
+  #stage { position: relative; overflow: hidden; font-family: var(--font-body); perspective: 1400px; }
+  #g { position: absolute; transform-origin: 50% 50%; color: var(--ink); font-size: calc(var(--base) * var(--u)); line-height: 1.3; will-change: transform, opacity, filter; }
+  .card { background: var(--card); border: var(--edge); border-radius: calc(var(--round) * var(--u)); box-shadow: var(--shadow); padding: calc(var(--pad) * var(--u)); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur); }
+  .title { font-family: var(--font-head); font-size: 1.2em; line-height: 1.18; margin-bottom: 0.78em; letter-spacing: -0.02em; }
   .soft { color: var(--soft); }
-  .title.paper { font-size: 1.5em; }
-  .paper { font-family: "Serif"; }
   .row { display: flex; align-items: center; gap: 0.7em; }
   .row + .row { margin-top: 0.72em; }
   .mark { flex: none; width: 1.35em; height: 1.35em; border-radius: 50%; display: grid; place-items: center; background: var(--accent); }
   .mark svg { width: 62%; height: 62%; fill: none; stroke: var(--on-accent); stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; }
   .mark.no { background: var(--track); } .mark.no svg { stroke: var(--soft); }
-  .num { font-family: "Strong"; font-size: 0.72em; color: var(--on-accent); }
+  .num { font-family: var(--font-head); font-size: 0.72em; color: var(--on-accent); }
+
+  /* Counter */
   .counter { text-align: center; }
-  .counter .value { font-family: "Heavy"; font-size: 5.2em; line-height: 1; letter-spacing: -0.045em; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .counter .label { font-family: "Strong"; font-size: 1.2em; margin-top: 0.45em; }
+  .counter .value { font-family: var(--font-heavy); font-size: 5.2em; line-height: 1; letter-spacing: -0.045em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .counter .label { font-family: var(--font-head); font-size: 1.2em; margin-top: 0.45em; }
   .bare { text-shadow: 0 0.06em 0.5em rgba(0,0,0,0.45); }
+
+  /* Chat */
   .chat { padding: 0; overflow: hidden; }
-  .chat .head { font-family: "Strong"; padding: 0.85em 1.1em; border-bottom: 1px solid var(--track); display: flex; align-items: center; gap: 0.6em; }
-  .chat .face { width: 1.9em; height: 1.9em; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-size: 0.86em; }
+  .chat .head { font-family: var(--font-head); padding: 0.85em 1.1em; border-bottom: 1px solid var(--track); display: flex; align-items: center; gap: 0.6em; }
+  .chat .face { width: 1.9em; height: 1.9em; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-size: 0.86em; font-family: var(--font-heavy); }
   .chat .msgs { padding: 1.1em; display: flex; flex-direction: column; gap: 0.5em; }
   .msg { max-width: 82%; padding: 0.62em 0.95em; border-radius: 1.15em; background: var(--track); align-self: flex-start; transform-origin: 0 100%; }
   .msg.me { align-self: flex-end; background: var(--accent); color: var(--on-accent); transform-origin: 100% 100%; }
+
+  /* Notification */
   .notif { display: flex; gap: 0.85em; align-items: center; padding: calc(26px * var(--u)); }
-  .notif .icon { flex: none; width: 2.7em; height: 2.7em; border-radius: 0.65em; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-family: "Heavy"; font-size: 1.05em; }
+  .notif .icon { flex: none; width: 2.7em; height: 2.7em; border-radius: 0.65em; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-family: var(--font-heavy); font-size: 1.05em; }
   .notif .top { display: flex; justify-content: space-between; font-size: 0.78em; margin-bottom: 0.15em; }
   .notif .body { flex: 1; min-width: 0; }
+
+  /* Compare */
   .cols { display: flex; gap: calc(22px * var(--u)); }
   .cols > div { flex: 1; min-width: 0; }
   .cols .win { outline: calc(4px * var(--u)) solid var(--accent); }
+
+  /* Bars */
   .bar { height: 0.92em; background: var(--track); border-radius: 1em; overflow: hidden; margin-top: 0.3em; }
   .bar i { display: block; height: 100%; width: 100%; border-radius: 1em; background: var(--track-strong); transform-origin: 0 50%; }
   .bar.top i { background: var(--accent); }
   .barrow + .barrow { margin-top: 0.85em; }
   .barrow .cap { display: flex; justify-content: space-between; }
-  .barrow .cap b { font-family: "Strong"; font-weight: normal; font-variant-numeric: tabular-nums; }
-  .quote .text { font-family: "Serif"; font-size: 1.95em; line-height: 1.12; letter-spacing: -0.01em; }
+  .barrow .cap b { font-family: var(--font-head); font-weight: normal; font-variant-numeric: tabular-nums; }
+
+  /* Quote */
+  .quote .text { font-family: "Serif", var(--font-head); font-size: 1.95em; line-height: 1.12; letter-spacing: -0.01em; }
   .quote .by { margin-top: 1em; }
+
+  /* Lower-third */
   .third { display: flex; align-items: stretch; gap: 0.75em; padding: calc(26px * var(--u)) calc(34px * var(--u)); }
   .third .tick { width: calc(8px * var(--u)); border-radius: 9px; background: var(--accent); transform-origin: 50% 0; }
-  .third .name { font-family: "Strong"; font-size: 1.35em; line-height: 1.15; }
+  .third .name { font-family: var(--font-head); font-size: 1.35em; line-height: 1.15; }
+
+  /* Terminal */
   .term { font-family: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace; font-size: 0.86em; padding: 0; overflow: hidden; }
   .term .head { display: flex; gap: 0.5em; align-items: center; padding: 0.8em 1em; border-bottom: 1px solid var(--track); font-size: 0.86em; }
   .term .dot { width: 0.72em; height: 0.72em; border-radius: 50%; background: var(--track-strong); }
   .term .lines { padding: 1.1em 1.2em 1.3em; white-space: pre-wrap; overflow-wrap: anywhere; }
   .term .cmd { color: var(--accent-text); }
+
+  /* End-card */
   .end { text-align: center; }
-  .end .big { font-family: "Heavy"; font-size: 2.3em; line-height: 1.02; letter-spacing: -0.035em; }
+  .end .big { font-family: var(--font-heavy); font-size: 2.3em; line-height: 1.02; letter-spacing: -0.035em; }
   .end .sub { margin-top: 0.7em; font-size: 1.1em; }
-  .end .btn { display: inline-block; margin-top: 1.1em; padding: 0.72em 1.5em; border-radius: 3em; background: var(--accent); color: var(--on-accent); font-family: "Strong"; font-size: 1.12em; }
+  .end .btn { display: inline-block; margin-top: 1.1em; padding: 0.72em 1.5em; border-radius: 3em; background: var(--accent); color: var(--on-accent); font-family: var(--font-head); font-size: 1.12em; }
+
+  /* NEW: TikTok / Reels Reply-to-Comment Bubble */
+  .reply-wrap { position: relative; }
+  .reply-card { padding: calc(26px * var(--u)) calc(30px * var(--u)); border-radius: calc(26px * var(--u)); }
+  .reply-meta { font-size: 0.74em; color: var(--soft); margin-bottom: 0.45em; display: flex; align-items: center; gap: 0.5em; }
+  .reply-av { width: 1.75em; height: 1.75em; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-family: var(--font-heavy); font-size: 0.85em; flex: none; }
+  .reply-text { font-family: var(--font-head); font-size: 1.08em; line-height: 1.26; }
+  .reply-tail { position: absolute; left: calc(34px * var(--u)); bottom: calc(-14px * var(--u)); width: calc(26px * var(--u)); height: calc(26px * var(--u)); background: var(--card); border-right: var(--edge); border-bottom: var(--edge); transform: rotate(45deg); border-radius: 0 0 calc(5px * var(--u)) 0; }
+
+  /* NEW: X / Tweet Card */
+  .tweet-head { display: flex; align-items: center; gap: 0.7em; margin-bottom: 0.7em; }
+  .tweet-av { width: 2.35em; height: 2.35em; border-radius: 50%; background: linear-gradient(135deg, var(--accent), var(--accent2)); color: var(--on-accent); display: grid; place-items: center; font-family: var(--font-heavy); font-size: 1em; flex: none; }
+  .tweet-name { font-family: var(--font-head); font-size: 1.02em; display: flex; align-items: center; gap: 0.35em; }
+  .tweet-badge { width: 0.95em; height: 0.95em; border-radius: 50%; background: #1d9bf0; color: #fff; display: inline-grid; place-items: center; font-size: 0.62em; }
+  .tweet-handle { font-size: 0.8em; color: var(--soft); }
+  .tweet-body { font-size: 1.06em; line-height: 1.34; white-space: pre-wrap; }
+  .tweet-foot { margin-top: 0.85em; padding-top: 0.65em; border-top: 1px solid var(--track); display: flex; gap: 1.3em; font-size: 0.78em; color: var(--soft); font-family: var(--font-head); }
+
+  /* NEW: Reddit Story / Post Card */
+  .reddit-top { display: flex; align-items: center; gap: 0.55em; font-size: 0.76em; color: var(--soft); margin-bottom: 0.55em; flex-wrap: wrap; }
+  .reddit-sub { font-family: var(--font-head); color: var(--ink); }
+  .reddit-dot { width: 1.55em; height: 1.55em; border-radius: 50%; background: #ff4500; color: #fff; display: grid; place-items: center; font-family: var(--font-heavy); font-size: 0.85em; }
+  .reddit-flair { padding: 0.16em 0.55em; border-radius: 99px; background: var(--track); color: var(--ink); font-family: var(--font-head); font-size: 0.88em; }
+  .reddit-title { font-family: var(--font-head); font-size: 1.24em; line-height: 1.2; margin-bottom: 0.5em; }
+  .reddit-body { font-size: 0.92em; line-height: 1.38; color: var(--soft); }
+  .reddit-foot { margin-top: 0.85em; display: flex; gap: 0.65em; font-size: 0.78em; font-family: var(--font-head); }
+  .reddit-pill { padding: 0.35em 0.8em; border-radius: 99px; background: var(--track); display: inline-flex; align-items: center; gap: 0.35em; }
+  .reddit-pill.up { color: #ff4500; }
+
+  /* NEW: Live Search Bar */
+  .search-shell { padding: calc(20px * var(--u)) calc(26px * var(--u)); border-radius: calc(999px * var(--u)); display: flex; align-items: center; gap: 0.65em; }
+  .search-shell.open { border-radius: calc(28px * var(--u)); flex-direction: column; align-items: stretch; gap: 0; padding: 0; overflow: hidden; }
+  .search-row { display: flex; align-items: center; gap: 0.65em; padding: calc(22px * var(--u)) calc(26px * var(--u)); }
+  .search-ico { width: 1.25em; height: 1.25em; flex: none; stroke: var(--accent-text); fill: none; stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round; }
+  .search-q { font-family: var(--font-head); font-size: 1.06em; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; }
+  .search-cur { display: inline-block; width: 0.1em; height: 1.05em; background: var(--accent); margin-left: 0.08em; vertical-align: -0.14em; }
+  .search-list { border-top: 1px solid var(--track); padding: 0.45em 0.5em 0.6em; }
+  .search-item { padding: 0.52em 0.8em; border-radius: 0.6em; font-size: 0.92em; color: var(--soft); display: flex; align-items: center; gap: 0.6em; }
+  .search-item.hi { background: var(--track); color: var(--ink); font-family: var(--font-head); }
+
+  /* NEW: Stat Pill (Floating Proof / KPI Badge) */
+  .stat-pill { display: inline-flex; align-items: center; gap: 0.8em; padding: calc(20px * var(--u)) calc(30px * var(--u)); border-radius: calc(var(--round) * var(--u)); }
+  .stat-val { font-family: var(--font-heavy); font-size: 2.15em; line-height: 1; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
+  .stat-meta { display: flex; flex-direction: column; gap: 0.14em; }
+  .stat-lbl { font-family: var(--font-head); font-size: 0.88em; line-height: 1.15; }
+  .stat-delta { display: inline-flex; align-items: center; gap: 0.25em; padding: 0.15em 0.52em; border-radius: 99px; font-family: var(--font-head); font-size: 0.74em; width: fit-content; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent-text); }
+  .stat-delta.down { background: rgba(239, 68, 68, 0.18); color: #ef4444; }
+
+  /* NEW: Poll Card (Instagram / TikTok Poll) */
+  .poll-q { font-family: var(--font-head); font-size: 1.18em; line-height: 1.22; margin-bottom: 0.8em; text-align: center; }
+  .poll-opt { position: relative; overflow: hidden; border-radius: 0.85em; background: var(--track); padding: 0.72em 0.95em; display: flex; justify-content: space-between; align-items: center; gap: 0.6em; }
+  .poll-opt + .poll-opt { margin-top: 0.55em; }
+  .poll-fill { position: absolute; inset: 0; background: var(--track-strong); transform-origin: 0 50%; opacity: 0.55; }
+  .poll-opt.win .poll-fill { background: var(--accent); opacity: 0.28; }
+  .poll-opt.win { outline: calc(3px * var(--u)) solid var(--accent); }
+  .poll-opt span, .poll-opt b { position: relative; z-index: 1; }
+  .poll-opt b { font-family: var(--font-heavy); font-variant-numeric: tabular-nums; }
+
+  /* NEW: Chapter Tag (Retention Pill) */
+  .chap { display: inline-flex; align-items: center; gap: 0.65em; padding: calc(16px * var(--u)) calc(26px * var(--u)); border-radius: 999px; }
+  .chap-k { padding: 0.28em 0.68em; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-family: var(--font-heavy); font-size: 0.76em; letter-spacing: 0.06em; text-transform: uppercase; }
+  .chap-t { font-family: var(--font-head); font-size: 1.02em; white-space: nowrap; }
+
+  /* NEW: Callout Badge (High-Impact Sticker / Stamp) */
+  .callout { text-align: center; padding: calc(28px * var(--u)) calc(40px * var(--u)); }
+  .callout-k { display: inline-block; padding: 0.2em 0.7em; border-radius: 99px; background: var(--accent); color: var(--on-accent); font-family: var(--font-heavy); font-size: 0.74em; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 0.55em; }
+  .callout-t { font-family: var(--font-heavy); font-size: 1.85em; line-height: 1.06; letter-spacing: -0.03em; }
+  .callout-s { margin-top: 0.45em; font-size: 0.92em; color: var(--soft); }
 </style>
 </head>
 <body>
@@ -89,39 +173,94 @@
 <script>
 const SPEC = /*__GRAPHIC_SPEC__*/null;
 const DEMO = { width: 1080, height: 1920, fps: 30, duration_ms: 4000, graphic: {
-  kind: "checklist", theme: "dark", title: "Before you post", items: ["Hook in 2 seconds", "Captions on", { text: "Logo intro", ok: false }] } };
+  kind: "comment-reply", theme: "clean", motion: "pop", handle: "alex_builds", text: "Wait how did you get the captions to stay off your face?" } };
 
-const S = SPEC || DEMO, G = S.graphic, W = S.width, H = S.height, FPS = S.fps, DUR = S.duration_ms;
+const S = SPEC || DEMO, G = S.graphic || {}, W = S.width, H = S.height, FPS = S.fps, DUR = S.duration_ms;
 const U = Math.min(W, H) / 1080, TALL = H > W;
+const ST = (G.style && typeof G.style === "object") ? G.style : {};
+
 const THEMES = {
-  clean: { card: "#ffffff", ink: "#15171c", soft: "#6a7080", track: "#eceef2", strong: "#c3c8d2", edge: "none", round: 34, accent: "#2563eb", shadow: "0 30px 70px rgba(12,16,28,.28)" },
-  dark: { card: "#14161c", ink: "#f4f5f7", soft: "#9aa1b0", track: "#282c36", strong: "#4a5160", edge: "1px solid #2b303b", round: 34, accent: "#f5b921", shadow: "0 30px 80px rgba(0,0,0,.5)" },
-  glass: { card: "linear-gradient(160deg, rgba(40,44,56,.80), rgba(22,25,34,.74))", ink: "#ffffff", soft: "#c6cbd8", track: "rgba(255,255,255,.16)", strong: "rgba(255,255,255,.38)", edge: "1.5px solid rgba(255,255,255,.26)", round: 44, accent: "#7dd3fc", shadow: "0 30px 70px rgba(0,0,0,.36)" },
-  paper: { card: "#f6f0e4", ink: "#2a241b", soft: "#7c705d", track: "#e6dcc8", strong: "#c4b698", edge: "none", round: 10, accent: "#c2412d", shadow: "0 18px 40px rgba(40,28,10,.34)" },
-  neon: { card: "#0b0714", ink: "#f6efff", soft: "#a996c9", track: "#251a3b", strong: "#4a3672", edge: "2px solid var(--accent)", round: 22, accent: "#ff3ea5", shadow: "0 0 60px color-mix(in srgb, var(--accent) 45%, transparent)" },
+  clean:     { card: "#ffffff", ink: "#15171c", soft: "#6a7080", track: "#eceef2", strong: "#c3c8d2", edge: "none", round: 32, accent: "#2563eb", accent2: "#60a5fa", shadow: "0 28px 70px rgba(12,16,28,.28)", blur: "none", pad: 36, light: true },
+  dark:      { card: "#14161c", ink: "#f4f5f7", soft: "#9aa1b0", track: "#282c36", strong: "#4a5160", edge: "1px solid #2b303b", round: 32, accent: "#f5b921", accent2: "#fb7185", shadow: "0 30px 80px rgba(0,0,0,.52)", blur: "none", pad: 36, light: false },
+  glass:     { card: "linear-gradient(155deg, rgba(42,46,60,.82), rgba(20,23,32,.72))", ink: "#ffffff", soft: "#c6cbd8", track: "rgba(255,255,255,.16)", strong: "rgba(255,255,255,.36)", edge: "1.5px solid rgba(255,255,255,.28)", round: 40, accent: "#7dd3fc", accent2: "#c084fc", shadow: "0 30px 70px rgba(0,0,0,.38)", blur: "blur(18px)", pad: 36, light: false },
+  paper:     { card: "#f6f0e4", ink: "#2a241b", soft: "#7c705d", track: "#e6dcc8", strong: "#c4b698", edge: "1px solid rgba(42,36,27,.14)", round: 10, accent: "#c2412d", accent2: "#d97706", shadow: "0 18px 40px rgba(40,28,10,.32)", blur: "none", pad: 36, light: true },
+  neon:      { card: "#0b0714", ink: "#f6efff", soft: "#a996c9", track: "#251a3b", strong: "#4a3672", edge: "2px solid var(--accent)", round: 22, accent: "#ff3ea5", accent2: "#22d3ee", shadow: "0 0 58px color-mix(in srgb, var(--accent) 45%, transparent)", blur: "none", pad: 36, light: false },
+  brutal:    { card: "#fffdf5", ink: "#111111", soft: "#4b5563", track: "#f3f0e6", strong: "#d1cbb8", edge: "4px solid #111111", round: 14, accent: "#facc15", accent2: "#fb7185", shadow: "10px 10px 0px #111111", blur: "none", pad: 34, light: true },
+  minimal:   { card: "rgba(12,14,18,0.58)", ink: "#ffffff", soft: "rgba(255,255,255,.72)", track: "rgba(255,255,255,.16)", strong: "rgba(255,255,255,.36)", edge: "1px solid rgba(255,255,255,.18)", round: 20, accent: "#ffffff", accent2: "#94a3b8", shadow: "0 16px 40px rgba(0,0,0,.32)", blur: "blur(12px)", pad: 28, light: false },
+  editorial: { card: "#faf9f6", ink: "#141413", soft: "#6b6a66", track: "#eceae4", strong: "#c8c5bc", edge: "1px solid #d8d5cc", round: 6, accent: "#141413", accent2: "#b45309", shadow: "0 20px 48px rgba(0,0,0,.22)", blur: "none", pad: 38, light: true },
+  gradient:  { card: "linear-gradient(135deg, var(--accent), var(--accent2))", ink: "#ffffff", soft: "rgba(255,255,255,.82)", track: "rgba(255,255,255,.22)", strong: "rgba(255,255,255,.45)", edge: "1px solid rgba(255,255,255,.32)", round: 34, accent: "#6366f1", accent2: "#ec4899", shadow: "0 28px 70px rgba(0,0,0,.42)", blur: "none", pad: 36, light: false },
 };
 const t = THEMES[G.theme] || THEMES.clean;
-const accent = /^#[0-9a-f]{6}$/i.test(G.accent || "") ? G.accent : t.accent;
+const isHex = (v) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v.trim());
+const accent = isHex(G.accent) ? G.accent.trim() : t.accent;
+const accent2 = isHex(G.accent2) ? G.accent2.trim() : t.accent2;
 const lum = (hex) => { const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+
+const FONTS = {
+  sans:            { body: '"Body", system-ui, sans-serif', head: '"Strong", system-ui, sans-serif', heavy: '"Heavy", system-ui, sans-serif' },
+  poppins:         { body: '"PopSemi", system-ui, sans-serif', head: '"PopSemi", system-ui, sans-serif', heavy: '"PopHeavy", system-ui, sans-serif' },
+  serif:           { body: '"Serif", Georgia, serif', head: '"Serif", Georgia, serif', heavy: '"Serif", Georgia, serif' },
+  mono:            { body: 'ui-monospace, "Cascadia Code", Menlo, Consolas, monospace', head: 'ui-monospace, "Cascadia Code", Menlo, Consolas, monospace', heavy: 'ui-monospace, "Cascadia Code", Menlo, Consolas, monospace' },
+  "editorial-mix": { body: '"Body", system-ui, sans-serif', head: '"Serif", Georgia, serif', heavy: '"Serif", Georgia, serif' },
+};
+const defaultFont = (G.theme === "paper" || G.theme === "editorial") ? "editorial-mix" : (G.theme === "brutal" ? "poppins" : "sans");
+const fset = FONTS[G.font || defaultFont] || FONTS.sans;
+
+const SHADOWS = {
+  none: "none",
+  soft: "0 28px 70px rgba(12,16,28,.28)",
+  hard: "10px 10px 0px #111111",
+  glow: "0 0 58px color-mix(in srgb, var(--accent) 48%, transparent)",
+};
+const shadowVal = ST.shadow != null ? (SHADOWS[ST.shadow] || ST.shadow) : t.shadow;
+const roundVal = ST.radius != null ? Number(ST.radius) : t.round;
+const padVal = ST.padding != null ? Math.round(t.pad * Number(ST.padding)) : t.pad;
+const blurVal = ST.blur != null ? (Number(ST.blur) > 0 ? `blur(${Number(ST.blur)}px)` : "none") : t.blur;
+
 const root = document.documentElement.style;
-for (const [k, v] of Object.entries({ u: U, base: TALL ? "43px" : "36px", card: t.card, ink: t.ink, soft: t.soft, track: t.track, "track-strong": t.strong, edge: t.edge, round: t.round + "px", shadow: t.shadow, accent, "on-accent": lum(accent) > 0.36 ? "#111318" : "#ffffff", "accent-text": G.theme === "clean" || G.theme === "paper" || !G.theme ? (lum(accent) > 0.36 ? t.ink : accent) : (lum(accent) < 0.12 ? t.ink : accent) })) root.setProperty("--" + k, v);
+const vars = {
+  u: U,
+  base: TALL ? "43px" : "36px",
+  card: ST.bg || t.card,
+  ink: ST.ink || t.ink,
+  soft: ST.soft || t.soft,
+  track: ST.track || t.track,
+  "track-strong": ST.strong || t.strong,
+  edge: ST.border || t.edge,
+  round: roundVal + "px",
+  pad: padVal + "px",
+  shadow: shadowVal,
+  blur: blurVal,
+  accent,
+  accent2,
+  "on-accent": lum(accent) > 0.36 ? "#111318" : "#ffffff",
+  "accent-text": t.light ? (lum(accent) > 0.42 ? (ST.ink || t.ink) : accent) : (lum(accent) < 0.12 ? (ST.ink || t.ink) : accent),
+  "font-body": fset.body,
+  "font-head": fset.head,
+  "font-heavy": fset.heavy,
+};
+for (const [k, v] of Object.entries(vars)) root.setProperty("--" + k, v);
+if (typeof G.custom_css === "string" && G.custom_css.trim()) {
+  const st = document.createElement("style");
+  st.textContent = G.custom_css;
+  document.head.appendChild(st);
+}
 
 const el = (cls, text, tag = "div") => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = String(text); return n; };
 const add = (p, ...kids) => { kids.forEach((k) => k && p.appendChild(k)); return p; };
 const clamp = (v) => Math.min(1, Math.max(0, v));
 const out = (v) => 1 - (1 - clamp(v)) ** 4;
-const pop = (v) => { v = clamp(v); const c = 1.35; return 1 + (c + 1) * (v - 1) ** 3 + c * (v - 1) ** 2; };
+const pop = (v) => { v = clamp(v); const c = 1.5; return 1 + (c + 1) * (v - 1) ** 3 + c * (v - 1) ** 2; };
 const icon = (ok) => { const m = el("mark" + (ok ? "" : " no")); m.innerHTML = ok ? '<svg viewBox="0 0 24 24"><path d="M4 12.5l5.2 5.2L20 7"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>'; return m; };
 const list = (v) => (Array.isArray(v) ? v : []);
 
 const stage = document.getElementById("stage"), g = document.getElementById("g");
 stage.style.width = W + "px"; stage.style.height = H + "px";
-const paints = []; // fn(ms), run on every frame
-const enter = (n, at, dy = 26, ms = 420) => paints.push((now) => { const p = (now - at) / ms; n.style.opacity = clamp(p * 2.2); n.style.transform = `translateY(${(1 - out(p)) * dy * U}px)`; });
-// Items arrive one after another, all of them settled by 60% of the time on screen.
-const stagger = (n, wish) => Math.min(wish, (DUR * 0.6 - 300) / Math.max(1, n));
+const paints = [];
+const enter = (n, at, dy = 24, ms = 400) => paints.push((now) => { const p = (now - at) / ms; n.style.opacity = clamp(p * 2.2); n.style.transform = `translateY(${(1 - out(p)) * dy * U}px)`; });
+const stagger = (n, wish) => Math.min(wish, (DUR * 0.6 - 260) / Math.max(1, n));
 
-let width = TALL ? 0.8 : 0.44;
+let width = G.width != null ? Math.max(0.3, Math.min(0.95, Number(G.width))) : (TALL ? 0.8 : 0.44);
 const kinds = {
   counter() {
     const box = add(el("counter" + (G.theme ? " card" : " bare")), el("value"), G.label && el("label", G.label));
@@ -138,29 +277,29 @@ const kinds = {
     const box = el("card chat"), msgs = el("msgs"), items = list(G.messages);
     if (G.title) add(box, add(el("head"), el("face", G.title.trim()[0]?.toUpperCase()), el("", G.title)));
     const gap = stagger(items.length, 850);
-    items.forEach((m, i) => { const n = el("msg" + (m.from === "me" ? " me" : ""), m.text); add(msgs, n); const at = 260 + i * gap; paints.push((ms) => { const p = (ms - at) / 300; n.style.opacity = clamp(p * 3); n.style.transform = `scale(${0.7 + 0.3 * pop(p)})`; }); });
+    items.forEach((m, i) => { const n = el("msg" + (m.from === "me" ? " me" : ""), m.text); add(msgs, n); const at = 240 + i * gap; paints.push((ms) => { const p = (ms - at) / 300; n.style.opacity = clamp(p * 3); n.style.transform = `scale(${0.7 + 0.3 * pop(p)})`; }); });
     return add(box, msgs);
   },
   notification() {
-    const top = add(el("top soft"), el("", G.app || ""), el("", "now"));
-    return add(el("card notif"), el("icon", G.icon || (G.app || G.title || "!").trim()[0]), add(el("body"), top, add(el("", G.title), null), G.text && el("soft", G.text)));
+    const top = add(el("top soft"), el("", G.app || ""), el("", G.time || "now"));
+    return add(el("card notif"), el("icon", G.icon || (G.app || G.title || "!").trim()[0]), add(el("body"), top, el("title", G.title || ""), G.text && el("soft", G.text)));
   },
   checklist() {
     const box = add(el("card"), G.title && el("title", G.title)), items = list(G.items), gap = stagger(items.length, 520);
-    items.forEach((it, i) => { const o = typeof it === "string" ? { text: it } : it, ok = o.ok !== false, m = icon(ok), r = add(el("row"), m, el(ok ? "" : "soft", o.text)); add(box, r); enter(r, 200 + i * gap); paints.push((ms) => { m.style.transform = `scale(${pop((ms - 320 - i * gap) / 320)})`; }); });
+    items.forEach((it, i) => { const o = typeof it === "string" ? { text: it } : it, ok = o.ok !== false, m = icon(ok), r = add(el("row"), m, el(ok ? "" : "soft", o.text)); add(box, r); enter(r, 180 + i * gap); paints.push((ms) => { m.style.transform = `scale(${pop((ms - 300 - i * gap) / 320)})`; }); });
     return box;
   },
   steps() {
     const box = add(el("card"), G.title && el("title", G.title)), items = list(G.items), gap = stagger(items.length, 620);
-    items.forEach((it, i) => { const r = add(el("row"), add(el("mark"), el("num", i + 1)), el("", typeof it === "string" ? it : it.text)); add(box, r); enter(r, 200 + i * gap); });
+    items.forEach((it, i) => { const r = add(el("row"), add(el("mark"), el("num", i + 1)), el("", typeof it === "string" ? it : it.text)); add(box, r); enter(r, 180 + i * gap); });
     return box;
   },
   compare() {
-    width = TALL ? 0.88 : 0.6;
+    if (G.width == null) width = TALL ? 0.88 : 0.6;
     const cols = el("cols"), most = Math.max(list(G.left?.items).length, list(G.right?.items).length), gap = stagger(most, 420);
     [[G.left, false], [G.right, true]].forEach(([side, win], c) => {
       const box = add(el("card" + (win ? " win" : "")), el("title", side?.title || ""));
-      list(side?.items).forEach((it, i) => { const r = add(el("row"), icon(win), el(win ? "" : "soft", it)); add(box, r); enter(r, 260 + i * gap + c * 160); });
+      list(side?.items).forEach((it, i) => { const r = add(el("row"), icon(win), el(win ? "" : "soft", it)); add(box, r); enter(r, 240 + i * gap + c * 160); });
       enter(box, c * 160); add(cols, box);
     });
     return cols;
@@ -176,45 +315,161 @@ const kinds = {
   },
   quote() { return add(el("card quote"), el("text", `“${G.text || ""}”`), G.by && el("by soft", G.by)); },
   "lower-third"() {
-    width = 0;
+    if (G.width == null) width = 0;
     const tick = el("tick"); paints.push((ms) => { tick.style.transform = `scaleY(${out((ms - 160) / 420)})`; });
     return add(el("card third"), tick, add(el(""), el("name", G.name), G.role && el("soft", G.role)));
   },
   terminal() {
     const body = el("lines"), box = add(el("card term"), add(el("head soft"), el("dot"), el("dot"), el("dot"), el("", G.title || "")), body), lines = list(G.lines).map(String);
     const budget = DUR * 0.6, chars = lines.reduce((n, l) => n + (l.startsWith("$") ? l.length : 6), 0), per = Math.min(38, budget / Math.max(1, chars));
-    let at = 260;
+    let at = 240;
     lines.forEach((l) => { const cmd = l.startsWith("$"), n = el(cmd ? "cmd" : "soft"), from = at, ghost = el("", l || " ", "span"), len = l.length; add(body, add(n, ghost)); at += (cmd ? len : 6) * per;
       paints.push((ms) => { const k = Math.floor((ms - from) / per); if (!cmd) { n.style.opacity = k >= 0 ? 1 : 0; return; } n.innerHTML = ""; add(n, el("", l.slice(0, Math.max(0, k)), "span")); const rest = el("", l.slice(Math.max(0, k)), "span"); rest.style.opacity = 0; add(n, rest); }); });
     return box;
   },
   "end-card"() {
     const btn = G.button && el("btn", G.button);
-    if (btn) paints.push((ms) => { btn.style.transform = `scale(${0.6 + 0.4 * pop((ms - 520) / 380)})`; btn.style.opacity = clamp((ms - 520) / 120); });
+    if (btn) paints.push((ms) => { btn.style.transform = `scale(${0.6 + 0.4 * pop((ms - 500) / 380)})`; btn.style.opacity = clamp((ms - 500) / 120); });
     return add(el("card end"), el("big", G.title), G.text && el("sub soft", G.text), btn);
+  },
+
+  /* --- Modern Shorts / TikTok / Reels templates --- */
+  "comment-reply"() {
+    if (G.width == null) width = TALL ? 0.78 : 0.44;
+    const handle = String(G.handle || "viewer").replace(/^@/, "");
+    const label = G.label || `Reply to ${handle}'s comment`;
+    const av = el("reply-av", G.avatar || handle[0]?.toUpperCase() || "?");
+    const card = add(el("card reply-card"), add(el("reply-meta"), av, el("", label)), el("reply-text", G.text || ""));
+    return add(el("reply-wrap"), card, el("reply-tail"));
+  },
+  "tweet-card"() {
+    const name = G.name || "Creator";
+    const handle = "@" + String(G.handle || name.toLowerCase().replace(/\s+/g, "")).replace(/^@/, "");
+    const nm = add(el("tweet-name"), el("", name, "span"), G.verified !== false && el("tweet-badge", "✓", "span"));
+    const head = add(el("tweet-head"), el("tweet-av", G.avatar || name[0]?.toUpperCase() || "X"), add(el(""), nm, el("tweet-handle", handle)));
+    const footItems = [];
+    if (G.likes) footItems.push(el("", `♥ ${G.likes}`, "span"));
+    if (G.reposts) footItems.push(el("", `↻ ${G.reposts}`, "span"));
+    if (G.time) footItems.push(el("", G.time, "span"));
+    const box = add(el("card"), head, el("tweet-body", G.text || ""), footItems.length ? add(el("tweet-foot"), ...footItems) : null);
+    return box;
+  },
+  "reddit-post"() {
+    const sub = String(G.subreddit || "r/entrepreneur");
+    const subLabel = sub.startsWith("r/") ? sub : `r/${sub}`;
+    const top = add(el("reddit-top"), el("reddit-dot", "r/"), el("reddit-sub", subLabel), G.author && el("", `• u/${String(G.author).replace(/^u\//, "")}`), G.flair && el("reddit-flair", G.flair));
+    const foot = add(el("reddit-foot"), G.upvotes && el("reddit-pill up", `▲ ${G.upvotes}`), G.comments && el("reddit-pill", `💬 ${G.comments}`));
+    return add(el("card"), top, el("reddit-title", G.title || ""), G.body && el("reddit-body", G.body), (G.upvotes || G.comments) ? foot : null);
+  },
+  "search-bar"() {
+    const q = String(G.query || G.text || "");
+    const results = list(G.results);
+    const ico = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    ico.setAttribute("viewBox", "0 0 24 24"); ico.setAttribute("class", "search-ico");
+    ico.innerHTML = '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4.2-4.2"/>';
+    const qSpan = el("", "", "span"), cur = el("search-cur", "", "span");
+    const qBox = add(el("search-q"), qSpan, cur);
+    const typeDur = Math.min(1200, DUR * 0.42);
+    paints.push((ms) => {
+      const p = clamp((ms - 180) / Math.max(200, typeDur));
+      qSpan.textContent = q.slice(0, Math.round(q.length * p));
+      cur.style.opacity = Math.floor(ms / 320) % 2 === 0 ? 1 : 0.15;
+    });
+    if (!results.length) {
+      return add(el("card search-shell"), ico, qBox);
+    }
+    const listBox = el("search-list");
+    results.forEach((r, i) => {
+      const item = el("search-item" + (i === 0 ? " hi" : ""), typeof r === "string" ? r : r.text);
+      add(listBox, item);
+      enter(item, 260 + typeDur * 0.75 + i * 140, 14, 280);
+    });
+    return add(el("card search-shell open"), add(el("search-row"), ico, qBox), listBox);
+  },
+  "stat-pill"() {
+    if (G.width == null) width = 0;
+    const valEl = el("stat-val", G.value || "0");
+    const deltaEl = G.delta ? el("stat-delta" + (G.trend === "down" ? " down" : ""), (G.trend === "down" ? "▼ " : "▲ ") + G.delta) : null;
+    const meta = add(el("stat-meta"), G.label && el("stat-lbl", G.label), deltaEl);
+    return add(el("card stat-pill"), valEl, meta);
+  },
+  "poll-card"() {
+    const box = add(el("card"), G.question && el("poll-q", G.question));
+    const opts = list(G.options);
+    const maxPct = Math.max(...opts.map((o) => Number(o.pct) || 0), 1);
+    opts.forEach((o, i) => {
+      const target = Math.max(0, Math.min(100, Number(o.pct) || 0));
+      const isWin = o.win != null ? Boolean(o.win) : target === maxPct;
+      const fill = el("poll-fill"), pctEl = el("", "0%", "b");
+      const row = add(el("poll-opt" + (isWin ? " win" : "")), fill, el("", o.label || "", "span"), pctEl);
+      add(box, row);
+      enter(row, 140 + i * 140, 16, 320);
+      paints.push((ms) => {
+        const p = out((ms - 380 - i * 100) / 800);
+        fill.style.transform = `scaleX(${Math.max(0.001, (target / 100) * p)})`;
+        pctEl.textContent = `${Math.round(target * p)}%`;
+      });
+    });
+    return box;
+  },
+  "chapter-tag"() {
+    if (G.width == null) width = 0;
+    return add(el("card chap"), G.part && el("chap-k", G.part), el("chap-t", G.title || ""));
+  },
+  "callout-badge"() {
+    if (G.width == null) width = 0;
+    return add(el("card callout"), G.kicker && el("callout-k", G.kicker), el("callout-t", G.text || G.title || ""), G.sub && el("callout-s", G.sub));
   },
 };
 
 add(g, (kinds[G.kind] || kinds.checklist)());
-if (G.theme === "paper") g.querySelectorAll(".title, .name, .label, .big").forEach((n) => n.classList.add("paper"));
-const HOME = { "lower-third": [TALL ? 0.5 : 0.24, TALL ? 0.68 : 0.82], notification: [0.5, TALL ? 0.2 : 0.14], "end-card": [0.5, 0.42], counter: [0.5, 0.3] };
+const HOME = {
+  "lower-third": [TALL ? 0.5 : 0.24, TALL ? 0.68 : 0.82],
+  notification: [0.5, TALL ? 0.18 : 0.14],
+  "comment-reply": [0.46, TALL ? 0.24 : 0.22],
+  "search-bar": [0.5, TALL ? 0.24 : 0.22],
+  "chapter-tag": [0.5, TALL ? 0.14 : 0.12],
+  "stat-pill": [0.5, TALL ? 0.22 : 0.2],
+  "end-card": [0.5, 0.42],
+  counter: [0.5, 0.3],
+};
 const [hx, hy] = HOME[G.kind] || [0.5, TALL ? 0.32 : 0.5];
-if (width) g.style.width = `${width * W}px`; else g.style.maxWidth = `${0.86 * W}px`;
+if (width) g.style.width = `${width * W}px`; else g.style.maxWidth = `${0.88 * W}px`;
 const scale = Math.min(2, Math.max(0.4, Number(G.scale) || 1));
+const tilt = Number(G.tilt) || 0;
+const motion = G.motion || (G.kind === "notification" ? "drop" : (G.kind === "comment-reply" || G.kind === "callout-badge" || G.kind === "stat-pill" ? "pop" : "rise"));
 
 let place = [0, 0];
 function settle() {
-  // Keep the whole graphic in frame wherever it was asked to go.
   const w = g.offsetWidth * scale, h = g.offsetHeight * scale, pad = 0.03 * Math.min(W, H);
   const fit = (c, size, full) => (size + pad * 2 > full ? full / 2 : Math.min(full - pad - size / 2, Math.max(pad + size / 2, c)));
   place = [fit((G.x ?? hx) * W, w, W) - g.offsetWidth / 2, fit((G.y ?? hy) * H, h, H) - g.offsetHeight / 2];
 }
 function paint(ms) {
   paints.forEach((f) => f(ms));
-  const p = ms / 460, gone = clamp((ms - (DUR - 240)) / 220), drop = G.kind === "notification" ? -1 : 1;
-  const y = (1 - out(p)) * 60 * U * drop + gone * gone * 30 * U * drop;
-  g.style.opacity = clamp(p * 2.4) * (1 - gone);
-  g.style.transform = `translate(${place[0]}px, ${place[1] + y}px) scale(${scale * (0.94 + 0.06 * out(p))})`;
+  const p = ms / 440, gone = clamp((ms - (DUR - 220)) / 200);
+  let dx = 0, dy = 0, sc = 1, rotX = 0, blurPx = 0;
+  if (motion === "pop") {
+    sc = 0.72 + 0.28 * pop(p) - gone * 0.12;
+  } else if (motion === "slide-left") {
+    dx = (1 - out(p)) * 120 * U - gone * gone * 60 * U;
+  } else if (motion === "slide-right") {
+    dx = -(1 - out(p)) * 120 * U + gone * gone * 60 * U;
+  } else if (motion === "drop") {
+    dy = -(1 - out(p)) * 75 * U - gone * gone * 35 * U;
+  } else if (motion === "blur-in") {
+    sc = 0.96 + 0.04 * out(p);
+    blurPx = (1 - out(p)) * 14 * U + gone * 8 * U;
+  } else if (motion === "flip") {
+    rotX = (1 - out(p)) * 28;
+    dy = (1 - out(p)) * 40 * U;
+  } else if (motion !== "none") {
+    dy = (1 - out(p)) * 58 * U + gone * gone * 28 * U;
+    sc = 0.94 + 0.06 * out(p);
+  }
+  g.style.opacity = motion === "none" ? 1 : clamp(p * 2.5) * (1 - gone);
+  g.style.filter = blurPx > 0.1 ? `blur(${blurPx.toFixed(1)}px)` : "";
+  g.style.transform = `translate(${place[0] + dx}px, ${place[1] + dy}px) rotate(${tilt}deg) rotateX(${rotX}deg) scale(${scale * sc})`;
 }
 settle();
 document.fonts?.ready.then(() => { settle(); if (window.__last != null) paint(window.__last); });

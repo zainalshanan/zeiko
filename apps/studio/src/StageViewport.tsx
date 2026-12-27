@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, Crosshair, History, Pause, Play, Plus, Sparkles, Volume2, VolumeX } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Columns2, Crosshair, History, Pause, Play, Plus, Sparkles, Volume2, VolumeX } from "lucide-react";
+import { ComparePlayer, type CompareSource } from "./ComparePlayer";
 import { Menu } from "./ui";
+import { usePlayheadMs } from "./playheadStore";
 import {
   formatTimecode,
   isAudioFilename,
@@ -9,6 +11,7 @@ import {
   type DirectorContextPin,
   type EditPlan,
   type EditPlanVersion,
+  type RenderFile,
   type SlideAsset,
   type StageMode,
   type VisualEffectPlacement,
@@ -38,7 +41,7 @@ interface StageViewportProps {
   editPlan: EditPlan;
   zooms: ZoomKeyframe[];
   words: WordToken[];
-  playheadMs: number;
+  playheadMs?: number;
   videoDurationMs: number;
   planDirty: boolean;
   busy: boolean;
@@ -65,6 +68,7 @@ interface StageViewportProps {
   apiBase?: string;
   onOpenStyles?: () => void;
   versions?: EditPlanVersion[];
+  renderFiles?: RenderFile[];
   onRestoreVersion?: (version: string) => void;
   onPinFrame?: (pin: DirectorContextPin) => void;
   activePin?: DirectorContextPin | null;
@@ -461,7 +465,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
   editPlan,
   zooms,
   words,
-  playheadMs,
+  playheadMs: playheadMsProp,
   videoDurationMs,
   planDirty,
   busy,
@@ -488,6 +492,7 @@ export const StageViewport: React.FC<StageViewportProps> = ({
   apiBase = "http://127.0.0.1:4747",
   onOpenStyles,
   versions = [],
+  renderFiles = [],
   onRestoreVersion,
   onPinFrame,
   activePin,
@@ -521,6 +526,30 @@ export const StageViewport: React.FC<StageViewportProps> = ({
   const [bezelHovered, setBezelHovered] = useState(false);
   const [isDraggingCanvas, setIsDraggingCanvas] = useState(false);
   const [pinMode, setPinMode] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+
+  const compareSources: CompareSource[] = useMemo(() => {
+    const out: CompareSource[] = [];
+    const seen = new Set<string>();
+    const addSrc = (id: string, label: string, url: string) => {
+      if (!url || seen.has(url)) return;
+      seen.add(url);
+      out.push({ id, label, url });
+    };
+    for (const rf of renderFiles) {
+      if (!/\.(mp4|mov|webm)$/i.test(rf.name)) continue;
+      const fullUrl = rf.url.startsWith("http") ? rf.url : `${apiBase}${rf.url}`;
+      addSrc(`render:${rf.name}`, rf.name, fullUrl);
+    }
+    if (masterUrl && !seen.has(masterUrl)) {
+      addSrc("master", "Latest render", masterUrl);
+    }
+    if (rawVideoUrl && !isAudioFilename(sourceFilename)) {
+      addSrc("raw", `Raw (${sourceFilename || "source"})`, rawVideoUrl);
+    }
+    return out;
+  }, [renderFiles, apiBase, masterUrl, rawVideoUrl, sourceFilename]);
+  const canCompare = compareSources.length >= 2 && !isAudioFilename(sourceFilename);
 
   // Press 'C' (like huashu-motion) to toggle Point-at-Frame Pin mode without touching the mouse
   useEffect(() => {
@@ -551,6 +580,8 @@ export const StageViewport: React.FC<StageViewportProps> = ({
   const [preferBakedMp4, setPreferBakedMp4] = useState(true);
 
   // High-frequency 60fps local clock for buttery live compositor transforms/FX/captions
+  const storePlayheadMs = usePlayheadMs();
+  const playheadMs = playheadMsProp ?? storePlayheadMs;
   const [liveClockMs, setLiveClockMs] = useState<number>(playheadMs);
 
   // Transport scrubber UI state
@@ -1563,6 +1594,8 @@ export const StageViewport: React.FC<StageViewportProps> = ({
                         {v.note ? ` · ${v.note}` : ""}
                         <span className="menu-sub">
                           {v.broll_clips} clips · {v.sfx_cues} SFX
+                          {typeof v.zooms === "number" && v.zooms > 0 ? ` · ${v.zooms} zooms` : ""}
+                          {typeof v.overlays === "number" && v.overlays > 0 ? ` · ${v.overlays} overlays` : ""}
                           {typeof v.music_volume === "number" ? ` · music ${Math.round(v.music_volume * 100)}%` : ""}
                         </span>
                       </span>
@@ -1571,6 +1604,17 @@ export const StageViewport: React.FC<StageViewportProps> = ({
                 </>
               )}
             </Menu>
+          )}
+          {canCompare && stageMode !== "slides" && (
+            <button
+              type="button"
+              className={`stage-pin-btn ${compareOpen ? "active" : ""}`}
+              onClick={() => setCompareOpen((v) => !v)}
+              title="Before / After A/B comparison across renders or raw footage"
+            >
+              <Columns2 size={13} />
+              Compare A/B
+            </button>
           )}
           {canViewBaked && !isAudioFilename(sourceFilename) && stageMode !== "slides" && (
             <button
@@ -1593,9 +1637,15 @@ export const StageViewport: React.FC<StageViewportProps> = ({
         </div>
       </div>
 
-      {/* MAIN STAGE BODY: EITHER SLIDES & COVERS DECK VIEWER OR VIDEO/AUDIO STAGE */}
+      {/* MAIN STAGE BODY: COMPARE A/B, SLIDES & COVERS, OR VIDEO/AUDIO STAGE */}
       <div className="stage-body">
-        {stageMode === "slides" ? (
+        {compareOpen && canCompare ? (
+          <ComparePlayer
+            sources={compareSources}
+            aspectRatio={editPlan.aspect_ratio || "9:16"}
+            onClose={() => setCompareOpen(false)}
+          />
+        ) : stageMode === "slides" ? (
           <div className="slides-stage">
             {slideDecks.length === 0 || !activeDeck ? (
               <div className="slides-empty-card">

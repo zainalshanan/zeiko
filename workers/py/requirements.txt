@@ -1,6 +1,6 @@
 # Python worker dependencies. Zeiko's setup installs this file into workers/py/.venv.
 # Fast local word-level subtitles (Windows/Mac/Linux via ONNX Runtime):
-onnx-asr[cpu,hub]>=0.7.0
+onnx-asr[hub]>=0.7.0
 soundfile>=0.13.0
 
 # Alternative multilingual ASR + speaker diarization:
@@ -17,4 +17,9 @@ yt-dlp[default]>=2026.12.12
 
 # Subject matte (text behind the speaker, cut-outs) via rembg + ONNX Runtime.
 # Models download on first use to ~/.rembg/models (u2net_human_seg ~170 MB).
-rembg[cpu]>=2.0.67
+rembg>=2.0.67
+
+# ONNX Runtime. On Windows the DirectML build runs cut-outs on any graphics card and does everything the
+# plain build does. Only one may be installed, so overrides.txt keeps the plain one out there.
+onnxruntime-directml>=1.23.2,<2.0.0; sys_platform == "win32"
+onnxruntime>=1.23.2,<2.0.0; sys_platform != "win32"

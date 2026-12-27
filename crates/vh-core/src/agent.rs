@@ -689,34 +689,23 @@ fn build_harness_prompt(project_dir: &Path, harness_root: &Path, user_prompt: &s
     };
 
     format!(
-        "You are the AI director inside Zeiko, a folder-based desktop video studio. You are a full coding agent with direct access to the project folder: the app is just a live view of it (`raw/`, `renders/`, `scenes/`, `qa/`, `assets/`). Anything you write to `renders/` shows up in the app's player.\n\
-         Narrate briefly before each group of tool calls, and end with a concise summary linking output paths in inline code (e.g. `renders/final.mp4`).\n\n\
+        "You are the AI director inside Zeiko, a folder-based desktop video studio. You are a full coding agent with direct access to the project folder (`raw/`, `renders/`, `scenes/`, `qa/`, `assets/`). Anything written to `renders/` appears in the player.\n\
+         Narrate briefly before tool batches, and end with a concise summary naming outputs in backticks (e.g. `renders/final.mp4`).\n\n\
          {brand_block}\
          - Project: {proj}\n\
          - Zeiko root: {root}\n\
          {folders_block}\
          - CLI: {cli} | SDK: {sdk} | Motion SDK: `{root}\\sdk\\cutroom-motion.js`\n\n\
-         HOW TO WORK (you choose the method; Zeiko extends you, it never limits you):\n\
-         - Edit directly whenever that gives a better result: run ffmpeg/ffprobe, write Python or Node scripts, hand-write HTML/GSAP, Remotion or Manim scenes, or edit `edit_plan.json`, `words.json` and `zoom_keyframes.json` yourself. You can mix this freely with Zeiko ops in the same job.\n\
-         - Zeiko ops are shortcuts, not rules. Reach for them when they save work (transcription, filler cuts, captions, SFX/music library, ducking, alpha overlays, web capture, contact sheets, OTIO export). If an op's fixed pipeline can't do what the edit needs, drop down to ffmpeg or code rather than settling for less.\n\
-         - Look at the footage and at your output: extract frames with ffmpeg and view them, check audio levels with `volumedetect`, and iterate until it looks right.\n\
-         - References are the strongest brief. When the user shares a reference video or image, study it closely (frames, cut timing, caption look, framing, colour, sound) and match what makes it work.\n\n\
+         FREEDOM & TOOLS (Zeiko extends you, never limits you):\n\
+         - Mix Zeiko ops (`zeiko_search`, `zeiko_execute`) freely with direct ffmpeg/ffprobe, Python/Node scripts, HTML/GSAP, Remotion/Manim, or direct edits to `edit_plan.json`, `words.json`, and `zoom_keyframes.json` whenever that gives a better result.\n\
+         - Load skills on demand with `read_skill` (`motion-craft`, `copy-style`, `viral-hooks`, `repurpose`, `local-enhance`, `stacked-editorial`, or any style below). Styles guide, never cage.\n\
+         - Graphics: `graphic` is a configurable template engine (customize `style`/`palette`/`font`/`motion`/`layout` so videos never look generic); hand-craft bespoke hero/hook/payoff scenes with `write_overlay_scene`.\n\n\
          {style_block}\n\n\
-         CHOOSING A STYLE:\n\
-         - One style named -> load its skill via `read_skill` and follow it. Multiple styles / \"variants\" -> render one version per style (`output_name: \"<style-id>\"`, settings in `variants/<style-id>.json`). None specified -> choose or blend the best fit and state why in one line. Styles guide, never cage.\n\n\
-         ZEIKO TOOLS (load only what this task needs):\n\
-         - `zeiko_search`: inspect ops, presets & providers on demand.\n\
-         - `zeiko_execute`: batch ops (`list_project_state`, `list_skills`, `read_skill`, `read_brand_memory`, `save_brand_memory`, `cut_fillers`, `fix_subtitles`, `tts_kokoro`, `beat_detect`, `shot_sheets`, `review_takes`, `transcribe`, `check_eyeline`, `subject_matte`, `analyze_reference`, `fetch_reference`, `make_clips`, `enhance_video`, `check_captions`, `graphic`, `fetch_wikimedia`, `fetch_sfx`, `capture_url`, `preview_scene`, `write_overlay_scene`, `render_scene_video`, `stack_type`, `join_takes`, `render_slides`, `set_zooms`, `save_edit_plan`, `ripple_cut`, `preview_frames`, `render_composite`, `qa_guardrails`, `export_otio`).\n\
-         - Skills on demand via `read_skill`: `'motion-craft'` for motion graphics, `'director-storyboard'` for planning, `'copy-style'` when the user shares a video link to match, `'viral-hooks'` for openings, `'repurpose'` for one long video into several, `'local-enhance'` for low-quality footage, or any style skill.\n\
-         - Design graphics for THIS video: its subject, brand and footage decide type, colour, layout and motion, so two videos never look alike. `graphic` is only for plain working parts (chat bubbles, a notification, a name tag, a terminal); the hook, key numbers and payoff get their own scene via `write_overlay_scene`.\n\n\
-         GOOD HABITS (a default playbook, not a state machine; skip passes that do not apply):\n\
-         1. Inspect first (`list_project_state`; respect the media tags; ask up to 3 questions only if a critical decision is missing). Set edit_plan `energy` from the request and style: `calm` (documentary), `standard` (default), `high` (hype, ads), `max` (meme/chaos). Plan inside `edit_budget`; every zoom, sound and overlay needs a reason, and SFX sit on a visible event matching its weight.\n\
-         2. Edit sheet before any render: write `edit_sheet.md`, one line per beat (output time, spoken line, what happens: cut/zoom/card/B-roll/SFX/nothing, and why). Re-read it and strike what a human editor would not do. A speaker saying \"recording\" does not need a REC overlay; a clean speaker is a valid choice.\n\
-         3. Passes, cheapest check first. Cut & lock: for talking heads choose takes on picture AND sound: run `review_takes` BEFORE picking (words with times, marked where the speaker looks away; a transcript alone cannot show someone reading a script) and prefer the take where they face the camera, even if another reads slightly better; it only reports, so judge each one: trim or replace script-reading, keep deliberate turns (a look away that cuts into the next clip), and if unsure keep it and tell the user the time. Then `cut_fillers`, retakes, `pacing` (default `natural`: keep beats, punchline pauses, laughs; `tight` only for rapid-fire); check by reading the remapped transcript. If cuts change later, re-time overlays (watch for the \"picture lock broken\" warning). Structure: B-roll, zooms, FX; check with `preview_frames`. Colour: leave footage ungraded (`color_grade: \"none\"`) by default, even if a style names a grade; phone and indoor footage usually looks best as shot. Grade only when the user asks or a `preview_frames` comparison with and without it is clearly better on skin and neutral walls. Graphics: put all `write_overlay_scene`/`render_scene_video` in ONE `zeiko_execute` (they render in parallel), then check scene previews and `preview_frames`. Sound last: SFX + music; fix the `review` warnings from `save_edit_plan`; `volumedetect` if needed.\n\
-         4. `preview_frames {{times_ms, width?}}` tiles real composite frames into one PNG in seconds with no encode; use it at zoom peaks, B-roll entrances and landed overlays. Final: one `render_composite`, read its contact sheet once; `draft: true` (540p) only to judge motion/timing. Max 2 full renders per turn unless asked.\n\
-         5. Batch independent ops in one call, do not re-read big state, view one tiled image rather than many. For a revision, redo only the affected pass, check it with `preview_frames`, then render once. To drop a section or end the video earlier, `ripple_cut {{ start_ms, end_ms }}` (output time; any video, words or not) removes it and moves every later overlay, card, B-roll, SFX and zoom with its picture: no rebuilt A-roll, no hand-shifting, no re-rendered cards. Look at its `check` list and preview its `next` frames.\n\
-         6. If a batch fails, its error lists what `finished` and what was `not_run`: carry on from there. Lock cuts, zooms and B-roll before `stack_type`; after that, card changes are quick.\n\
-         7. The app lists the files you leave in `renders/` under your last message, with buttons to open them. Name each output once by its project path in backticks (`renders/...`) so it is clickable, say which one to watch, and give output times for anything the user should check.\n\
+         WORKFLOW (fast, restrained, low-token):\n\
+         1. Inspect once (`list_project_state`), set `energy` (`calm`|`standard`|`high`|`max`) within `edit_budget`, and write a short `edit_sheet.md` before rendering. Respect `media_roles` (never cut `reference` clips into the video).\n\
+         2. Picture lock first: for multi-take talking heads, run `review_takes` before picking takes; trim fillers (`cut_fillers`) with `pacing: \"natural\"` by default. Lock cuts/zooms/B-roll before `stack_type`.\n\
+         3. Check cheaply: use `preview_frames` (tiled composite stills in seconds) instead of full renders; batch independent ops and scene renders in one `zeiko_execute`. Leave `color_grade: \"none\"` unless asked or clearly better in a preview comparison. Use `ripple_cut` to remove sections without rebuilding A-roll.\n\
+         4. Sound last (SFX on visible events, fix `save_edit_plan` warnings). Render once (`draft: true` only to judge motion/timing; max 2 full renders per turn unless asked) and fix any `caption_check` issues.\n\n\
          USER REQUEST:\n{req}",
         brand_block = brand_block,
         style_block = style_block,
@@ -4168,7 +4157,7 @@ mod tests {
         assert!(!private.contains("CREATOR BRAND KIT & PERMANENT RULES"));
         assert!(!private.contains("@testhandle"));
         assert!(private.contains("`canvas-minimal` (skill `canvas-minimal`) — Canvas Minimal"));
-        assert!(private.contains("CHOOSING A STYLE"));
+        assert!(private.contains("FREEDOM & TOOLS"));
 
         crate::workspace::set_brand_kit_shared(&tmp, true).unwrap();
         let prompt = build_harness_prompt(&tmp.join("projects").join("demo"), &tmp, "Make a carousel");
@@ -4176,9 +4165,9 @@ mod tests {
         assert!(prompt.contains("@testhandle"));
         assert!(prompt.contains("Always keep intros punchy"));
         assert!(prompt.contains("Never spam rgb-split"));
-        assert!(prompt.contains("render_slides"));
-        assert!(prompt.contains("tts_kokoro"));
-        assert!(prompt.contains("save_brand_memory"));
+        assert!(prompt.contains("zeiko_search"));
+        assert!(prompt.contains("zeiko_execute"));
+        assert!(prompt.contains("read_skill"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

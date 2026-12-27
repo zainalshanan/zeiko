@@ -36,7 +36,7 @@ Zeiko pairs a full video editor with an **AI director**: the coding agent you al
 - **Mixes the sound:** music that ducks under your voice automatically, plus sound effects on the beats.
 - **Checks its own work:** it renders, looks at frames from the result, and fixes what's off before handing it back.
 
-You stay in control: changes show on the timeline, you can point at any frame and tell the director what to fix, and edits can be undone. With Claude Code you can also send a message while it works: it reads it at its next step and adjusts without starting over.
+You stay in control: changes show on the timeline, you can point at any frame and tell the director what to fix, and edits can be undone. Every version is kept: play two of them side by side, or go back to an earlier one. With Claude Code you can also send a message while it works: it reads it at its next step and adjusts without starting over.
 
 **No API keys, no uploads, no subscription.** Your footage never leaves your computer. Zeiko uses the AI plan you have, and rendering, transcription and effects all run locally.
 

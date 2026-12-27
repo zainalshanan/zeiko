@@ -59,8 +59,69 @@ pub fn build_smooth_zoom_filter(
     out_w: u32,
     out_h: u32,
     focus_x: f64,
+    fps: u32,
+) -> String {
+    build_smooth_zoom_filter_with_mode(keyframes, out_w, out_h, focus_x, false, ZoomClock::Frames { fps, first_s: 0.0 })
+}
+
+/// Where a zoom reads the time from. FFmpeg's `crop` fixes its size once at the start, so it can't
+/// zoom. `perspective` moves by fractions of a pixel but only counts frames.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ZoomClock {
+    /// Every frame arrives, `fps` a second, the first one at `first_s`. Smoothest: use it for video.
+    Frames { fps: u32, first_s: f64 },
+    /// Frames may be missing (preview stills): go by timestamp, accurate to a pixel.
+    Timestamps,
+}
+
+/// Zoom by the expression `z` (1 = whole frame) around `cx`, `cy` (0..1); all may use `t`.
+pub fn camera_filter(z: &str, cx: &str, cy: &str, out_w: u32, out_h: u32, fast: bool, clock: ZoomClock) -> String {
+    match clock {
+        ZoomClock::Frames { fps, first_s } => {
+            // `on` is the frame's number; it is 1 for the first frame.
+            let time = format!("((on-1)/{fps}+{first_s:.4})");
+            let at = |e: &str| replace_time(e, &time);
+            let (z, cx, cy) = (at(z), at(cx), at(cy));
+            let (l, t) = (format!("(W-W/{z})*({cx})"), format!("(H-H/{z})*({cy})"));
+            let mode = if fast { "linear" } else { "cubic" };
+            format!(
+                "fps={fps},perspective=x0='{l}':y0='{t}':x1='{l}+W/{z}':y1='{t}':x2='{l}':y2='{t}+H/{z}':\
+                 x3='{l}+W/{z}':y3='{t}+H/{z}':interpolation={mode}:eval=frame"
+            )
+        }
+        ZoomClock::Timestamps => format!(
+            "scale=w='{out_w}*{z}':h='{out_h}*{z}':eval=frame:flags=bicubic,\
+             crop={out_w}:{out_h}:x='clip((iw-ow)*({cx}),0,iw-ow)':y='clip((ih-oh)*({cy}),0,ih-oh)'"
+        ),
+    }
+}
+
+/// Swap the variable `t` (not the letter inside a name such as `lt`) for another expression.
+fn replace_time(expr: &str, time: &str) -> String {
+    let b = expr.as_bytes();
+    let word = |i: usize| b.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_');
+    let mut out = String::with_capacity(expr.len() * 2);
+    for (i, c) in expr.char_indices() {
+        if c == 't' && (i == 0 || !word(i - 1)) && !word(i + 1) {
+            out.push_str(time);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Same as [`build_smooth_zoom_filter`]; `fast` (drafts, intermediates) samples more cheaply.
+pub fn build_smooth_zoom_filter_with_mode(
+    keyframes: &[ZoomKeyframe],
+    out_w: u32,
+    out_h: u32,
+    focus_x: f64,
+    fast: bool,
+    clock: ZoomClock,
 ) -> String {
     let fx = focus_x.clamp(0.0, 1.0);
+    let scale_flags = if fast { "bilinear" } else { "bicubic" };
     let mut sorted: Vec<ZoomKeyframe> = keyframes
         .iter()
         .filter(|kf| kf.end_ms > kf.start_ms)
@@ -68,7 +129,7 @@ pub fn build_smooth_zoom_filter(
         .collect();
     if sorted.is_empty() {
         return format!(
-            "scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,\
+            "scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags={scale_flags},\
              crop={out_w}:{out_h}:x='clip(iw*{fx:.3}-ow/2,0,iw-ow)':y='(ih-oh)/2'"
         );
     }
@@ -166,17 +227,11 @@ pub fn build_smooth_zoom_filter(
     let cx_expr = format!("if(gt({w_sum},0.001),({})/{w_sum},0.5)", cx_num.join("+"));
     let cy_expr = format!("if(gt({w_sum},0.001),({})/{w_sum},0.5)", cy_num.join("+"));
 
-    // First reframe input cleanly to exact output aspect ratio (9:16 / 16:9 / 1:1) centered on `focus_x`
-    // with 1.5x oversampling so dynamic zoom crops have zero aspect-ratio distortion and sub-pixel smoothness!
-    let hi_w = (out_w * 3 / 2) & !1;
-    let hi_h = (out_h * 3 / 2) & !1;
+    // The picture is usually framed already; this only matters for a source of another shape.
     format!(
-        "scale={hi_w}:{hi_h}:force_original_aspect_ratio=increase:flags=lanczos,\
-         crop={hi_w}:{hi_h}:x='clip(iw*{fx:.3}-ow/2,0,iw-ow)':y='(ih-oh)/2',\
-         crop=w='iw/{z_expr}':h='ih/{z_expr}':\
-         x='clip((iw-ow)*({cx_expr}),0,iw-ow)':\
-         y='clip((ih-oh)*({cy_expr}),0,ih-oh)',\
-         scale={out_w}:{out_h}:flags=lanczos"
+        "scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags={scale_flags},\
+         crop={out_w}:{out_h}:x='clip(iw*{fx:.3}-ow/2,0,iw-ow)':y='(ih-oh)/2',{}",
+        camera_filter(&z_expr, &cx_expr, &cy_expr, out_w, out_h, fast, clock)
     )
 }
 
@@ -230,7 +285,7 @@ pub async fn render_smooth_zoom_video(
         _ => (1080, 1920),
     };
 
-    let vf = build_smooth_zoom_filter(&plan.keyframes, w, h, 0.5);
+    let vf = build_smooth_zoom_filter(&plan.keyframes, w, h, 0.5, 30);
 
     let out = Command::new("ffmpeg")
         .args([
@@ -287,11 +342,20 @@ mod tests {
             1080,
             1920,
             0.5,
+            30,
         );
         assert!(f.contains("crop="));
         assert!(f.contains("cos(PI*"));
         assert!(f.contains("max("));
         assert!(f.contains("scale=1080:1920"));
+        // `crop` can't change size over time, so the zoom itself must be a perspective.
+        assert!(f.contains("perspective=") && f.contains("eval=frame"));
+        assert!(!f.contains("lt(t,"), "perspective has no `t`: {f}");
+    }
+
+    #[test]
+    fn only_the_time_variable_is_replaced() {
+        assert_eq!(replace_time("if(lt(t,1.5),clip(t-2,0,ot),t)", "X"), "if(lt(X,1.5),clip(X-2,0,ot),X)");
     }
 
     #[test]
@@ -320,6 +384,7 @@ mod tests {
             1920,
             1080,
             0.5,
+            30,
         );
         // Keyframe 0 extends past 3.0s to 3.350 and Keyframe 1 starts early at 2.650 so they blend seamlessly
         assert!(f.contains("3.350"), "expected extended end 3.350 in {f}");

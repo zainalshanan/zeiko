@@ -1,0 +1,2 @@
+# uv --override: packages that ask for plain onnxruntime use onnxruntime-directml on Windows (see requirements.txt).
+onnxruntime>=1.23.2,<2.0.0; sys_platform != "win32"

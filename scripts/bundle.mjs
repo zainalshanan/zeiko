@@ -45,7 +45,7 @@ copy(join("workers", "ts", "dist"));
 copy(join("workers", "ts", "package.json"));
 mkdirSync(join(payload, "workers", "py"), { recursive: true });
 for (const f of readdirSync(join(ROOT, "workers", "py"))) {
-  if (f.endsWith(".py") || f === "requirements.txt") copy(join("workers", "py", f));
+  if (f.endsWith(".py") || f === "requirements.txt" || f === "overrides.txt") copy(join("workers", "py", f));
 }
 copy(join("workers", "py", "models")); // face landmarks for check_eyeline / review_takes
 if (existsSync(join(ROOT, ".claude", "CLAUDE.md"))) copy(join(".claude", "CLAUDE.md"), "CLAUDE.md");

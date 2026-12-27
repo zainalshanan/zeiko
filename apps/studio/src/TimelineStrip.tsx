@@ -18,6 +18,8 @@ export type TimelineItemRef = {
   index: number;
 };
 
+import { getPlayheadMs, usePlayheadMs } from "./playheadStore";
+
 interface TimelineStripProps {
   words: WordToken[];
   zooms: ZoomKeyframe[];
@@ -25,7 +27,7 @@ interface TimelineStripProps {
   motionOverlays: MotionOverlayPlacement[];
   sfxCues: SfxPlacement[];
   effects: VisualEffectPlacement[];
-  playheadMs: number;
+  playheadMs?: number;
   videoDurationMs: number;
   selectedZoomIndex: number | null;
   onSeekMs: (ms: number) => void;
@@ -133,6 +135,32 @@ function formatRulerTick(ms: number): string {
  *  - Lane 3: B-Roll & Motion (selectable cyan B-Roll + indigo Motion Overlay blocks)
  *  - Lane 4: Audio & FX (selectable emerald SFX + amber Visual FX chips)
  */
+const TimelineTimecode: React.FC<{ scrubMs: number | null; totalMs: number }> = React.memo(
+  ({ scrubMs, totalMs }) => {
+    const storeMs = usePlayheadMs();
+    return (
+      <span className="tl-time-badge">
+        {formatTimecode(scrubMs ?? storeMs)}
+        <span className="tl-time-sep">/</span>
+        {formatTimecode(totalMs)}
+      </span>
+    );
+  }
+);
+
+const TimelinePlayheadNeedle: React.FC<{ scrubMs: number | null; totalMs: number }> = React.memo(
+  ({ scrubMs, totalMs }) => {
+    const storeMs = usePlayheadMs();
+    const ms = scrubMs ?? storeMs;
+    const left = `${Math.max(0, Math.min(100, (ms / Math.max(totalMs, 1)) * 100)).toFixed(3)}%`;
+    return (
+      <div className="tl-playhead-line" style={{ left }}>
+        <span className="tl-playhead-cap" />
+      </div>
+    );
+  }
+);
+
 export const TimelineStrip: React.FC<TimelineStripProps> = ({
   words,
   zooms,
@@ -245,7 +273,7 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
     maxFx
   );
   const aRollSpanMs = Math.max(videoDurationMs, maxWord);
-  const displayPlayheadMs = scrubMs ?? playheadMs;
+  const getCurrentPlayheadMs = () => scrubMs ?? playheadMs ?? getPlayheadMs();
 
   const pct = (ms: number) => `${Math.max(0, Math.min(100, (ms / totalMs) * 100)).toFixed(3)}%`;
   const widthPct = (durMs: number, minPct = 0.8) =>
@@ -539,9 +567,9 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
   };
 
   // NLE keys: I / O mark in and out at the playhead, Shift+Delete ripple deletes, Esc clears.
-  const keyStateRef = useRef({ displayPlayheadMs: 0, runRipple, clearMarks, hasMarks: false });
+  const keyStateRef = useRef({ getPlayhead: getCurrentPlayheadMs, runRipple, clearMarks, hasMarks: false });
   keyStateRef.current = {
-    displayPlayheadMs: scrubMs ?? playheadMs,
+    getPlayhead: getCurrentPlayheadMs,
     runRipple,
     clearMarks,
     hasMarks: markIn !== null || markOut !== null,
@@ -553,9 +581,9 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
       const k = keyStateRef.current;
       const key = e.key.toLowerCase();
       if (key === "i" && !e.shiftKey) {
-        setMarkIn(Math.round(k.displayPlayheadMs));
+        setMarkIn(Math.round(k.getPlayhead()));
       } else if (key === "o" && !e.shiftKey) {
-        setMarkOut(Math.round(k.displayPlayheadMs));
+        setMarkOut(Math.round(k.getPlayhead()));
       } else if ((key === "delete" || key === "backspace") && e.shiftKey) {
         void k.runRipple();
       } else if (key === "escape" && k.hasMarks) {
@@ -679,7 +707,7 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
         setFileDragOver(false);
         const files = Array.from(e.dataTransfer?.files ?? []);
         if (!files.length) return;
-        let dropMs = displayPlayheadMs;
+        let dropMs = getCurrentPlayheadMs();
         if (tracksRef.current) {
           const rect = tracksRef.current.getBoundingClientRect();
           const labelW = 78;
@@ -701,11 +729,7 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
       {/* TIMELINE HEADER + CONTEXTUAL SELECTION MICRO-BAR */}
       <div className={`tl-header ${activeSelection ? "has-selection" : ""}`}>
         <div className="tl-header-left">
-          <span className="tl-time-badge">
-            {formatTimecode(displayPlayheadMs)}
-            <span className="tl-time-sep">/</span>
-            {formatTimecode(totalMs)}
-          </span>
+          <TimelineTimecode scrubMs={scrubMs} totalMs={totalMs} />
 
           {onRippleDelete && (markIn !== null || markOut !== null) && (
             <div className="tl-range-bar" role="group" aria-label="Marked range">
@@ -852,7 +876,7 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
                   <button
                     type="button"
                     className={`tl-cap-toggle ${markIn !== null ? "is-on" : ""}`}
-                    onClick={() => setMarkIn(Math.round(displayPlayheadMs))}
+                    onClick={() => setMarkIn(Math.round(getCurrentPlayheadMs()))}
                     title="Mark in at the playhead (I)"
                   >
                     In
@@ -860,7 +884,7 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
                   <button
                     type="button"
                     className={`tl-cap-toggle ${markOut !== null ? "is-on" : ""}`}
-                    onClick={() => setMarkOut(Math.round(displayPlayheadMs))}
+                    onClick={() => setMarkOut(Math.round(getCurrentPlayheadMs()))}
                     title="Mark out at the playhead (O)"
                   >
                     Out
@@ -1230,7 +1254,7 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
                     onDirectItem?.({
                       id: `music-${Date.now()}`,
                       kind: "music",
-                      timeMs: displayPlayheadMs,
+                      timeMs: getCurrentPlayheadMs(),
                       label: `Music: ${shortClipName(musicFile)}`,
                       file: musicFile,
                       detail: `volume=${(musicVolume ?? 0.16).toFixed(2)}`,
@@ -1292,9 +1316,7 @@ export const TimelineStrip: React.FC<TimelineStripProps> = ({
           {hoverPos && !isScrubbing && !activeZoomDrag && (
             <div className="tl-hover-line" style={{ left: `${hoverPos.pct.toFixed(3)}%` }} />
           )}
-          <div className="tl-playhead-line" style={{ left: pct(displayPlayheadMs) }}>
-            <span className="tl-playhead-cap" />
-          </div>
+          <TimelinePlayheadNeedle scrubMs={scrubMs} totalMs={totalMs} />
         </div>
       </div>
     </div>

@@ -152,9 +152,15 @@ export type Graphic = {
   id?: string;
   start_ms: number;
   end_ms: number;
-  theme?: "clean" | "dark" | "glass" | "paper" | "neon";
+  theme?: "clean" | "dark" | "glass" | "paper" | "neon" | "brutal" | "minimal" | "editorial" | "gradient";
   /** "#rrggbb" */
   accent?: string;
+  accent2?: string;
+  font?: "sans" | "poppins" | "serif" | "mono" | "editorial-mix";
+  /** How it enters. */
+  motion?: "rise" | "pop" | "slide-left" | "slide-right" | "drop" | "blur-in" | "flip" | "none";
+  /** Override any part of the theme (CSS values; `shadow` also takes a name). */
+  style?: { bg?: string; ink?: string; soft?: string; border?: string; radius?: number; padding?: number; blur?: number; shadow?: "none" | "soft" | "hard" | "glow" | string };
   /** Centre of the graphic, 0..1 of the frame. Always kept inside the frame. */
   x?: number;
   y?: number;
@@ -174,6 +180,14 @@ export type Graphic = {
   | { kind: "lower-third"; name: string; role?: string }
   | { kind: "terminal"; title?: string; lines: string[] }
   | { kind: "end-card"; title: string; text?: string; button?: string }
+  | { kind: "comment-reply"; handle: string; text: string; label?: string; avatar?: string }
+  | { kind: "tweet-card"; name: string; handle?: string; text: string; verified?: boolean; likes?: string; reposts?: string; time?: string }
+  | { kind: "reddit-post"; subreddit: string; title: string; body?: string; author?: string; flair?: string; upvotes?: string; comments?: string }
+  | { kind: "search-bar"; query: string; results?: string[] }
+  | { kind: "stat-pill"; value: string; label?: string; delta?: string; trend?: "up" | "down" }
+  | { kind: "poll-card"; question?: string; options: Array<{ label: string; pct: number; win?: boolean }> }
+  | { kind: "chapter-tag"; title: string; part?: string }
+  | { kind: "callout-badge"; text: string; kicker?: string; sub?: string }
 );
 
 export interface MakeClipsArgs {

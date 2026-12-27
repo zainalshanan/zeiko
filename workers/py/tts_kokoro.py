@@ -308,7 +308,12 @@ def try_kokoro_onnx(text: str, raw_out: Path, voice: str, speed: float) -> tuple
         return False, []
 
     try:
-        kokoro = Kokoro(*kokoro_model_files())
+        import onnxruntime as ort  # type: ignore
+
+        # On the processor on purpose: DirectML (Windows graphics cards) cannot run this model.
+        model_path, voices_path = kokoro_model_files()
+        session = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
+        kokoro = Kokoro.from_session(session, str(voices_path))
         if voice not in kokoro.get_voices():
             fallback = "am_michael" if voice[1:2] == "m" else "af_heart"
             log(f"no Kokoro voice called {voice}; using {fallback}")
