@@ -13,6 +13,9 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 EXE = ".exe" if os.name == "nt" else ""
 TMP = Path(tempfile.mkdtemp(prefix="zeiko_media_"))
+# Zeiko adds its own tools to PATH when it starts; do the same.
+RT = ROOT / ".runtime"
+os.environ["PATH"] = os.pathsep.join([str(RT / "ffmpeg"), os.environ["PATH"]])
 failed = []
 
 

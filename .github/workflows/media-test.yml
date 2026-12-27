@@ -38,6 +38,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -54,9 +56,8 @@ jobs:
         run: curl -fsSL -o portrait.png https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/astronaut.png
       - name: Media test
         run: |
-          export PATH="$PATH:/opt/homebrew/bin"
           PY=workers/py/.venv/bin/python; [ -x "$PY" ] || PY=workers/py/.venv/Scripts/python.exe
-          "$PY" scripts/media_test.py portrait.png
+          "$PY" -X utf8 scripts/media_test.py portrait.png
       - uses: actions/upload-artifact@v4
         if: always()
         with:
