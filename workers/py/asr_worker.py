@@ -51,6 +51,8 @@ def append_words_proportional(words: list, text: str, seg_start_ms: int, seg_end
 
 
 def run_parakeet(wav_path: Path, model_name: str):
+    from model_files import load_speech_model
+
     try:
         import onnx_asr
     except ImportError as exc:
@@ -58,7 +60,7 @@ def run_parakeet(wav_path: Path, model_name: str):
             "onnx-asr is not installed. Rerun Zeiko setup"
         ) from exc
 
-    model = onnx_asr.load_model(model_name or "nemo-parakeet-tdt-0.6b-v3")
+    model = load_speech_model(model_name or "nemo-parakeet-tdt-0.6b-v3")
 
     # Request token timestamps when supported by onnx-asr
     if hasattr(model, "with_timestamps"):

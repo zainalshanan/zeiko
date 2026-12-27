@@ -2,12 +2,48 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+
+if os.name == "nt":
+    # onnxruntime-directml refuses a model whose data file is a link out of its folder. Read when
+    # huggingface_hub is first imported, so import this module before onnx_asr.
+    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS", "1")
+
+
+def _unlink_cached_models() -> None:
+    """Turn links in speech models downloaded earlier into real files (hard links: no extra space)."""
+    from huggingface_hub.constants import HF_HUB_CACHE  # type: ignore
+
+    for path in Path(HF_HUB_CACHE).glob("models--istupakov--*/snapshots/*/**/*"):
+        if not path.is_symlink() or not path.is_file():
+            continue
+        real, tmp = path.resolve(), path.with_name(path.name + ".tmp")
+        try:
+            tmp.unlink(missing_ok=True)
+            try:
+                os.link(real, tmp)
+            except OSError:
+                shutil.copyfile(real, tmp)
+            os.replace(tmp, path)
+        except OSError as exc:
+            print(f"couldn't unlink {path}: {exc}", file=sys.stderr)
+
+
+def load_speech_model(name: str):
+    """The onnx-asr model. What the libraries print goes to stderr: stdout carries the workers' JSON."""
+    import onnx_asr  # type: ignore
+
+    with contextlib.redirect_stdout(sys.stderr):
+        if os.name == "nt":
+            _unlink_cached_models()
+        return onnx_asr.load_model(name)
 
 
 def sha256_of(path: Path) -> str:

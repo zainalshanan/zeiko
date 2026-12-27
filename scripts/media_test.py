@@ -103,6 +103,12 @@ def test_voice():
     return wav
 
 
+def link_speech_model():
+    """Windows: download the speech model the way older versions did (as links, where the PC allows them)."""
+    code = "import onnx_asr\ntry: onnx_asr.load_model('nemo-parakeet-tdt-0.6b-v3')\nexcept Exception as e: print('linked model:', str(e)[:90])"
+    print("      ", run([sys.executable, "-c", code], env={"HF_HUB_DISABLE_SYMLINKS": "0"}).stdout.strip()[-200:])
+
+
 def test_edit(portrait, wav):
     proj = TMP / "projects" / "edit"
     p = run([ROOT / "target" / "release" / f"zeiko{EXE}", "init", "edit", "--dir", proj])
@@ -143,6 +149,8 @@ def main():
     portrait = Path(sys.argv[1]).resolve()
     test_scene()
     wav = test_voice()
+    if os.name == "nt":
+        link_speech_model()
     video = test_edit(portrait, wav)
     test_matte(video)
     shutil.rmtree(TMP, ignore_errors=True)

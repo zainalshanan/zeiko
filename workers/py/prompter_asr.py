@@ -14,15 +14,17 @@ from pathlib import Path
 
 
 def main():
+    from model_files import load_speech_model
+
     try:
-        import onnx_asr
+        import onnx_asr  # noqa: F401
     except ImportError as exc:
         sys.stdout.write(json.dumps({"ok": False, "error": f"onnx-asr missing: {exc}"}) + "\n")
         sys.stdout.flush()
         return
 
     # Load Parakeet once and keep warm
-    model = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3")
+    model = load_speech_model("nemo-parakeet-tdt-0.6b-v3")
     sys.stdout.write(json.dumps({"ok": True, "ready": True}) + "\n")
     sys.stdout.flush()
 
